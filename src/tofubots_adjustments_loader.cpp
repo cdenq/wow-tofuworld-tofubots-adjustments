@@ -1,0 +1,14 @@
+/*
+ * mod-tofubots-adjustments loader. The core calls Add<deploy folder name, with "-" as "_">Scripts(), so the folder in the deploy set must be named mod-tofubots-adjustments.
+ */
+
+void AddSC_tofubots_bot_duels();
+void AddSC_tofubots_party_exit();
+void AddSC_tofubots_bot_spells();
+
+void Addmod_tofubots_adjustmentsScripts()
+{
+    AddSC_tofubots_bot_duels();
+    AddSC_tofubots_party_exit();
+    AddSC_tofubots_bot_spells();
+}

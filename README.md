@@ -1,0 +1,98 @@
+# mod-tofubots-adjustments
+
+Tofu Worldview module for AzerothCore with mod-playerbots (3.3.5a). It collects the small adjustments to playerbots behavior in one module, one source file per feature, with one conf file.
+
+It replaces three older modules: `mod-tofu-bot-duels`, `mod-tofu-bot-party-exit`, and `mod-tofu-bot-spells`. Their conf key names and defaults are unchanged. Remove the three old module folders from the deploy set before building this one; both sets of scripts in one build would run every feature twice.
+
+## Requirements
+
+- AzerothCore with mod-playerbots in the same build, using the Tofu fork of mod-playerbots (`cdenq/wow-tofuworld-playerbots`, branch `tofu`). The module includes playerbots headers, and the party-exit feature uses `TofuAutonomousAlt.h`, which only the Tofu fork has.
+- No core patch, no SQL.
+
+## Features
+
+### Bot duels (`src/BotDuels.cpp`, keys `BotDuels.*`)
+
+- Random bots challenge each other to duels near real players, so players see duels happen in the open world. Bots accept and fight duels with mod-playerbots' own `duel` strategy; this feature only sends the challenge (spell 7266).
+- Now and then a bot challenges a real player (`BotDuels.ChallengePlayers.Chance`, then a cooldown per player). The player accepts or declines as with any duel.
+- Stock mod-playerbots never starts a duel: its `start duel` strategy has no triggers, and the `rpg duel` trigger needs an rpg target that only the old `rpg` strategy chooses, while random bots run `new rpg`.
+- Runs only around real players: each real player's own update scans the bots on its map within `BotDuels.Radius` every `BotDuels.IntervalSeconds`, and starts at most one duel per scan, up to `BotDuels.MaxActivePerPlayer` duels around that player.
+- Takes part: random bots that are not in a group, at least `MinLevel`, healthy, idle, within `MaxLevelDifference` and `PartnerRadius` of the other side, in line of sight, in the open world where the area allows duels and outside `Playerbots.PvpProhibitedZoneIds` and `AreaIds`. Altbots, addclass bots, SelfBots, and grouped bots never duel through this feature.
+- Log prefix: `BotDuels:`.
+
+### Bot party exit (`src/BotPartyExit.cpp`, keys `TofuBotPartyExit.*`)
+
+What a playerbot does after it leaves a group that a real player led. Stock playerbots keeps the real player as the bot's master once the bot has no group, so the bot says goodbye and then keeps following. After `TofuBotPartyExit.DelaySeconds` the bot is handled by type:
+
+| Bot | Result |
+|---|---|
+| Random bot | Drops its master, resets to random-bot strategies (new rpg, quest, grind), and teleports back to where it stood when it joined the group (skipped when dead, on a flight path, or it joined inside an instance) |
+| Class bot (`.playerbots bot addclass`) | Logs out |
+| Altbot summoned on demand (`.playerbots bot add`, account, guild, or linked account) | Logs out |
+| Enrolled autonomous alt (mod-autonomous-altbots) | Untouched; that module resumes it on its own |
+
+Nothing happens if, by then, the bot is in a group again (re-invited), is in a battleground or arena, is a SelfBot, or never served a real player (bot-only groups). It covers a kick, the bot leaving, and the group disbanding when the leader leaves. Every action is logged as `mod-tofu-bot-party-exit: <name> (<type>) left the group: ...`.
+
+### Bot spells (`src/BotSpells.cpp`, keys `TofuBotSpells.*`)
+
+Lets bots cast custom spells. Playerbots looks spells up by name among the spells a bot knows, but many of its strategies only switch a spell on when the bot knows a stock spell ID. This feature adds one combat strategy, `tofu bot spells`, whose lines come from `TofuBotSpells.Rules`: each rule is `spellId trigger>action!priority`, and a rule is added to a bot only if the bot knows that spell ID.
+
+- No playerbots file is edited. On the first world tick the strategy is registered into the ten class strategy registries of mod-playerbots and `+tofu bot spells` is appended to playerbots' `CombatStrategies` and `RandomBotCombatStrategies`, so it survives strategy resets.
+- Rules and the enable switch are read once at startup.
+- A bot's lines are chosen when its combat engine is built (login, group change, talent change, `reset`), so a bot that learns the spell later picks it up at its next reset or login.
+- Only existing playerbots trigger and action names can be used; a custom spell with a brand-new name needs a new playerbots action.
+- Startup log line when it works: `mod-tofu-bot-spells: registered strategy 'tofu bot spells' with N rule(s) into all class registries of mod-playerbots.`
+
+## Config
+
+Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
+
+### Bot duels
+
+| Key | Default | Meaning |
+|---|---|---|
+| `BotDuels.Enable` | 0 | Turn the feature on |
+| `BotDuels.IntervalSeconds` | 10 | How often the bots around each real player are checked |
+| `BotDuels.Radius` | 60 | Yards around a real player in which bots are considered |
+| `BotDuels.PartnerRadius` | 10 | Yards between challenger and target, capped at the duel spell's range minus 1 |
+| `BotDuels.MinLevel` | 10 | Lowest bot level that duels |
+| `BotDuels.MaxLevelDifference` | 3 | Largest level difference between the two sides |
+| `BotDuels.MinHealthPct` | 90 | Minimum health percent on both sides |
+| `BotDuels.BotCooldownSeconds` | 120 | Seconds before the same bot can duel again |
+| `BotDuels.MaxActivePerPlayer` | 2 | No new duel while this many bots near the player are dueling |
+| `BotDuels.ChallengePlayers.Chance` | 0 | Percent chance per check that a bot challenges the real player |
+| `BotDuels.ChallengePlayers.CooldownSeconds` | 1800 | Seconds before any bot may challenge that player again |
+| `BotDuels.Log` | 0 | Log every challenge sent |
+
+### Bot party exit
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotPartyExit.Enable` | 0 | Turn the feature on |
+| `TofuBotPartyExit.DelaySeconds` | 5 | Wait before acting |
+| `TofuBotPartyExit.RandomBots.ReleaseMaster` | 1 | Release random bots |
+| `TofuBotPartyExit.RandomBots.TeleportBack` | 1 | Teleport released random bots back to where they joined |
+| `TofuBotPartyExit.AddclassBots.Logout` | 1 | Log out class bots |
+| `TofuBotPartyExit.AltBots.Logout` | 1 | Log out on-demand altbots |
+| `TofuBotPartyExit.VerboseLogging` | 0 | Also log skipped bots and why |
+
+### Bot spells
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotSpells.Enable` | 1 | Register the `tofu bot spells` strategy |
+| `TofuBotSpells.Rules` | the four Arcane Torrent rules for spells 900000 and 900001 (empty if the key is missing from the conf) | Rules, separated by `;` |
+
+## Install
+
+1. Clone into the deploy set as `modules/mod-tofubots-adjustments`. The folder name sets the loader function `Addmod_tofubots_adjustmentsScripts()`.
+2. Remove `modules/mod-tofu-bot-duels`, `modules/mod-tofu-bot-party-exit`, and `modules/mod-tofu-bot-spells`.
+3. Re-run CMake and build worldserver.
+4. Copy the conf as above and start the servers.
+
+## Files
+
+- `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
+- `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type).
+- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`: one file per feature.
+- `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.

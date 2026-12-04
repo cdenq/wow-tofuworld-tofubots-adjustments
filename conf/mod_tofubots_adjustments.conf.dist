@@ -1,0 +1,185 @@
+[worldserver]
+
+################################################################################
+# mod-tofubots-adjustments (Tofu Worldview)
+#
+# Adjustments to mod-playerbots bots, in one module. Each feature below has its own section and its own switch.
+# Replaces mod-tofu-bot-duels, mod-tofu-bot-party-exit, and mod-tofu-bot-spells; the key names are unchanged, so their old .conf values can be copied into this file as they are.
+################################################################################
+
+################################################################################
+# mod-tofu-bot-duels (wow-tofuworld-bot-duels)
+#
+# Random bots challenge each other to duels near real players, and now and then challenge a real player. Bots accept and fight duels with mod-playerbots' own "duel" strategy; this module only sends the challenge.
+# Only random bots that are not in a group take part. Nothing runs where no real player is. Open world only (no dungeons, raids, battlegrounds, or arenas), only where the area allows duels, and never in Playerbots.PvpProhibitedZoneIds or AreaIds.
+################################################################################
+
+#
+#    BotDuels.Enable
+#        Description: Turn the module on.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+BotDuels.Enable = 0
+
+#
+#    BotDuels.IntervalSeconds
+#        Description: How often the bots around each real player are checked. At most one new duel starts per check.
+#        Default:     10
+
+BotDuels.IntervalSeconds = 10
+
+#
+#    BotDuels.Radius
+#        Description: Yards around a real player in which bots are considered.
+#        Default:     60
+
+BotDuels.Radius = 60
+
+#
+#    BotDuels.PartnerRadius
+#        Description: Yards between a challenger and the bot or player it challenges. Capped at the duel spell's range minus 1 (the startup log line shows both).
+#        Default:     10
+
+BotDuels.PartnerRadius = 10
+
+#
+#    BotDuels.MinLevel
+#        Description: Lowest bot level that duels.
+#        Default:     10
+
+BotDuels.MinLevel = 10
+
+#
+#    BotDuels.MaxLevelDifference
+#        Description: Largest level difference between the two sides of a duel.
+#        Default:     3
+
+BotDuels.MaxLevelDifference = 3
+
+#
+#    BotDuels.MinHealthPct
+#        Description: Both sides must have at least this much health (percent).
+#        Default:     90
+
+BotDuels.MinHealthPct = 90
+
+#
+#    BotDuels.BotCooldownSeconds
+#        Description: Seconds after a challenge before the same bot can duel again.
+#        Default:     120
+
+BotDuels.BotCooldownSeconds = 120
+
+#
+#    BotDuels.MaxActivePerPlayer
+#        Description: No new bot duel starts while this many bots within Radius of the player are already dueling.
+#        Default:     2
+
+BotDuels.MaxActivePerPlayer = 2
+
+#
+#    BotDuels.ChallengePlayers.Chance
+#        Description: Percent chance, per check, that a nearby idle bot challenges the real player (only when the player is idle, not AFK, not in GM mode, and a bot within PartnerRadius and MaxLevelDifference is available). 0 turns it off.
+#        Default:     0 - (Disabled)
+
+BotDuels.ChallengePlayers.Chance = 0
+
+#
+#    BotDuels.ChallengePlayers.CooldownSeconds
+#        Description: Seconds after a bot challenges a player (accepted or not) before any bot may challenge that player again.
+#        Default:     1800
+
+BotDuels.ChallengePlayers.CooldownSeconds = 1800
+
+#
+#    BotDuels.Log
+#        Description: Write a line to the worldserver log for every challenge sent.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+BotDuels.Log = 0
+
+
+########################################
+# mod-tofu-bot-party-exit
+########################################
+#
+# What a playerbot does after it leaves a group that a real player led (kicked, left, or the group disbanded).
+# Bots in battleground and arena groups, bots whose master is not a real player (bot-only groups), SelfBots, and
+# enrolled autonomous alts (mod-autonomous-altbots handles those) are never touched.
+#
+#    TofuBotPartyExit.Enable
+#        Description: Turn the module on.
+#        Default:     0 - Off (stock playerbots behavior: the bot keeps you as master and keeps following you)
+#                     1 - On
+
+TofuBotPartyExit.Enable = 0
+
+#    TofuBotPartyExit.DelaySeconds
+#        Description: Seconds to wait after the bot leaves the group before acting. If it is back in a group with a
+#                     real player by then (for example, re-invited after a misclick), nothing happens.
+#        Default:     5
+
+TofuBotPartyExit.DelaySeconds = 5
+
+#    TofuBotPartyExit.RandomBots.ReleaseMaster
+#        Description: A random bot drops its master and goes back to its random-bot strategies (new rpg, quest,
+#                     grind).
+#        Default:     1 - On
+
+TofuBotPartyExit.RandomBots.ReleaseMaster = 1
+
+#    TofuBotPartyExit.RandomBots.TeleportBack
+#        Description: A released random bot is also teleported back to where it stood when it joined the group.
+#                     Skipped when it is dead, on a flight path, or joined inside an instance.
+#        Default:     1 - On
+
+TofuBotPartyExit.RandomBots.TeleportBack = 1
+
+#    TofuBotPartyExit.AddclassBots.Logout
+#        Description: A class bot (addclass) logs out.
+#        Default:     1 - On
+
+TofuBotPartyExit.AddclassBots.Logout = 1
+
+#    TofuBotPartyExit.AltBots.Logout
+#        Description: An altbot summoned on demand (.playerbots bot add, or invited from the account, guild, or a
+#                     linked account) logs out. Enrolled autonomous alts are not affected.
+#        Default:     1 - On
+
+TofuBotPartyExit.AltBots.Logout = 1
+
+#    TofuBotPartyExit.VerboseLogging
+#        Description: Also log the bots that were checked and skipped, with the reason. Actions are always logged.
+#        Default:     0 - Off
+
+TofuBotPartyExit.VerboseLogging = 0
+
+
+########################################
+# mod-tofu-bot-spells (Tofu Worldview)
+########################################
+#
+#    TofuBotSpells.Enable
+#        Description: Register the "tofu bot spells" combat strategy for mod-playerbots bots. Read once at startup; a change needs a worldserver restart.
+#        Default:     1 - Enabled
+#                     0 - Disabled
+#
+
+TofuBotSpells.Enable = 1
+
+#
+#    TofuBotSpells.Rules
+#        Description: When to cast custom spells. Rules are separated by ';'. Each rule is "spellId trigger>action!priority":
+#            spellId   the custom spell ID; the rule applies only to bots that know this spell.
+#            trigger   a playerbots trigger name, for example "low mana", "low energy", "light rage available", "generic boost", "medium aoe".
+#            action    a playerbots action name, for example "arcane torrent". Bots look the spell up by its name among the spells they know, so the custom spell must keep that name. Several actions are allowed, separated by ','.
+#            priority  optional, default 15 (playerbots' racials use 15).
+#        Unknown trigger or action names are reported in the worldserver log at startup. Read once at startup; a change needs a worldserver restart.
+#        Default:     the custom Arcane Torrent spells of the racial swap fork:
+#            900000 (warrior, 15 rage): cast with 20 or more rage, which is close to on cooldown in combat.
+#            900001 (druid; rage in bear, energy in cat, mana otherwise): cast with 20 or more rage, low energy, or low mana, so every form uses it.
+#
+
+TofuBotSpells.Rules = "900000 light rage available>arcane torrent!15; 900001 light rage available>arcane torrent!15; 900001 low energy>arcane torrent!15; 900001 low mana>arcane torrent!15"
