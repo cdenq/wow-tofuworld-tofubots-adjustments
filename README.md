@@ -54,6 +54,19 @@ Bots mount the moment their master mounts, and fly when the master flies. Stock 
 - Runs on the master's map thread and only touches bots on the master's map.
 - Startup log line: `TofuBotsAdjustments: bot mount enabled (range 100 yards).`
 
+### Bot questing (`src/BotQuesting.cpp`, key `TofuBotsAdjustments.Questing.Enable`)
+
+Questing commands for a player's own bots, whispered by the bot's master. Random bots and selfbots ignore them; autonomous alts obey only while grouped with that player.
+
+- `ride`: the bot walks to your target (or to your own vehicle when you have no target and sit in one) and clicks it, which seats it in a vehicle or triggers a quest NPC's click (summoned vehicles included). Stock `enter vehicle` works only within 5 yards and only on creatures that are vehicles; stock `leave vehicle` stays the way out.
+- `vcast <spell name | 1-6>`: the bot casts a spell of the vehicle it sits in, by name or by bar slot, on your target (ground spells at the target's position). Stock `cast` searches only the bot's own spellbook.
+- `qitem [item]`: the bot takes your target without attacking it, walks into range and line of sight, stops, and uses the quest item on it. With no item named it picks the quest item whose spell fits the target, preferring items of quests in its log. Ground-targeted items land at the target's position; items that target an object use the nearest object within 15 yards of the target (or of you). Stock `use` checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail without a message. A walk that does not finish in 30 seconds is given up.
+- `qsync`: the bot accepts every quest in your log that the core says it could take normally (`CanTakeQuest`, `CanAddQuest`; auto-complete quests are left out), through `Player::AddQuest`, which gives the quest's starting item as an NPC accept does. It then raises its kill, object, and exploration counts toward yours, holding back one step where a copy would make the quest complete. It never completes or turns in a quest and creates no quest items.
+- Vehicle follow (automatic): a bot driving a vehicle drives the vehicle after you, or after your vehicle (`MoveFollow` on the vehicle). Stock follow moves the bot's body, not the vehicle.
+- Vehicle spell mirror (automatic, `AllSpellScript::OnSpellCast`): when you cast a spell from a vehicle you drive, each of your bots in another vehicle with the same spell ID casts it on the same target or position on its next tick. Bots in your own vehicle and bots whose vehicle lacks the spell are skipped.
+- No playerbots edit: the strategy `tofu questing`, its triggers, and its actions are registered into the ten class registries at the first world tick (when the key is 1 at start) and `+tofu questing` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
+- Startup log line: `TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync, vehicle follow, vehicle spell mirror).`
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -101,6 +114,12 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Mount.Enable` | 0 | Turn the feature on |
 | `TofuBotsAdjustments.Mount.Range` | 100 | Yards from the master within which bots mount with it |
 
+### Bot questing
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Questing.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 stops it at once |
+
 All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 ## Install
@@ -114,5 +133,5 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type).
-- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`: one file per feature.
+- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`: one file per feature.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.

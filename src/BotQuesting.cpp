@@ -1,0 +1,1237 @@
+/*
+ * mod-tofubots-adjustments, bot questing (Tofu Worldview): questing commands for a player's own bots.
+ *
+ * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
+ *   ride           the bot walks to the master's target (or the master's own vehicle when the master has no target and sits in one) and clicks it: vehicles and quest NPCs that seat or summon on click. Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit.
+ *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name or by bar slot 1 to 6, on the master's target (ground spells at the target's position).
+ *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item whose spell fits the target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently.
+ *   qsync          the bot accepts every quest in the master's log that it could take normally, and raises its kill, object, and exploration counts toward the master's, but never leaves a quest complete and never turns in.
+ * Automatic, while the feature is on:
+ *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle. Stock follow moves the bot's body, not the vehicle.
+ *   spell mirror   when the master casts a spell from a vehicle he drives, each bot of his in another vehicle that has the same spell casts it on the same target or position.
+ *
+ * No playerbots file is edited. Triggers, actions, and the strategy "tofu questing" are registered into the ten class registries (public statics of the class AiObjectContexts) on the first world tick, as bot spells does, and "+tofu questing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it; who may command is also checked in the actions.
+ */
+
+#include "Config.h"
+#include "Creature.h"
+#include "GameObject.h"
+#include "CellImpl.h"
+#include "Group.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "Item.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "QuestDef.h"
+#include "ScriptMgr.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Timer.h"
+#include "Vehicle.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
+
+#include "Action.h"
+#include "ChatCommandTrigger.h"
+#include "ChatHelper.h"
+#include "Event.h"
+#include "MovementActions.h"
+#include "NamedObjectContext.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
+#include "Strategy.h"
+#include "Trigger.h"
+
+#include "DKAiObjectContext.h"
+#include "DruidAiObjectContext.h"
+#include "HunterAiObjectContext.h"
+#include "MageAiObjectContext.h"
+#include "PaladinAiObjectContext.h"
+#include "PriestAiObjectContext.h"
+#include "RogueAiObjectContext.h"
+#include "ShamanAiObjectContext.h"
+#include "WarlockAiObjectContext.h"
+#include "WarriorAiObjectContext.h"
+
+#include "TofuBotsCommon.h"
+
+#include <algorithm>
+#include <cctype>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace
+{
+    std::string const STRATEGY_NAME = "tofu questing";
+    std::string const STRATEGY_ENTRY = "+" + STRATEGY_NAME;
+
+    std::string const CMD_RIDE = "ride";
+    std::string const CMD_VCAST = "vcast";
+    std::string const CMD_QITEM = "qitem";
+    std::string const CMD_QSYNC = "qsync";
+
+    std::string const ACT_RIDE = "tofu ride";
+    std::string const ACT_VCAST = "tofu vcast";
+    std::string const ACT_QITEM = "tofu qitem";
+    std::string const ACT_QSYNC = "tofu qsync";
+    std::string const JOB = "tofu quest job";
+    std::string const VEHICLE_FOLLOW = "tofu vehicle follow";
+    std::string const VEHICLE_MIRROR = "tofu vehicle mirror";
+
+    constexpr uint32 JOB_TIMEOUT_MS = 30 * IN_MILLISECONDS;
+    constexpr float RIDE_DISTANCE = 3.0f;
+    constexpr float NO_TARGET_DISTANCE = 4.0f;
+    constexpr float GAMEOBJECT_SEARCH_RANGE = 15.0f;
+    constexpr float VEHICLE_FOLLOW_DISTANCE = 6.0f;
+    constexpr uint8 VEHICLE_BAR_SLOTS = 6;
+
+    struct Settings
+    {
+        bool enable = false;
+    };
+
+    Settings settings;
+
+    void LoadSettings()
+    {
+        Settings s;
+        s.enable = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Questing.Enable", false);
+        settings = s;
+    }
+
+    enum class JobType
+    {
+        Ride,
+        QuestItem
+    };
+
+    // A command that needs the bot to walk first. Created by the chat action, carried out over the next ticks by the job action, dropped when done, on failure, or after JOB_TIMEOUT_MS.
+    struct Job
+    {
+        JobType type = JobType::Ride;
+        ObjectGuid unitTarget;      // Ride: what to click. QuestItem: the unit the item is used on, or the unit the bot walks to.
+        ObjectGuid goTarget;        // QuestItem: the object the item is used on.
+        std::optional<Position> dest; // QuestItem: ground target, or the place to walk to when there is no target.
+        bool destIsSpellTarget = false;
+        ObjectGuid item;
+        uint32 spellId = 0;
+        uint32 startMs = 0;
+    };
+
+    struct MirrorCast
+    {
+        uint32 spellId = 0;
+        ObjectGuid unitTarget;
+        std::optional<Position> dest;
+    };
+
+    // Per-bot state, keyed by bot GUID. Bots update on their map's thread and the mirror hook runs on the caster's map thread, so every access takes the lock.
+    std::mutex stateLock;
+    std::unordered_map<ObjectGuid, Job> jobs;
+    std::unordered_map<ObjectGuid, std::vector<MirrorCast>> mirrors;
+    std::unordered_map<ObjectGuid, ObjectGuid> vehicleLeaders;
+
+    void ClearState(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        jobs.erase(guid);
+        mirrors.erase(guid);
+        vehicleLeaders.erase(guid);
+    }
+
+    void SetJob(ObjectGuid guid, Job const& job)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        jobs[guid] = job;
+    }
+
+    std::optional<Job> GetJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = jobs.find(guid);
+        if (it == jobs.end())
+            return std::nullopt;
+        return it->second;
+    }
+
+    void DropJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        jobs.erase(guid);
+    }
+
+    bool HasJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return jobs.count(guid) != 0;
+    }
+
+    // A bot whose master is a real player playing through a client, and which is not a random bot or a selfbot. An autonomous alt counts only while it is grouped with that player.
+    bool IsPlayersBot(Player* bot, PlayerbotAI* botAI)
+    {
+        if (!settings.enable || !bot || !botAI)
+            return false;
+        Player* master = botAI->GetMaster();
+        if (!master || master == bot || !TofuBots::IsClientPlayer(master))
+            return false;
+        switch (TofuBots::GetBotType(bot))
+        {
+            case TofuBots::BotType::AltBot:
+            case TofuBots::BotType::AddclassBot:
+                return true;
+            case TofuBots::BotType::AutonomousAlt:
+                return TofuAutonomousAlt::IsAltWithRealPlayer(bot);
+            default:
+                return false;
+        }
+    }
+
+    // The master, when the command came from him and this bot obeys questing commands; nullptr otherwise.
+    Player* CommandingMaster(Player* bot, PlayerbotAI* botAI, Event& event)
+    {
+        if (!IsPlayersBot(bot, botAI))
+            return nullptr;
+        Player* master = botAI->GetMaster();
+        if (event.getOwner() != master)
+            return nullptr;
+        return master;
+    }
+
+    std::string Lower(std::string text)
+    {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return text;
+    }
+
+    std::string Trim(std::string const& text)
+    {
+        size_t const first = text.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos)
+            return "";
+        size_t const last = text.find_last_not_of(" \t\r\n");
+        return text.substr(first, last - first + 1);
+    }
+
+    // ---------------------------------------------------------------- vehicles
+
+    // The creature of the vehicle the bot sits in, when its seat may cast and the vehicle is alive; nullptr otherwise.
+    Creature* CastingVehicle(Player* bot, VehicleSeatEntry const** seatOut = nullptr)
+    {
+        Vehicle* vehicle = bot->GetVehicle();
+        if (!vehicle)
+            return nullptr;
+        VehicleSeatEntry const* seat = vehicle->GetSeatForPassenger(bot);
+        if (!seat || !(seat->m_flags & VEHICLE_SEAT_FLAG_CAN_CAST))
+            return nullptr;
+        Unit* base = vehicle->GetBase();
+        if (!base || !base->IsAlive())
+            return nullptr;
+        if (seatOut)
+            *seatOut = seat;
+        return base->ToCreature();
+    }
+
+    bool VehicleHasSpell(Creature* vehicle, uint32 spellId)
+    {
+        if (!vehicle || !spellId)
+            return false;
+        for (uint8 i = 0; i < MAX_CREATURE_SPELLS; ++i)
+            if (vehicle->m_spells[i] == spellId)
+                return true;
+        return false;
+    }
+
+    // Vehicle spell by bar slot (1 to 6) or by name (case-insensitive), from the vehicle's own spell list.
+    uint32 FindVehicleSpell(Creature* vehicle, std::string const& query)
+    {
+        if (!vehicle || query.empty())
+            return 0;
+        if (query.size() == 1 && query[0] >= '1' && query[0] < static_cast<char>('1' + VEHICLE_BAR_SLOTS))
+        {
+            uint32 const spellId = vehicle->m_spells[query[0] - '1'];
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            return (info && !info->IsPassive()) ? spellId : 0;
+        }
+        std::string const wanted = Lower(query);
+        for (uint8 i = 0; i < MAX_CREATURE_SPELLS; ++i)
+        {
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(vehicle->m_spells[i]);
+            if (!info || info->IsPassive() || !info->SpellName[LOCALE_enUS])
+                continue;
+            if (Lower(info->SpellName[LOCALE_enUS]) == wanted)
+                return info->Id;
+        }
+        return 0;
+    }
+
+    // Casts a spell of the bot's vehicle on a unit, at a position, or with no target, as the vehicle's driver or gunner would. Returns false with a reason.
+    bool CastVehicleSpell(Player* bot, uint32 spellId, Unit* target, std::optional<Position> const& dest, std::string& reason)
+    {
+        VehicleSeatEntry const* seat = nullptr;
+        Creature* vehicle = CastingVehicle(bot, &seat);
+        if (!vehicle)
+        {
+            reason = "I am not in a vehicle seat that can cast.";
+            return false;
+        }
+        if (!VehicleHasSpell(vehicle, spellId))
+        {
+            reason = "My vehicle does not have that spell.";
+            return false;
+        }
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (!info)
+        {
+            reason = "Unknown spell.";
+            return false;
+        }
+        if (vehicle->GetSpellHistory()->HasCooldown(spellId))
+        {
+            reason = "That vehicle spell is on cooldown.";
+            return false;
+        }
+
+        uint32 const mask = info->GetExplicitTargetMask();
+        SpellCastTargets targets;
+        if (mask & TARGET_FLAG_DEST_LOCATION)
+        {
+            if (dest)
+                targets.SetDst(*dest);
+            else if (target)
+                targets.SetDst(*target);
+            else
+            {
+                reason = "That spell needs a target or a place.";
+                return false;
+            }
+        }
+        else if (mask & TARGET_FLAG_UNIT_MASK)
+        {
+            if (!target)
+            {
+                reason = "That spell needs a target.";
+                return false;
+            }
+            targets.SetUnitTarget(target);
+        }
+        else if (target)
+            targets.SetUnitTarget(target);
+
+        if (mask & TARGET_FLAG_SOURCE_LOCATION)
+            targets.SetSrc(vehicle->GetPositionX(), vehicle->GetPositionY(), vehicle->GetPositionZ());
+
+        // Face what it shoots at when the seat may turn the vehicle.
+        bool const canTurn = seat->CanControl() || (seat->m_flags & VEHICLE_SEAT_FLAG_ALLOW_TURNING);
+        if (canTurn)
+        {
+            if (target && target != vehicle)
+                vehicle->SetFacingToObject(target);
+            else if (dest)
+                vehicle->SetFacingTo(vehicle->GetAngle(dest->GetPositionX(), dest->GetPositionY()));
+        }
+
+        Spell* spell = new Spell(vehicle, info, TRIGGERED_NONE);
+        SpellCastResult const result = spell->prepare(&targets);
+        if (result != SPELL_CAST_OK)
+        {
+            reason = "The vehicle spell failed (error " + std::to_string(static_cast<uint32>(result)) + ").";
+            return false;
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------- quest items
+
+    // The item's use spell (trigger on use), or 0.
+    uint32 ItemUseSpell(ItemTemplate const* proto)
+    {
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+        {
+            if (proto->Spells[i].SpellId <= 0 || proto->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(proto->Spells[i].SpellId);
+            if (info && !info->IsPassive())
+                return info->Id;
+        }
+        return 0;
+    }
+
+    // True when the item belongs to a quest in the bot's log (its source or start item).
+    bool ItemOfLoggedQuest(Player* bot, uint32 entry)
+    {
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            uint32 const questId = bot->GetQuestSlotQuestId(slot);
+            Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+            if (!quest)
+                continue;
+            if (quest->GetSrcItemId() == entry)
+                return true;
+            for (uint8 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
+                if (quest->ItemDrop[i] == entry)
+                    return true;
+        }
+        return false;
+    }
+
+    bool IsQuestUseItem(Player* bot, Item* item)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (!proto || proto->StartQuest || !ItemUseSpell(proto))
+            return false;
+        return proto->Class == ITEM_CLASS_QUEST || proto->Bonding == BIND_QUEST_ITEM || ItemOfLoggedQuest(bot, proto->ItemId);
+    }
+
+    bool SpellFitsUnit(Player* bot, SpellInfo const* info, Unit* target)
+    {
+        if (!target)
+            return false;
+        if (info->CheckExplicitTarget(bot, target) != SPELL_CAST_OK)
+            return false;
+        return info->CheckTarget(bot, target, false) == SPELL_CAST_OK;
+    }
+
+    std::vector<Item*> BagItems(Player* bot)
+    {
+        std::vector<Item*> items;
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                items.push_back(item);
+        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+            if (Bag* container = bot->GetBagByPos(bag))
+                for (uint32 slot = 0; slot < container->GetBagSize(); ++slot)
+                    if (Item* item = container->GetItemByPos(static_cast<uint8>(slot)))
+                        items.push_back(item);
+        return items;
+    }
+
+    // The quest item to use with no item named: one whose spell fits the unit target when there is one, preferring items of quests in the bot's log.
+    Item* PickQuestItem(Player* bot, Unit* target)
+    {
+        Item* best = nullptr;
+        int32 bestScore = -1;
+        for (Item* item : BagItems(bot))
+        {
+            if (!IsQuestUseItem(bot, item))
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(ItemUseSpell(item->GetTemplate()));
+            if (!info)
+                continue;
+            uint32 const mask = info->GetExplicitTargetMask();
+            int32 score = ItemOfLoggedQuest(bot, item->GetEntry()) ? 2 : 0;
+            if (mask & TARGET_FLAG_UNIT_MASK)
+            {
+                if (!SpellFitsUnit(bot, info, target))
+                    continue;
+                score += 4;
+            }
+            else if (target && (mask & TARGET_FLAG_DEST_LOCATION))
+                score += 1;
+            if (score > bestScore)
+            {
+                best = item;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    // The nearest spawned object to a point, for item spells that target an object.
+    GameObject* NearestGameObject(Player* bot, Position const& around)
+    {
+        std::list<GameObject*> objects;
+        float const searchRange = GAMEOBJECT_SEARCH_RANGE + bot->GetDistance(around);
+        Acore::GameObjectInRangeCheck check(around.GetPositionX(), around.GetPositionY(), around.GetPositionZ(), GAMEOBJECT_SEARCH_RANGE);
+        Acore::GameObjectListSearcher<Acore::GameObjectInRangeCheck> searcher(bot, objects, check);
+        Cell::VisitObjects(bot, searcher, searchRange);
+        GameObject* best = nullptr;
+        float bestDist = GAMEOBJECT_SEARCH_RANGE;
+        for (GameObject* go : objects)
+        {
+            if (!go || !go->isSpawned() || go->GetGoType() == GAMEOBJECT_TYPE_TRANSPORT || go->GetGoType() == GAMEOBJECT_TYPE_MO_TRANSPORT)
+                continue;
+            float const dist = go->GetExactDist(&around);
+            if (dist < bestDist)
+            {
+                best = go;
+                bestDist = dist;
+            }
+        }
+        return best;
+    }
+
+    // Uses the item through the client's use-item packet, so item scripts and the core's checks run as for a player.
+    void UseItemWithTargets(Player* bot, Item* item, uint32 spellId, SpellCastTargets& targets)
+    {
+        WorldPacket packet(CMSG_USE_ITEM);
+        uint8 const castCount = 1;
+        uint32 const glyphIndex = 0;
+        uint8 const castFlags = 0;
+        packet << item->GetBagSlot() << item->GetSlot() << castCount << spellId << item->GetGUID() << glyphIndex << castFlags;
+        targets.Write(packet);
+        bot->GetSession()->HandleUseItemOpcode(packet);
+    }
+
+    // ---------------------------------------------------------------- quest sync
+
+    struct SyncResult
+    {
+        uint32 accepted = 0;
+        uint32 updated = 0;
+        uint32 held = 0;
+    };
+
+    // Raises the bot's objective counts toward the master's for one quest, never so far that the quest would be complete.
+    bool SyncProgress(Player* bot, Player* master, Quest const* quest, SyncResult& result)
+    {
+        uint32 const questId = quest->GetQuestId();
+        if (bot->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE || bot->FindQuestSlot(questId) >= MAX_QUEST_LOG_SIZE)
+            return false;
+        QuestStatusMap& masterMap = master->getQuestStatusMap();
+        auto masterIt = masterMap.find(questId);
+        if (masterIt == masterMap.end())
+            return false;
+        QuestStatusData const& from = masterIt->second;
+        QuestStatusMap& botMap = bot->getQuestStatusMap();
+        auto botIt = botMap.find(questId);
+        if (botIt == botMap.end())
+            return false;
+        QuestStatusData const before = botIt->second;
+        QuestStatusData planned = before;
+
+        std::vector<uint8> raised;
+        for (uint8 j = 0; j < QUEST_OBJECTIVES_COUNT; ++j)
+        {
+            if (quest->RequiredNpcOrGo[j] == 0 || quest->RequiredNpcOrGoCount[j] == 0)
+                continue;
+            uint16 const target = std::min<uint16>(from.CreatureOrGOCount[j], static_cast<uint16>(quest->RequiredNpcOrGoCount[j]));
+            if (target > planned.CreatureOrGOCount[j])
+            {
+                planned.CreatureOrGOCount[j] = target;
+                raised.push_back(j);
+            }
+        }
+        bool exploreRaised = false;
+        if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) && from.Explored && !planned.Explored)
+        {
+            planned.Explored = true;
+            exploreRaised = true;
+        }
+        if (raised.empty() && !exploreRaised)
+            return false;
+
+        // Hold back so the copy never completes the quest: first the exploration flag, then one count at a time from the last raised objective.
+        bool held = false;
+        if (bot->CanCompleteQuest(questId, &planned) && exploreRaised)
+        {
+            planned.Explored = false;
+            exploreRaised = false;
+            held = true;
+        }
+        while (bot->CanCompleteQuest(questId, &planned) && !raised.empty())
+        {
+            uint8 const j = raised.back();
+            planned.CreatureOrGOCount[j] = static_cast<uint16>(planned.CreatureOrGOCount[j] - 1);
+            held = true;
+            if (planned.CreatureOrGOCount[j] <= before.CreatureOrGOCount[j])
+                raised.pop_back();
+        }
+        if (bot->CanCompleteQuest(questId, &planned))
+            return false; // complete for reasons of its own (items in bags); the copy adds nothing
+        if (held)
+            ++result.held;
+
+        bool changed = false;
+        QuestStatusData& live = botIt->second;
+        for (uint8 j : raised)
+        {
+            uint16 const oldCount = live.CreatureOrGOCount[j];
+            uint16 const newCount = planned.CreatureOrGOCount[j];
+            if (newCount <= oldCount)
+                continue;
+            live.CreatureOrGOCount[j] = newCount;
+            bot->SendQuestUpdateAddCreatureOrGo(quest, ObjectGuid::Empty, j, oldCount, static_cast<uint16>(newCount - oldCount));
+            changed = true;
+        }
+        if (exploreRaised)
+        {
+            live.Explored = true;
+            changed = true;
+        }
+        if (changed)
+        {
+            bot->GetQuestStatusSaveMap()[questId] = true;
+            bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_QUEST_STATUS);
+            ++result.updated;
+        }
+        return changed;
+    }
+
+    SyncResult SyncQuests(Player* bot, Player* master)
+    {
+        SyncResult result;
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            uint32 const questId = master->GetQuestSlotQuestId(slot);
+            Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+            if (!quest)
+                continue;
+            QuestStatus const masterStatus = master->GetQuestStatus(questId);
+            if (masterStatus != QUEST_STATUS_INCOMPLETE && masterStatus != QUEST_STATUS_COMPLETE)
+                continue;
+
+            if (bot->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+            {
+                // Auto-complete quests would be complete at once; they are left out.
+                if (quest->IsAutoComplete())
+                    continue;
+                if (!bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
+                    continue;
+                // AddQuest, not AddQuestAndCheckCompletion: the quest is never completed here. It gives the quest's source item and counts quest items already in bags, as accepting at an NPC does.
+                bot->AddQuest(quest, master);
+                sScriptMgr->OnPlayerQuestAccept(bot, quest);
+                if (bot->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+                    continue;
+                ++result.accepted;
+            }
+            SyncProgress(bot, master, quest, result);
+        }
+        return result;
+    }
+
+    // ---------------------------------------------------------------- triggers
+
+    class TofuQuestJobTrigger : public Trigger
+    {
+    public:
+        TofuQuestJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, JOB) {}
+        bool IsActive() override { return bot && IsPlayersBot(bot, botAI) && HasJob(bot->GetGUID()); }
+    };
+
+    class TofuVehicleFollowTrigger : public Trigger
+    {
+    public:
+        TofuVehicleFollowTrigger(PlayerbotAI* botAI) : Trigger(botAI, VEHICLE_FOLLOW) {}
+
+        bool IsActive() override
+        {
+            if (!bot || !IsPlayersBot(bot, botAI) || !botAI->IsInVehicle(true))
+                return false;
+            Player* master = botAI->GetMaster();
+            if (!master->IsInWorld() || master->GetMapId() != bot->GetMapId())
+                return false;
+            // The master rides in the bot's own vehicle: the bot drives where it likes.
+            return master->GetVehicleBase() != bot->GetVehicleBase();
+        }
+    };
+
+    class TofuVehicleMirrorTrigger : public Trigger
+    {
+    public:
+        TofuVehicleMirrorTrigger(PlayerbotAI* botAI) : Trigger(botAI, VEHICLE_MIRROR) {}
+
+        bool IsActive() override
+        {
+            if (!bot || !IsPlayersBot(bot, botAI))
+                return false;
+            std::lock_guard<std::mutex> guard(stateLock);
+            auto it = mirrors.find(bot->GetGUID());
+            return it != mirrors.end() && !it->second.empty();
+        }
+    };
+
+    // ---------------------------------------------------------------- actions
+
+    class TofuRideAction : public Action
+    {
+    public:
+        TofuRideAction(PlayerbotAI* botAI) : Action(botAI, ACT_RIDE) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = CommandingMaster(bot, botAI, event);
+            if (!master)
+                return false;
+            if (bot->GetVehicle())
+            {
+                botAI->TellMaster("I am already in a vehicle. Whisper 'leave vehicle' first.");
+                return false;
+            }
+            Unit* target = master->GetSelectedUnit();
+            if (!target)
+                target = master->GetVehicleBase();
+            if (!target || target == bot || !target->IsInWorld() || target->GetMapId() != bot->GetMapId())
+            {
+                botAI->TellMaster("Target the vehicle or the NPC I should get on first.");
+                return false;
+            }
+            bool const clickable = target->HasNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
+            Vehicle* kit = target->GetVehicleKit();
+            if (!clickable && !(kit && kit->GetAvailableSeatCount()))
+            {
+                botAI->TellMaster("I cannot get on that.");
+                return false;
+            }
+            Job job;
+            job.type = JobType::Ride;
+            job.unitTarget = target->GetGUID();
+            job.startMs = getMSTime();
+            SetJob(bot->GetGUID(), job);
+            return true;
+        }
+    };
+
+    class TofuVCastAction : public Action
+    {
+    public:
+        TofuVCastAction(PlayerbotAI* botAI) : Action(botAI, ACT_VCAST) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = CommandingMaster(bot, botAI, event);
+            if (!master)
+                return false;
+            Creature* vehicle = CastingVehicle(bot);
+            if (!vehicle)
+            {
+                botAI->TellMaster("I am not in a vehicle seat that can cast.");
+                return false;
+            }
+            std::string const query = Trim(event.getParam());
+            uint32 const spellId = FindVehicleSpell(vehicle, query);
+            if (!spellId)
+            {
+                botAI->TellMaster(query.empty() ? "Which vehicle spell? Give a name or a slot 1 to 6." : "My vehicle has no spell '" + query + "'.");
+                return false;
+            }
+            Unit* target = master->GetSelectedUnit();
+            std::string reason;
+            if (!CastVehicleSpell(bot, spellId, target, std::nullopt, reason))
+            {
+                botAI->TellMaster(reason);
+                return false;
+            }
+            return true;
+        }
+    };
+
+    class TofuQItemAction : public Action
+    {
+    public:
+        TofuQItemAction(PlayerbotAI* botAI) : Action(botAI, ACT_QITEM) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = CommandingMaster(bot, botAI, event);
+            if (!master)
+                return false;
+            if (bot->GetVehicle())
+            {
+                botAI->TellMaster("I cannot use items in a vehicle.");
+                return false;
+            }
+
+            Unit* target = master->GetSelectedUnit();
+            if (target && (!target->IsInWorld() || target->GetMapId() != bot->GetMapId()))
+                target = nullptr;
+
+            Item* item = nullptr;
+            std::string const name = Trim(event.getParam());
+            if (!name.empty())
+            {
+                std::vector<Item*> found = AI_VALUE2(std::vector<Item*>, "inventory items", name);
+                if (found.empty())
+                {
+                    botAI->TellMaster("I do not have " + name + ".");
+                    return false;
+                }
+                item = found.front();
+            }
+            else
+                item = PickQuestItem(bot, target);
+
+            if (!item)
+            {
+                botAI->TellMaster(target ? "I have no quest item that works on that target." : "I have no quest item to use. Target something first.");
+                return false;
+            }
+            uint32 const spellId = ItemUseSpell(item->GetTemplate());
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            if (!info)
+            {
+                botAI->TellMaster(ChatHelper::FormatItem(item->GetTemplate()) + " cannot be used.");
+                return false;
+            }
+
+            Job job;
+            job.type = JobType::QuestItem;
+            job.item = item->GetGUID();
+            job.spellId = spellId;
+            job.startMs = getMSTime();
+            uint32 const mask = info->GetExplicitTargetMask();
+            if (mask & TARGET_FLAG_UNIT_MASK)
+            {
+                if (!target)
+                {
+                    botAI->TellMaster("Target what I should use " + ChatHelper::FormatItem(item->GetTemplate()) + " on first.");
+                    return false;
+                }
+                job.unitTarget = target->GetGUID();
+            }
+            else if (mask & TARGET_FLAG_DEST_LOCATION)
+            {
+                job.dest = target ? target->GetPosition() : master->GetPosition();
+                job.destIsSpellTarget = true;
+            }
+            else if (mask & TARGET_FLAG_GAMEOBJECT_MASK)
+            {
+                GameObject* go = NearestGameObject(bot, target ? target->GetPosition() : master->GetPosition());
+                if (!go)
+                {
+                    botAI->TellMaster("I see no object to use " + ChatHelper::FormatItem(item->GetTemplate()) + " on.");
+                    return false;
+                }
+                job.goTarget = go->GetGUID();
+            }
+            else if (target)
+                job.unitTarget = target->GetGUID();
+            else
+                job.dest = master->GetPosition();
+
+            // Assist: take the master's target, without attacking it.
+            if (target)
+                bot->SetSelection(target->GetGUID());
+            SetJob(bot->GetGUID(), job);
+            return true;
+        }
+    };
+
+    class TofuQSyncAction : public Action
+    {
+    public:
+        TofuQSyncAction(PlayerbotAI* botAI) : Action(botAI, ACT_QSYNC) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = CommandingMaster(bot, botAI, event);
+            if (!master)
+                return false;
+            // Same map only: the master's quest data is read on the bot's map thread.
+            if (!master->IsInWorld() || !bot->IsInMap(master))
+            {
+                botAI->TellMaster("I must be on the same map as you to sync quests.");
+                return false;
+            }
+            SyncResult const result = SyncQuests(bot, master);
+            std::string text = "Quest sync: accepted " + std::to_string(result.accepted) + ", progress copied on " + std::to_string(result.updated) + ".";
+            if (result.held)
+                text += " Held " + std::to_string(result.held) + " one step short of complete.";
+            botAI->TellMaster(text);
+            return true;
+        }
+    };
+
+    // Walks to the job's target, then clicks it (ride) or uses the item on it (qitem).
+    class TofuQuestJobAction : public MovementAction
+    {
+    public:
+        TofuQuestJobAction(PlayerbotAI* botAI) : MovementAction(botAI, JOB) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            std::optional<Job> job = GetJob(bot->GetGUID());
+            if (!job)
+                return false;
+            if (!IsPlayersBot(bot, botAI) || !bot->IsAlive())
+            {
+                DropJob(bot->GetGUID());
+                return false;
+            }
+            if (getMSTimeDiff(job->startMs, getMSTime()) > JOB_TIMEOUT_MS)
+            {
+                DropJob(bot->GetGUID());
+                botAI->TellMaster("I could not get there in time; gave up.");
+                return false;
+            }
+            if (bot->IsNonMeleeSpellCast(false))
+                return true;
+            return job->type == JobType::Ride ? DoRide(*job) : DoQuestItem(*job);
+        }
+
+    private:
+        bool Fail(std::string const& text)
+        {
+            DropJob(bot->GetGUID());
+            botAI->TellMaster(text);
+            return false;
+        }
+
+        bool DoRide(Job const& job)
+        {
+            Unit* target = botAI->GetUnit(job.unitTarget);
+            if (!target || !target->IsInWorld() || target->GetMapId() != bot->GetMapId())
+                return Fail("What I should get on is gone.");
+            if (bot->GetVehicle())
+            {
+                DropJob(bot->GetGUID());
+                return true;
+            }
+            if (bot->GetDistance(target) > RIDE_DISTANCE)
+            {
+                // MoveTo also returns false while an earlier move is still running, so only a bot that cannot move at all gives up at once; otherwise the job timeout ends it.
+                if (!MoveTo(target, RIDE_DISTANCE - 1.0f) && !IsMovingAllowed())
+                    return Fail("I cannot move right now.");
+                return true;
+            }
+
+            bot->StopMoving();
+            // Mounted players cannot click vehicles.
+            if (bot->IsMounted())
+                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            target->HandleSpellClick(bot);
+            if (!bot->GetVehicle())
+            {
+                Vehicle* kit = target->GetVehicleKit();
+                if (kit && kit->GetAvailableSeatCount())
+                    bot->EnterVehicle(target);
+            }
+            DropJob(bot->GetGUID());
+            // A click that summons a vehicle seats the bot a moment later, so no failure is reported here.
+            return true;
+        }
+
+        bool DoQuestItem(Job const& job)
+        {
+            Item* item = bot->GetItemByGuid(job.item);
+            if (!item)
+                return Fail("The quest item is gone.");
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(job.spellId);
+            if (!info)
+                return Fail("The quest item cannot be used.");
+            std::string const itemText = ChatHelper::FormatItem(item->GetTemplate());
+
+            Unit* unit = job.unitTarget ? botAI->GetUnit(job.unitTarget) : nullptr;
+            GameObject* go = job.goTarget ? botAI->GetGameObject(job.goTarget) : nullptr;
+            if (job.unitTarget && (!unit || !unit->IsInWorld() || unit->GetMapId() != bot->GetMapId()))
+                return Fail("My target is gone.");
+            if (job.goTarget && (!go || !go->isSpawned()))
+                return Fail("The object is gone.");
+
+            float range = info->GetMaxRange(info->IsPositive(), bot);
+            if (range < NO_TARGET_DISTANCE)
+                range = NO_TARGET_DISTANCE;
+            float const stopAt = std::max(1.5f, range - 2.0f);
+
+            WorldObject* walkTo = unit ? static_cast<WorldObject*>(unit) : static_cast<WorldObject*>(go);
+            if (walkTo)
+            {
+                if (bot->GetDistance(walkTo) > stopAt || !bot->IsWithinLOSInMap(walkTo))
+                {
+                    if (!MoveTo(walkTo, bot->GetDistance(walkTo) > stopAt ? stopAt : 1.5f) && !IsMovingAllowed())
+                        return Fail("I cannot move right now.");
+                    return true;
+                }
+            }
+            else if (job.dest)
+            {
+                float const closeEnough = job.destIsSpellTarget ? stopAt : NO_TARGET_DISTANCE;
+                if (bot->GetExactDist(&*job.dest) > closeEnough)
+                {
+                    if (!MoveTo(bot->GetMapId(), job.dest->GetPositionX(), job.dest->GetPositionY(), job.dest->GetPositionZ()) && !IsMovingAllowed())
+                        return Fail("I cannot move right now.");
+                    return true;
+                }
+            }
+
+            bot->StopMoving();
+            SpellCastTargets targets;
+            std::string targetText;
+            if (unit)
+            {
+                bot->SetSelection(unit->GetGUID());
+                bot->SetFacingToObject(unit);
+                targets.SetUnitTarget(unit);
+                targetText = unit->GetName();
+            }
+            else if (go)
+            {
+                bot->SetFacingToObject(go);
+                targets.SetGOTarget(go);
+                targetText = go->GetName();
+            }
+            else if (job.dest && job.destIsSpellTarget)
+            {
+                targets.SetDst(*job.dest);
+                targetText = "the ground";
+            }
+            DropJob(bot->GetGUID());
+            UseItemWithTargets(bot, item, job.spellId, targets);
+            botAI->TellMaster(targetText.empty() ? "Using " + itemText + "." : "Using " + itemText + " on " + targetText + ".");
+            return true;
+        }
+    };
+
+    // Drives the bot's vehicle after the master, or after the master's vehicle.
+    class TofuVehicleFollowAction : public Action
+    {
+    public:
+        TofuVehicleFollowAction(PlayerbotAI* botAI) : Action(botAI, VEHICLE_FOLLOW) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            Player* master = botAI->GetMaster();
+            Unit* vehicle = bot->GetVehicleBase();
+            if (!master || !vehicle)
+                return false;
+            Unit* leader = master->GetVehicleBase();
+            if (!leader)
+                leader = master;
+
+            ObjectGuid previous;
+            {
+                std::lock_guard<std::mutex> guard(stateLock);
+                previous = vehicleLeaders[bot->GetGUID()];
+            }
+            bool const following = vehicle->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE && previous == leader->GetGUID();
+            if (!following)
+            {
+                vehicle->GetMotionMaster()->Clear();
+                vehicle->GetMotionMaster()->MoveFollow(leader, VEHICLE_FOLLOW_DISTANCE, frand(0.0f, 2.0f * static_cast<float>(M_PI)));
+                std::lock_guard<std::mutex> guard(stateLock);
+                vehicleLeaders[bot->GetGUID()] = leader->GetGUID();
+            }
+            // Returns true so stock follow, which would move the bot's body instead of the vehicle, does not run this tick.
+            return true;
+        }
+    };
+
+    // Casts the vehicle spells the master cast, queued by the spell hook.
+    class TofuVehicleMirrorAction : public Action
+    {
+    public:
+        TofuVehicleMirrorAction(PlayerbotAI* botAI) : Action(botAI, VEHICLE_MIRROR) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            std::vector<MirrorCast> queued;
+            {
+                std::lock_guard<std::mutex> guard(stateLock);
+                auto it = mirrors.find(bot->GetGUID());
+                if (it == mirrors.end())
+                    return false;
+                queued.swap(it->second);
+                mirrors.erase(it);
+            }
+            bool any = false;
+            for (MirrorCast const& cast : queued)
+            {
+                Unit* target = cast.unitTarget ? botAI->GetUnit(cast.unitTarget) : nullptr;
+                std::string reason;
+                if (CastVehicleSpell(bot, cast.spellId, target, cast.dest, reason))
+                    any = true;
+            }
+            return any;
+        }
+    };
+
+    // ---------------------------------------------------------------- strategy and registration
+
+    class TofuQuestingStrategy : public Strategy
+    {
+    public:
+        TofuQuestingStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return STRATEGY_NAME; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            triggers.push_back(new TriggerNode(CMD_RIDE, { NextAction(ACT_RIDE, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_VCAST, { NextAction(ACT_VCAST, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_QITEM, { NextAction(ACT_QITEM, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_QSYNC, { NextAction(ACT_QSYNC, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(VEHICLE_MIRROR, { NextAction(VEHICLE_MIRROR, ACTION_EMERGENCY + 6.0f) }));
+            triggers.push_back(new TriggerNode(JOB, { NextAction(JOB, ACTION_MOVE + 9.0f) }));
+            triggers.push_back(new TriggerNode(VEHICLE_FOLLOW, { NextAction(VEHICLE_FOLLOW, ACTION_MOVE + 8.0f) }));
+        }
+    };
+
+    class TofuQuestingStrategyContext : public NamedObjectContext<Strategy>
+    {
+    public:
+        TofuQuestingStrategyContext()
+        {
+            creators[STRATEGY_NAME] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuQuestingStrategy(botAI); };
+        }
+    };
+
+    class TofuQuestingTriggerContext : public NamedObjectContext<Trigger>
+    {
+    public:
+        TofuQuestingTriggerContext()
+        {
+            creators[CMD_RIDE] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_RIDE); };
+            creators[CMD_VCAST] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_VCAST); };
+            creators[CMD_QITEM] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QITEM); };
+            creators[CMD_QSYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QSYNC); };
+            creators[JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuQuestJobTrigger(botAI); };
+            creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleFollowTrigger(botAI); };
+            creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleMirrorTrigger(botAI); };
+        }
+    };
+
+    class TofuQuestingActionContext : public NamedObjectContext<Action>
+    {
+    public:
+        TofuQuestingActionContext()
+        {
+            creators[ACT_RIDE] = [](PlayerbotAI* botAI) -> Action* { return new TofuRideAction(botAI); };
+            creators[ACT_VCAST] = [](PlayerbotAI* botAI) -> Action* { return new TofuVCastAction(botAI); };
+            creators[ACT_QITEM] = [](PlayerbotAI* botAI) -> Action* { return new TofuQItemAction(botAI); };
+            creators[ACT_QSYNC] = [](PlayerbotAI* botAI) -> Action* { return new TofuQSyncAction(botAI); };
+            creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuQuestJobAction(botAI); };
+            creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleFollowAction(botAI); };
+            creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleMirrorAction(botAI); };
+        }
+    };
+
+    void AppendStrategy(std::string& list)
+    {
+        if (list.find(STRATEGY_ENTRY) != std::string::npos)
+            return;
+        if (!list.empty() && list.back() != ',')
+            list += ",";
+        list += STRATEGY_ENTRY;
+    }
+
+    template <class Ctx>
+    void RegisterIn()
+    {
+        Ctx::sharedStrategyContexts.Add(new TofuQuestingStrategyContext());
+        Ctx::sharedTriggerContexts.Add(new TofuQuestingTriggerContext());
+        Ctx::sharedActionContexts.Add(new TofuQuestingActionContext());
+    }
+}
+
+class TofuBotQuesting_WorldScript : public WorldScript
+{
+public:
+    TofuBotQuesting_WorldScript() : WorldScript("TofuBotQuesting_WorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD, WORLDHOOK_ON_UPDATE }) {}
+
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        LoadSettings();
+    }
+
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        if (registered)
+        {
+            if (appended)
+                AppendAll();
+            return;
+        }
+        registered = true;
+        if (!settings.enable)
+            return;
+
+        RegisterIn<WarriorAiObjectContext>();
+        RegisterIn<PaladinAiObjectContext>();
+        RegisterIn<DruidAiObjectContext>();
+        RegisterIn<DKAiObjectContext>();
+        RegisterIn<HunterAiObjectContext>();
+        RegisterIn<MageAiObjectContext>();
+        RegisterIn<PriestAiObjectContext>();
+        RegisterIn<RogueAiObjectContext>();
+        RegisterIn<ShamanAiObjectContext>();
+        RegisterIn<WarlockAiObjectContext>();
+        AppendAll();
+        appended = true;
+        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync, vehicle follow, vehicle spell mirror).");
+    }
+
+private:
+    static void AppendAll()
+    {
+        AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
+        AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+    }
+
+    bool registered = false;
+    bool appended = false;
+};
+
+// Queues the master's vehicle spell for each of his bots in another vehicle with the same spell. Runs on the caster's map thread; only bots on that map are queued, and they cast on their own tick.
+class TofuBotQuesting_SpellScript : public AllSpellScript
+{
+public:
+    TofuBotQuesting_SpellScript() : AllSpellScript("TofuBotQuesting_SpellScript", { ALLSPELLHOOK_ON_CAST }) {}
+
+    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
+    {
+        if (!settings.enable || !spell || !caster || !spellInfo || spell->IsTriggered())
+            return;
+        Creature* vehicle = caster->ToCreature();
+        if (!vehicle || !vehicle->IsVehicle() || !VehicleHasSpell(vehicle, spellInfo->Id))
+            return;
+        Unit* charmer = vehicle->GetCharmer();
+        Player* driver = charmer ? charmer->ToPlayer() : nullptr;
+        if (!driver || !TofuBots::IsClientPlayer(driver))
+            return;
+        Group* group = driver->GetGroup();
+        if (!group)
+            return;
+
+        MirrorCast cast;
+        cast.spellId = spellInfo->Id;
+        if (Unit* target = spell->m_targets.GetUnitTarget())
+            if (target != vehicle)
+                cast.unitTarget = target->GetGUID();
+        if (spell->m_targets.HasDst())
+            if (WorldLocation const* dst = spell->m_targets.GetDstPos())
+                cast.dest = Position(dst->GetPositionX(), dst->GetPositionY(), dst->GetPositionZ(), dst->GetOrientation());
+
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == driver || !member->IsInWorld() || !member->IsInMap(driver))
+                continue;
+            PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+            if (!memberAI || memberAI->GetMaster() != driver || !IsPlayersBot(member, memberAI))
+                continue;
+            Unit* memberVehicle = member->GetVehicleBase();
+            if (!memberVehicle || memberVehicle == vehicle)
+                continue;
+            if (!VehicleHasSpell(memberVehicle->ToCreature(), cast.spellId))
+                continue;
+            std::lock_guard<std::mutex> guard(stateLock);
+            mirrors[member->GetGUID()].push_back(cast);
+        }
+    }
+};
+
+class TofuBotQuesting_PlayerScript : public PlayerScript
+{
+public:
+    TofuBotQuesting_PlayerScript() : PlayerScript("TofuBotQuesting_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
+
+    void OnPlayerLogout(Player* player) override
+    {
+        if (player)
+            ClearState(player->GetGUID());
+    }
+};
+
+void AddSC_tofubots_questing()
+{
+    new TofuBotQuesting_WorldScript();
+    new TofuBotQuesting_SpellScript();
+    new TofuBotQuesting_PlayerScript();
+}

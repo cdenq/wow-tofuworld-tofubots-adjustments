@@ -206,3 +206,24 @@ TofuBotsAdjustments.Mount.Enable = 0
 #        Default:     100
 
 TofuBotsAdjustments.Mount.Range = 100
+
+
+################################################################################
+# Bot questing
+#
+# Questing commands for a player's own bots, whispered by the bot's master (random bots and selfbots ignore them; autonomous alts obey only while grouped with that player):
+#     ride            walk to your target (or your own vehicle when you have no target and sit in one) and click it: vehicles and quest NPCs that seat or summon on click
+#     vcast <spell>   cast a spell of the bot's vehicle by name or bar slot 1 to 6 on your target
+#     qitem [item]    take your target without attacking it, walk into range, and use the quest item on it; with no item named, the quest item whose spell fits the target
+#     qsync           accept every quest in your log the bot could take normally and copy your kill, object, and exploration counts, never so far that a quest becomes complete; nothing is turned in
+# Automatic: a bot driving a vehicle drives it after you (or your vehicle), and when you cast a spell from a vehicle you drive, each of your bots in another vehicle with the same spell casts it on the same target.
+# The strategy "tofu questing" is registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. Turning it off with .reload config stops every command and behavior at once.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Questing.Enable
+#        Description: Questing commands and vehicle behavior for a player's own bots.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Questing.Enable = 0
