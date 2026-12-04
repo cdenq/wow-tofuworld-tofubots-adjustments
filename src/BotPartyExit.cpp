@@ -30,11 +30,15 @@
 
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace
 {
 constexpr char LOG_PREFIX[] = "mod-tofu-bot-party-exit:";
+// A bot that is due while not in the world (mid far teleport) is checked again after this long, at most this often.
+constexpr uint32 NOT_IN_WORLD_RETRY_MS = 2000;
+constexpr uint32 NOT_IN_WORLD_MAX_RETRIES = 5;
 
 struct ModuleConfig
 {
@@ -50,8 +54,14 @@ struct ModuleConfig
 ModuleConfig g_Config;
 
 std::mutex g_Mutex;
-// Bot GUID (raw) -> milliseconds left before it is handled.
-std::unordered_map<uint64, uint32> g_Pending;
+struct PendingExit
+{
+    uint32 msLeft = 0;   // milliseconds left before it is handled
+    uint32 retries = 0;  // times it was due while not in the world
+};
+
+// Bot GUID (raw) -> when it is handled.
+std::unordered_map<uint64, PendingExit> g_Pending;
 // Random bot GUID (raw) -> where it stood when it last joined a group.
 std::unordered_map<uint64, WorldLocation> g_JoinPositions;
 
@@ -104,7 +114,7 @@ void NoteLeft(ObjectGuid guid)
         return;
     }
 
-    g_Pending[guid.GetRawValue()] = g_Config.delayMs;
+    g_Pending[guid.GetRawValue()] = PendingExit{ g_Config.delayMs, 0 };
 }
 
 bool LogoutBot(Player* bot, Player* master)
@@ -176,19 +186,34 @@ void ReleaseRandomBot(Player* bot, PlayerbotAI* botAI, uint64 rawGuid)
     LOG_INFO("module", "{} {} (random bot) left the group: released, {}", LOG_PREFIX, bot->GetName(), teleport);
 }
 
-void Handle(uint64 rawGuid)
+void Handle(uint64 rawGuid, uint32 retries)
 {
     Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid(rawGuid));
-    if (!bot || !bot->IsInWorld())
+    if (!bot)
     {
         std::lock_guard<std::mutex> lock(g_Mutex);
         g_JoinPositions.erase(rawGuid);
         return;
     }
 
+    // Connected but not in the world: mid far teleport (a map change). Check again shortly.
+    if (!bot->IsInWorld())
+    {
+        std::lock_guard<std::mutex> lock(g_Mutex);
+        if (retries < NOT_IN_WORLD_MAX_RETRIES)
+            g_Pending[rawGuid] = PendingExit{ NOT_IN_WORLD_RETRY_MS, retries + 1 };
+        else
+            g_JoinPositions.erase(rawGuid);
+        return;
+    }
+
     TofuBots::BotType const type = TofuBots::GetBotType(bot);
     if (type == TofuBots::BotType::None || type == TofuBots::BotType::SelfBot)
+    {
+        std::lock_guard<std::mutex> lock(g_Mutex);
+        g_JoinPositions.erase(rawGuid);
         return;
+    }
 
     if (type == TofuBots::BotType::AutonomousAlt)
         return Skip(bot, "enrolled autonomous alt (mod-autonomous-altbots resumes it)");
@@ -291,26 +316,26 @@ public:
         if (!g_Config.enable)
             return;
 
-        std::vector<uint64> due;
+        std::vector<std::pair<uint64, uint32>> due;
         {
             std::lock_guard<std::mutex> lock(g_Mutex);
             for (auto itr = g_Pending.begin(); itr != g_Pending.end();)
             {
-                if (itr->second <= diff)
+                if (itr->second.msLeft <= diff)
                 {
-                    due.push_back(itr->first);
+                    due.emplace_back(itr->first, itr->second.retries);
                     itr = g_Pending.erase(itr);
                 }
                 else
                 {
-                    itr->second -= diff;
+                    itr->second.msLeft -= diff;
                     ++itr;
                 }
             }
         }
 
-        for (uint64 rawGuid : due)
-            Handle(rawGuid);
+        for (auto const& [rawGuid, retries] : due)
+            Handle(rawGuid, retries);
     }
 };
 

@@ -152,21 +152,27 @@ namespace
         std::vector<Player*> idleBots;
         uint32 activeDuels = 0;
 
+        for (auto const& ref : map->GetPlayers())
         {
-            std::lock_guard<std::mutex> guard(stateLock);
-            for (auto const& ref : map->GetPlayers())
+            Player* bot = ref.GetSource();
+            // Cheap tests first: most players on the map are out of range.
+            if (!bot || bot == player || bot->GetExactDist(player) > settings.radius || !player->InSamePhase(bot) || !IsDuelBot(bot))
+                continue;
+            if (bot->duel)
             {
-                Player* bot = ref.GetSource();
-                if (!bot || bot == player || !IsDuelBot(bot) || !player->InSamePhase(bot) || bot->GetExactDist(player) > settings.radius)
-                    continue;
-                if (bot->duel)
-                {
-                    ++activeDuels;
-                    continue;
-                }
-                if (bot->GetLevel() >= settings.minLevel && IsIdle(bot) && Ready(botReadyAt, bot, now))
-                    idleBots.push_back(bot);
+                ++activeDuels;
+                continue;
             }
+            if (bot->GetLevel() < settings.minLevel || !IsIdle(bot))
+                continue;
+
+            bool ready = false;
+            {
+                std::lock_guard<std::mutex> guard(stateLock);
+                ready = Ready(botReadyAt, bot, now);
+            }
+            if (ready)
+                idleBots.push_back(bot);
         }
 
         if (idleBots.empty())

@@ -39,6 +39,7 @@
 namespace
 {
     std::string const STRATEGY_NAME = "tofu bot spells";
+    std::string const STRATEGY_ENTRY = "+" + STRATEGY_NAME;
 
     struct BotSpellRule
     {
@@ -112,24 +113,26 @@ namespace
         return parsed;
     }
 
+    // Does nothing when the list already has the strategy, so it can run on every tick.
     void AppendStrategy(std::string& strategyList)
     {
-        if (strategyList.find("+" + STRATEGY_NAME) != std::string::npos)
+        if (strategyList.find(STRATEGY_ENTRY) != std::string::npos)
             return;
         if (!Trim(strategyList).empty())
             strategyList += ",";
-        strategyList += "+" + STRATEGY_NAME;
+        strategyList += STRATEGY_ENTRY;
     }
 
-    template <class Ctx>
+    // Trigger and action names differ per class, so a name is unknown only when no class registry has it.
+    template <class... Ctx>
     void ValidateRuleNames()
     {
         for (BotSpellRule const& rule : rules)
         {
-            if (!Ctx::sharedTriggerContexts.creators.count(rule.trigger))
+            if (!(Ctx::sharedTriggerContexts.creators.count(rule.trigger) || ...))
                 LOG_ERROR("module", "mod-tofu-bot-spells: unknown playerbots trigger '{}' (spell {}). The rule will do nothing.", rule.trigger, rule.spellId);
             for (NextAction action : rule.actions)
-                if (!Ctx::sharedActionContexts.creators.count(action.getName()))
+                if (!(Ctx::sharedActionContexts.creators.count(action.getName()) || ...))
                     LOG_ERROR("module", "mod-tofu-bot-spells: unknown playerbots action '{}' (spell {}). The rule will do nothing.", action.getName(), rule.spellId);
         }
     }
@@ -171,7 +174,15 @@ public:
     void OnUpdate(uint32 /*diff*/) override
     {
         if (registered)
+        {
+            // .playerbots bot reload and rndbot reload re-read both strategy lists from the conf, which drops the entry; put it back. A string search on every tick while it is there.
+            if (appended)
+            {
+                AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
+                AppendStrategy(sPlayerbotAIConfig.RandomBotCombatStrategies);
+            }
             return;
+        }
         registered = true;
 
         if (!sConfigMgr->GetOption<bool>("TofuBotSpells.Enable", true))
@@ -197,10 +208,11 @@ public:
         RegisterIn<RogueAiObjectContext>();
         RegisterIn<ShamanAiObjectContext>();
         RegisterIn<WarlockAiObjectContext>();
-        ValidateRuleNames<WarriorAiObjectContext>();
+        ValidateRuleNames<WarriorAiObjectContext, PaladinAiObjectContext, DruidAiObjectContext, DKAiObjectContext, HunterAiObjectContext, MageAiObjectContext, PriestAiObjectContext, RogueAiObjectContext, ShamanAiObjectContext, WarlockAiObjectContext>();
 
         AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
         AppendStrategy(sPlayerbotAIConfig.RandomBotCombatStrategies);
+        appended = true;
 
         LOG_INFO("module", "mod-tofu-bot-spells: registered strategy '{}' with {} rule(s) into all class registries of mod-playerbots.", STRATEGY_NAME, rules.size());
     }
@@ -213,6 +225,7 @@ private:
     }
 
     bool registered = false;
+    bool appended = false;
 };
 
 void AddSC_tofubots_bot_spells()

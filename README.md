@@ -31,13 +31,13 @@ What a playerbot does after it leaves a group that a real player led. Stock play
 | Altbot summoned on demand (`.playerbots bot add`, account, guild, or linked account) | Logs out |
 | Enrolled autonomous alt (mod-autonomous-altbots) | Untouched; that module resumes it on its own |
 
-Nothing happens if, by then, the bot is in a group again (re-invited), is in a battleground or arena, is a SelfBot, or never served a real player (bot-only groups). It covers a kick, the bot leaving, and the group disbanding when the leader leaves. Every action is logged as `mod-tofu-bot-party-exit: <name> (<type>) left the group: ...`.
+Nothing happens if, by then, the bot is in a group again (re-invited), is in a battleground or arena, is a SelfBot, or never served a real player (bot-only groups). It covers a kick, the bot leaving, and the group disbanding when the leader leaves. A bot that is in the middle of a map change when its delay ends is checked again every 2 seconds, up to 5 times. Every action is logged as `mod-tofu-bot-party-exit: <name> (<type>) left the group: ...`.
 
 ### Bot spells (`src/BotSpells.cpp`, keys `TofuBotSpells.*`)
 
 Lets bots cast custom spells. Playerbots looks spells up by name among the spells a bot knows, but many of its strategies only switch a spell on when the bot knows a stock spell ID. This feature adds one combat strategy, `tofu bot spells`, whose lines come from `TofuBotSpells.Rules`: each rule is `spellId trigger>action!priority`, and a rule is added to a bot only if the bot knows that spell ID.
 
-- No playerbots file is edited. On the first world tick the strategy is registered into the ten class strategy registries of mod-playerbots and `+tofu bot spells` is appended to playerbots' `CombatStrategies` and `RandomBotCombatStrategies`, so it survives strategy resets.
+- No playerbots file is edited. On the first world tick the strategy is registered into the ten class strategy registries of mod-playerbots and `+tofu bot spells` is appended to playerbots' `CombatStrategies` and `RandomBotCombatStrategies`, so it survives strategy resets. Because `.playerbots bot reload` and `.playerbots rndbot reload` re-read both lists from playerbots' conf, the entry is put back on the next world tick after a reload.
 - Rules and the enable switch are read once at startup.
 - A bot's lines are chosen when its combat engine is built (login, group change, talent change, `reset`), so a bot that learns the spell later picks it up at its next reset or login.
 - Only existing playerbots trigger and action names can be used; a custom spell with a brand-new name needs a new playerbots action.
