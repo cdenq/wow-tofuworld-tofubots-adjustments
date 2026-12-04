@@ -5,10 +5,12 @@
 void AddSC_tofubots_bot_duels();
 void AddSC_tofubots_party_exit();
 void AddSC_tofubots_bot_spells();
+void AddSC_tofubots_bot_mount();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
     AddSC_tofubots_bot_duels();
     AddSC_tofubots_party_exit();
     AddSC_tofubots_bot_spells();
+    AddSC_tofubots_bot_mount();
 }

@@ -183,3 +183,26 @@ TofuBotSpells.Enable = 1
 #
 
 TofuBotSpells.Rules = "900000 light rage available>arcane torrent!15; 900001 light rage available>arcane torrent!15; 900001 low energy>arcane torrent!15; 900001 low mana>arcane torrent!15"
+
+
+################################################################################
+# Bot mount
+#
+# When a real player mounts, every bot in the player's group whose master is that player, on the same map and within Range yards, mounts at once: the fastest flyer it knows and may use there when the player's mount flies, else its fastest ground mount.
+# A bot that is dead, in combat, already mounted, on a flight path, in a vehicle, indoors, casting, in travel or flight form, below Playerbots.UseGroundMountAtMinLevel, without the "mount" strategy, or told to stay is skipped, and so is a bot with no usable mount; stock playerbots still mounts those on its own.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Mount.Enable
+#        Description: Mount bots together with their master.
+#        Default:     0 - (Disabled, stock playerbots behavior)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Mount.Enable = 0
+
+#
+#    TofuBotsAdjustments.Mount.Range
+#        Description: Yards from the master within which bots mount with it.
+#        Default:     100
+
+TofuBotsAdjustments.Mount.Range = 100

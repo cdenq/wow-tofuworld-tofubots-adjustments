@@ -43,6 +43,17 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 - Only existing playerbots trigger and action names can be used; a custom spell with a brand-new name needs a new playerbots action.
 - Startup log line when it works: `mod-tofu-bot-spells: registered strategy 'tofu bot spells' with N rule(s) into all class registries of mod-playerbots.`
 
+### Bot mount (`src/BotMount.cpp`, keys `TofuBotsAdjustments.Mount.*`)
+
+Bots mount the moment their master mounts, and fly when the master flies. Stock playerbots mounts a bot from its own AI tick, so bots trail a mounted master for a while.
+
+- Hook: `UnitScript::OnAuraApply`. When a real player gets a mount aura, each bot in the player's group whose master is that player, on the same map and within `TofuBotsAdjustments.Mount.Range` yards, casts a mount from the spells it knows.
+- Choice: when the master's mount flies, the fastest flyer the bot can use where it stands (riding skill and the spell's area rules, which include where flying is allowed); otherwise, or when it has none or the flyer cast fails, the fastest ground mount. Speed is read from the mount spell's speed effects.
+- Skipped, as in stock playerbots: a bot that is dead, in combat, already mounted, on a flight path, in a vehicle or arena, indoors, casting, in travel or flight form, below `Playerbots.UseGroundMountAtMinLevel`, or without the `mount` strategy; also a bot with the `stay` strategy, a SelfBot, and a bot with no usable mount (stock playerbots still mounts those on its own).
+- The master's Random Mount spells (900010, 900011) are ignored; the mount they summon triggers the hook. Bots never pick them either.
+- Runs on the master's map thread and only touches bots on the master's map.
+- Startup log line: `TofuBotsAdjustments: bot mount enabled (range 100 yards).`
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -83,6 +94,15 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotSpells.Enable` | 1 | Register the `tofu bot spells` strategy |
 | `TofuBotSpells.Rules` | the four Arcane Torrent rules for spells 900000 and 900001 (empty if the key is missing from the conf) | Rules, separated by `;` |
 
+### Bot mount
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Mount.Enable` | 0 | Turn the feature on |
+| `TofuBotsAdjustments.Mount.Range` | 100 | Yards from the master within which bots mount with it |
+
+All keys except `TofuBotSpells.*` are re-read on `.reload config`.
+
 ## Install
 
 1. Clone into the deploy set as `modules/mod-tofubots-adjustments`. The folder name sets the loader function `Addmod_tofubots_adjustmentsScripts()`.
@@ -94,5 +114,5 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type).
-- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`: one file per feature.
+- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`: one file per feature.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
