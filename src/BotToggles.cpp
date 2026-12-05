@@ -1,8 +1,14 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): per-character bot toggles, in memory only.
+ * mod-tofubots-adjustments (Tofu Worldview): per-character bot toggles, kept in acore_characters.tofubots_bot_toggles (data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql) and mirrored in memory.
+ *
+ * Startup: orphan rows (characters that no longer exist, so a reused GUID never inherits a toggle) are purged, then every row is read into memory. Features read the memory copy on their bots' ticks; a change writes memory at once and the database asynchronously. Deleting a character deletes its rows in the delete transaction.
  */
 
 #include "BotToggles.h"
+
+#include "DatabaseEnv.h"
+#include "Log.h"
+#include "ScriptMgr.h"
 
 #include <mutex>
 #include <set>
@@ -19,6 +25,25 @@ namespace TofuBots::Toggles
 {
     void Load()
     {
+        CharacterDatabase.DirectExecute("DELETE t FROM `tofubots_bot_toggles` t LEFT JOIN `characters` c ON c.`guid` = t.`guid` WHERE c.`guid` IS NULL");
+
+        std::unordered_map<uint32, std::set<std::string>> loaded;
+        uint32 count = 0;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `toggle` FROM `tofubots_bot_toggles`"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                loaded[fields[0].Get<uint32>()].insert(fields[1].Get<std::string>());
+                ++count;
+            } while (result->NextRow());
+        }
+
+        {
+            std::lock_guard<std::mutex> guard(toggleLock);
+            toggles = std::move(loaded);
+        }
+        LOG_INFO("module", "TofuBotsAdjustments: loaded {} bot toggle(s).", count);
     }
 
     bool IsOn(uint32 guidLow, std::string const& toggle)
@@ -30,18 +55,23 @@ namespace TofuBots::Toggles
 
     void Set(uint32 guidLow, std::string const& toggle, bool on)
     {
-        std::lock_guard<std::mutex> guard(toggleLock);
-        if (on)
         {
-            toggles[guidLow].insert(toggle);
-            return;
+            std::lock_guard<std::mutex> guard(toggleLock);
+            if (on)
+                toggles[guidLow].insert(toggle);
+            else if (auto itr = toggles.find(guidLow); itr != toggles.end())
+            {
+                itr->second.erase(toggle);
+                if (itr->second.empty())
+                    toggles.erase(itr);
+            }
         }
-        auto itr = toggles.find(guidLow);
-        if (itr == toggles.end())
-            return;
-        itr->second.erase(toggle);
-        if (itr->second.empty())
-            toggles.erase(itr);
+
+        // Toggle names are the module's own constants, never player text.
+        if (on)
+            CharacterDatabase.Execute("REPLACE INTO `tofubots_bot_toggles` (`guid`, `toggle`, `value`) VALUES ({}, '{}', '1')", guidLow, toggle);
+        else
+            CharacterDatabase.Execute("DELETE FROM `tofubots_bot_toggles` WHERE `guid` = {} AND `toggle` = '{}'", guidLow, toggle);
     }
 
     void Forget(uint32 guidLow)
@@ -49,4 +79,21 @@ namespace TofuBots::Toggles
         std::lock_guard<std::mutex> guard(toggleLock);
         toggles.erase(guidLow);
     }
+}
+
+class TofuBotToggles_PlayerScript : public PlayerScript
+{
+public:
+    TofuBotToggles_PlayerScript() : PlayerScript("TofuBotToggles_PlayerScript", { PLAYERHOOK_ON_DELETE_FROM_DB }) {}
+
+    void OnPlayerDeleteFromDB(CharacterDatabaseTransaction trans, uint32 guid) override
+    {
+        trans->Append("DELETE FROM `tofubots_bot_toggles` WHERE `guid` = {}", guid);
+        TofuBots::Toggles::Forget(guid);
+    }
+};
+
+void AddSC_tofubots_toggles()
+{
+    new TofuBotToggles_PlayerScript();
 }

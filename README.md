@@ -7,7 +7,7 @@ It replaces three older modules: `mod-tofu-bot-duels`, `mod-tofu-bot-party-exit`
 ## Requirements
 
 - AzerothCore with mod-playerbots in the same build, using the Tofu fork of mod-playerbots (`cdenq/wow-tofuworld-playerbots`, branch `tofu`). The module includes playerbots headers, and the party-exit feature uses `TofuAutonomousAlt.h`, which only the Tofu fork has.
-- No core patch, no SQL.
+- No core patch. One module SQL file, `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`, creates `acore_characters.tofubots_bot_toggles` (per-character bot toggles); the worldserver's updater applies it at the next start. Its revert, `revert/revert_tofubots_adjustments_01_bot_toggles.sql`, sits outside `data/sql` so the updater never runs it.
 
 ## Features
 
@@ -69,7 +69,7 @@ Questing commands for a player's own bots, whispered by the bot's master. Random
 
 ### Dailies (`src/BotDailies.cpp`, keys `TofuBotsAdjustments.Dailies.*`)
 
-Daily-quest combat strategies for a player's own death knight bots, one variant per talent tree. Whisper `dailies` to your DK altbot (class bots, and autonomous alts while grouped with you, too; never random bots or selfbots) to toggle it. While on, the bot runs the variant for its talent tree with the most points (playerbots' own `AiFactory::GetPlayerSpecTab`) in place of its stock `blood`, `frost`, or `unholy` strategy, plus `dailies nc` out of combat. The toggle is kept per character (`src/BotToggles.cpp`) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. A tree with no variant keeps its stock strategy and the bot says so.
+Daily-quest combat strategies for a player's own death knight bots, one variant per talent tree. Whisper `dailies` to your DK altbot (class bots, and autonomous alts while grouped with you, too; never random bots or selfbots) to toggle it. While on, the bot runs the variant for its talent tree with the most points (playerbots' own `AiFactory::GetPlayerSpecTab`) in place of its stock `blood`, `frost`, or `unholy` strategy, plus `dailies nc` out of combat. The toggle is stored per character in `acore_characters.tofubots_bot_toggles` (`src/BotToggles.cpp`), so it survives logouts and restarts, and is re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. A tree with no variant keeps its stock strategy and the bot says so.
 
 - Variants: `dailies frost`.
 - Every variant: Unholy Presence always (the stock DK strategies force Blood Presence, which is why a variant replaces them); Mind Freeze on interruptible casts; at `DefensiveHealthPct` Anti-Magic Shell when an enemy is casting a non-physical spell at the bot or a non-physical damage-over-time effect from an enemy is on it, else Icebound Fortitude; at `DeathPactHealthPct` Raise Dead when no ghoul is up, then Death Pact (Icebound Fortitude when Raise Dead cannot be cast: no corpse and no Corpse Dust); Horn of Winter; a rune spell that cannot be cast for lack of its rune casts Blood Tap first, only in combat and only when Blood Tap covers the shortfall; Deathchill right before Icy Touch, Howling Blast, and Frost Strike (the stock Deathchill action casts Frost Presence first, so the module has its own).
@@ -156,5 +156,6 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type).
 - `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`: one file per feature.
-- `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies).
+- `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
+- `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
