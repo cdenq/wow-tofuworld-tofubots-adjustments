@@ -1,0 +1,1093 @@
+/*
+ * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest combat strategies for a player's death knight bots, one variant per talent tree.
+ *
+ * Toggle: the master whispers "dailies" to his bot. The bot then runs the variant for the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots blood, frost, or unholy) in place of its stock spec strategies, plus "dailies nc" out of combat. The toggle is kept per character (BotToggles.h) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. Variants built: "dailies frost". A tree with no variant keeps its stock strategy.
+ *
+ * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter kept up; a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); Deathchill right before Icy Touch, Howling Blast, and Frost Strike; in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
+ * dailies frost: big boss (elite above BigBossLevel) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules plus Pestilence whenever an add's diseases are about to expire; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike to keep the diseases, Pestilence in place of Blood Strike while an add next to the boss lacks them, Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
+ * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
+ *
+ * No playerbots file is edited. The strategies, triggers, and actions are registered into the death knight registry (the toggle into all ten class registries, so the command answers every class) on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
+ */
+
+#include "Config.h"
+#include "CellImpl.h"
+#include "Creature.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "Group.h"
+#include "Log.h"
+#include "LootMgr.h"
+#include "MoveSpline.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "QuestDef.h"
+#include "ScriptMgr.h"
+#include "Spell.h"
+#include "SpellAuraEffects.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Timer.h"
+#include "DBCStores.h"
+
+#include "Action.h"
+#include "AiFactory.h"
+#include "AttackAction.h"
+#include "ChatCommandTrigger.h"
+#include "Event.h"
+#include "GenericSpellActions.h"
+#include "MeleeCombatStrategy.h"
+#include "NamedObjectContext.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
+#include "Strategy.h"
+#include "TargetValue.h"
+#include "Trigger.h"
+
+#include "DKAiObjectContext.h"
+#include "DruidAiObjectContext.h"
+#include "HunterAiObjectContext.h"
+#include "MageAiObjectContext.h"
+#include "PaladinAiObjectContext.h"
+#include "PriestAiObjectContext.h"
+#include "RogueAiObjectContext.h"
+#include "ShamanAiObjectContext.h"
+#include "WarlockAiObjectContext.h"
+#include "WarriorAiObjectContext.h"
+
+#include "BotToggles.h"
+#include "TofuBotsCommon.h"
+
+#include <functional>
+#include <list>
+#include <map>
+#include <mutex>
+#include <string>
+#include <tuple>
+#include <vector>
+
+namespace
+{
+    // ---------------------------------------------------------------- names
+
+    std::string const TOGGLE = "dailies";                       // stored toggle and whisper command
+    std::string const TOGGLE_STRATEGY = "tofu dailies toggle";  // always present: the command and the re-apply check
+    std::string const TOGGLE_ENTRY = "+" + TOGGLE_STRATEGY;
+    std::string const NC_STRATEGY = "dailies nc";
+
+    std::string const ACT_TOGGLE = "tofu dailies toggle";
+    std::string const SYNC = "tofu dailies sync";
+
+    // Triggers
+    std::string const T_PRESENCE = "tofu dailies presence";
+    std::string const T_DEATH_PACT = "tofu dailies death pact";
+    std::string const T_DEFENSIVE = "tofu dailies defensive";
+    std::string const T_GRIND_PULL = "tofu dailies grind pull";
+    std::string const T_QUEST_TARGET = "tofu dailies quest target";
+    std::string const T_RUNNING = "tofu dailies running in";
+    std::string const T_SINGLE = "tofu dailies single";
+    std::string const T_AOE = "tofu dailies aoe";
+    std::string const T_ELITE = "tofu dailies elite";
+    std::string const T_ELITE_FEVER = "tofu dailies elite no frost fever";
+    std::string const T_ELITE_PLAGUE = "tofu dailies elite no blood plague";
+    std::string const T_RUNE_STRIKE = "tofu dailies elite rune strike";
+    std::string const T_PEST_SPREAD = "tofu dailies pestilence spread";
+    std::string const T_PEST_REFRESH = "tofu dailies pestilence refresh";
+    std::string const T_BIG_BOSS = "tofu dailies big boss";
+
+    // Actions of this module (stock actions are used by their stock names)
+    std::string const A_MIND_FREEZE = "tofu mind freeze";
+    std::string const A_DEATH_GRIP = "tofu death grip";
+    std::string const A_DARK_COMMAND = "tofu dark command";
+    std::string const A_DEATHCHILL = "tofu deathchill";
+    std::string const A_RAISE_DEAD = "tofu raise dead";
+    std::string const A_DEATH_PACT = "tofu death pact";
+    std::string const A_AMS = "tofu anti magic shell";
+    std::string const A_IBF = "tofu icebound fortitude";
+    std::string const A_ENGAGE = "tofu dailies engage";
+    std::string const A_BLOOD_TAP_PREFIX = "tofu blood tap:";
+
+    // Rune spells that fall back to Blood Tap.
+    std::vector<std::string> const RUNE_SPELLS = { "icy touch", "plague strike", "blood strike", "death strike", "pestilence", "howling blast", "death and decay" };
+
+    // Stock death knight spec strategies a variant replaces.
+    std::vector<std::string> const STOCK_SPEC_STRATEGIES = { "blood", "tank", "frost", "frost aoe", "unholy", "unholy aoe" };
+
+    struct Variant
+    {
+        uint8 tab;
+        char const* strategy;
+    };
+
+    // One row per built variant. A new variant is a strategy class plus a row here.
+    std::vector<Variant> const VARIANTS = { { DEATH_KNIGHT_TAB_FROST, "dailies frost" } };
+
+    char const* TreeName(uint8 tab)
+    {
+        switch (tab)
+        {
+            case DEATH_KNIGHT_TAB_BLOOD: return "Blood";
+            case DEATH_KNIGHT_TAB_FROST: return "Frost";
+            default: return "Unholy";
+        }
+    }
+
+    // The stock strategies a tree gets back when dailies goes off.
+    char const* StockRestore(uint8 tab)
+    {
+        switch (tab)
+        {
+            case DEATH_KNIGHT_TAB_BLOOD: return "+blood";
+            case DEATH_KNIGHT_TAB_FROST: return "+frost,+frost aoe";
+            default: return "+unholy,+unholy aoe";
+        }
+    }
+
+    constexpr uint32 SYNC_INTERVAL_MS = 2000;
+    constexpr uint32 QUEST_TARGET_INTERVAL_MS = 1000;
+    constexpr uint32 INTERRUPT_LOCK_MS = 1500;
+    constexpr uint32 PULL_LOCK_MS = 3000;
+    constexpr float AOE_RANGE = 8.0f;
+    constexpr uint32 AOE_COUNT = 3;
+    constexpr float PESTILENCE_RADIUS = 10.0f;
+    constexpr int32 DISEASE_EXPIRING_MS = 3000;
+    constexpr float RUNNING_IN_MAX_RANGE = 30.0f;
+
+    // ---------------------------------------------------------------- settings
+
+    struct Settings
+    {
+        bool enable = false;
+        uint32 bigBossLevel = 78;
+        float questTargetRange = 40.0f;
+        float defensiveHealthPct = 50.0f;
+        float deathPactHealthPct = 20.0f;
+    };
+
+    Settings settings;
+
+    void LoadSettings()
+    {
+        Settings s;
+        s.enable = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Dailies.Enable", false);
+        s.bigBossLevel = sConfigMgr->GetOption<uint32>("TofuBotsAdjustments.Dailies.BigBossLevel", 78);
+        s.questTargetRange = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.QuestTargetRange", 40.0f);
+        s.defensiveHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DefensiveHealthPct", 50.0f);
+        s.deathPactHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DeathPactHealthPct", 20.0f);
+        settings = s;
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    // A player's own bot: an altbot or class bot, or an autonomous alt while grouped with its player. Random bots and selfbots never run dailies.
+    bool IsEligibleBot(Player* bot)
+    {
+        switch (TofuBots::GetBotType(bot))
+        {
+            case TofuBots::BotType::AltBot:
+            case TofuBots::BotType::AddclassBot:
+                return true;
+            case TofuBots::BotType::AutonomousAlt:
+                return TofuAutonomousAlt::IsAltWithRealPlayer(bot);
+            default:
+                return false;
+        }
+    }
+
+    Unit* CurrentTarget(PlayerbotAI* botAI)
+    {
+        return botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    }
+
+    uint32 SpellIdOf(PlayerbotAI* botAI, std::string const& name)
+    {
+        return botAI->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+    }
+
+    // Elite, rare elite, or boss rank. A plain rare is not elite.
+    bool IsElite(Unit* unit)
+    {
+        Creature* creature = unit ? unit->ToCreature() : nullptr;
+        if (!creature || !creature->GetCreatureTemplate())
+            return false;
+        uint32 const rank = creature->GetCreatureTemplate()->rank;
+        return rank == CREATURE_ELITE_ELITE || rank == CREATURE_ELITE_RAREELITE || rank == CREATURE_ELITE_WORLDBOSS;
+    }
+
+    bool IsBigBoss(Unit* unit)
+    {
+        return IsElite(unit) && unit->GetLevel() > settings.bigBossLevel;
+    }
+
+    // Within the spell's range and in line of sight. Stock CanCastSpell treats out of range as castable, so range is checked here.
+    bool InSpellRange(Player* bot, PlayerbotAI* botAI, std::string const& spell, Unit* target)
+    {
+        if (!target || !target->IsInWorld() || target->GetMapId() != bot->GetMapId())
+            return false;
+        uint32 const spellId = SpellIdOf(botAI, spell);
+        SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!info)
+            return false;
+        float const range = info->GetMaxRange(false, bot);
+        if (range <= NOMINAL_MELEE_RANGE)
+            return bot->IsWithinMeleeRange(target);
+        return bot->GetDistance(target) <= range && bot->IsWithinLOSInMap(target);
+    }
+
+    bool IsMovingNow(Player* bot)
+    {
+        return bot->isMoving() || !bot->movespline->Finalized();
+    }
+
+    bool GrindOn(PlayerbotAI* botAI)
+    {
+        return botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT);
+    }
+
+    bool HasOwnDisease(PlayerbotAI* botAI, std::string const& disease, Unit* unit)
+    {
+        return botAI->GetAura(disease, unit, true) != nullptr;
+    }
+
+    // Kill credit still short of the required count, or quest loot for the bot, in any incomplete quest of the bot's log.
+    bool NeededForQuest(Player* bot, Unit* unit)
+    {
+        Creature* creature = unit ? unit->ToCreature() : nullptr;
+        if (!creature || !creature->GetCreatureTemplate())
+            return false;
+        CreatureTemplate const* tmpl = creature->GetCreatureTemplate();
+
+        for (auto const& entry : bot->getQuestStatusMap())
+        {
+            if (entry.second.Status != QUEST_STATUS_INCOMPLETE)
+                continue;
+            Quest const* quest = sObjectMgr->GetQuestTemplate(entry.first);
+            if (!quest)
+                continue;
+            for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+            {
+                int32 const required = quest->RequiredNpcOrGo[i];
+                if (required <= 0 || entry.second.CreatureOrGOCount[i] >= quest->RequiredNpcOrGoCount[i])
+                    continue;
+                uint32 const needed = uint32(required);
+                if (needed == tmpl->Entry)
+                    return true;
+                for (uint8 k = 0; k < MAX_KILL_CREDIT; ++k)
+                    if (tmpl->KillCredit[k] && tmpl->KillCredit[k] == needed)
+                        return true;
+            }
+        }
+
+        return tmpl->lootid && LootTemplates_Creature.HaveQuestLootForPlayer(tmpl->lootid, bot);
+    }
+
+    // The nearest living, attackable, quest-related creature within QuestTargetRange of the master (of the bot when it has no master on its map), in the bot's line of sight and not tapped by someone outside its group. Elites count.
+    Unit* FindQuestTarget(Player* bot, PlayerbotAI* botAI)
+    {
+        WorldObject* center = bot;
+        if (Player* master = botAI->GetMaster())
+            if (master != bot && master->IsInWorld() && master->IsInMap(bot))
+                center = master;
+
+        std::list<Unit*> units;
+        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(center, bot, settings.questTargetRange);
+        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(center, units, check);
+        Cell::VisitObjects(center, searcher, settings.questTargetRange);
+
+        Unit* best = nullptr;
+        float bestDistance = 0.0f;
+        for (Unit* unit : units)
+        {
+            Creature* creature = unit->ToCreature();
+            if (!creature || !creature->IsAlive() || creature->IsInEvadeMode() || !bot->IsValidAttackTarget(creature))
+                continue;
+            if (creature->hasLootRecipient() && !creature->isTappedBy(bot))
+                continue;
+            if (!bot->IsWithinLOSInMap(creature) || !NeededForQuest(bot, creature))
+                continue;
+            float const distance = bot->GetDistance(creature);
+            if (!best || distance < bestDistance)
+            {
+                best = creature;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    // An enemy casting a non-physical spell at the bot, or a non-physical damage-over-time effect on the bot from an enemy.
+    bool HasMagicPressure(Player* bot)
+    {
+        for (Unit* attacker : bot->getAttackers())
+        {
+            if (!attacker)
+                continue;
+            for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+            {
+                Spell* spell = attacker->GetCurrentSpell(type);
+                if (!spell || !spell->GetSpellInfo())
+                    continue;
+                if (spell->m_targets.GetUnitTarget() == bot && (spell->GetSpellInfo()->GetSchoolMask() & ~SPELL_SCHOOL_MASK_NORMAL))
+                    return true;
+            }
+        }
+        for (AuraEffect const* effect : bot->GetAuraEffectsByType(SPELL_AURA_PERIODIC_DAMAGE))
+        {
+            Unit* caster = effect->GetCaster();
+            if (caster && caster->IsHostileTo(bot) && (effect->GetSpellInfo()->GetSchoolMask() & ~SPELL_SCHOOL_MASK_NORMAL))
+                return true;
+        }
+        return false;
+    }
+
+    // True when the spell cannot be paid with the ready runes, Blood Tap would cover it (one rune short, and a blood rune is recharging), and Blood Tap is ready. Mirrors Spell::CheckRuneCost without spell mods.
+    bool BloodTapCovers(Player* bot, PlayerbotAI* botAI, std::string const& spell)
+    {
+        uint32 const spellId = SpellIdOf(botAI, spell);
+        SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!info || info->PowerType != POWER_RUNE || !info->RuneCostID)
+            return false;
+        SpellRuneCostEntry const* cost = sSpellRuneCostStore.LookupEntry(info->RuneCostID);
+        if (!cost || cost->NoRuneCost())
+            return false;
+
+        int32 need[NUM_RUNE_TYPES] = { int32(cost->RuneCost[0]), int32(cost->RuneCost[1]), int32(cost->RuneCost[2]), 0 };
+        int32 readyDeath = 0;
+        bool bloodRecharging = false;
+        for (uint8 i = 0; i < MAX_RUNES; ++i)
+        {
+            RuneType const rune = bot->GetCurrentRune(i);
+            bool const ready = bot->GetRuneCooldown(i) == 0;
+            if (rune == RUNE_DEATH)
+            {
+                if (ready)
+                    ++readyDeath;
+                continue;
+            }
+            if (ready && need[rune] > 0)
+                --need[rune];
+            if (!ready && rune == RUNE_BLOOD)
+                bloodRecharging = true;
+        }
+        int32 const shortfall = need[RUNE_BLOOD] + need[RUNE_UNHOLY] + need[RUNE_FROST];
+        return bloodRecharging && shortfall == readyDeath + 1;
+    }
+
+    // ---------------------------------------------------------------- group lock
+
+    enum class LockKind : uint8
+    {
+        Interrupt = 0,
+        Pull = 1
+    };
+
+    std::mutex lockMutex;
+    std::map<std::tuple<uint64, uint64, uint8>, uint32> locks;   // (group or bot, target, kind) -> expiry (getMSTime)
+
+    uint64 LockOwner(Player* bot)
+    {
+        if (Group* group = bot->GetGroup())
+            return group->GetGUID().GetRawValue();
+        return bot->GetGUID().GetRawValue();
+    }
+
+    bool IsLocked(Player* bot, Unit* target, LockKind kind)
+    {
+        if (!target)
+            return false;
+        std::lock_guard<std::mutex> guard(lockMutex);
+        auto itr = locks.find({ LockOwner(bot), target->GetGUID().GetRawValue(), uint8(kind) });
+        return itr != locks.end() && int32(itr->second - getMSTime()) > 0;
+    }
+
+    void Lock(Player* bot, Unit* target, LockKind kind, uint32 durationMs)
+    {
+        if (!target)
+            return;
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(lockMutex);
+        if (locks.size() > 256)
+            for (auto itr = locks.begin(); itr != locks.end();)
+                itr = int32(itr->second - now) <= 0 ? locks.erase(itr) : std::next(itr);
+        locks[{ LockOwner(bot), target->GetGUID().GetRawValue(), uint8(kind) }] = now + durationMs;
+    }
+
+    // ---------------------------------------------------------------- strategy membership
+
+    Variant const* VariantFor(Player* bot)
+    {
+        uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
+        for (Variant const& variant : VARIANTS)
+            if (variant.tab == tab)
+                return &variant;
+        return nullptr;
+    }
+
+    bool HasAnyVariant(PlayerbotAI* botAI)
+    {
+        for (Variant const& variant : VARIANTS)
+            if (botAI->HasStrategy(variant.strategy, BOT_STATE_COMBAT))
+                return true;
+        return false;
+    }
+
+    // Brings the bot's strategies in line with its toggle: the variant of its tree in place of the stock spec strategies while on, the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
+    bool ApplyDailies(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    {
+        bool const on = settings.enable && bot->getClass() == CLASS_DEATH_KNIGHT && IsEligibleBot(bot) && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE);
+        Variant const* variant = on ? VariantFor(bot) : nullptr;
+
+        if (variant)
+        {
+            bool needCombat = !botAI->HasStrategy(variant->strategy, BOT_STATE_COMBAT);
+            for (std::string const& name : STOCK_SPEC_STRATEGIES)
+                if (botAI->HasStrategy(name, BOT_STATE_COMBAT))
+                    needCombat = true;
+            for (Variant const& other : VARIANTS)
+                if (&other != variant && botAI->HasStrategy(other.strategy, BOT_STATE_COMBAT))
+                    needCombat = true;
+            bool const needNonCombat = !botAI->HasStrategy(NC_STRATEGY, BOT_STATE_NON_COMBAT);
+            if (dryRun || (!needCombat && !needNonCombat))
+                return needCombat || needNonCombat;
+
+            if (needCombat)
+            {
+                std::string change;
+                for (std::string const& name : STOCK_SPEC_STRATEGIES)
+                    change += "-" + name + ",";
+                for (Variant const& other : VARIANTS)
+                    if (&other != variant)
+                        change += "-" + std::string(other.strategy) + ",";
+                change += "+" + std::string(variant->strategy);
+                botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
+            }
+            if (needNonCombat)
+                botAI->ChangeStrategy("+" + NC_STRATEGY, BOT_STATE_NON_COMBAT);
+            return true;
+        }
+
+        bool const hasCombat = HasAnyVariant(botAI);
+        bool const hasNonCombat = botAI->HasStrategy(NC_STRATEGY, BOT_STATE_NON_COMBAT);
+        if (dryRun || (!hasCombat && !hasNonCombat))
+            return hasCombat || hasNonCombat;
+
+        if (hasCombat)
+        {
+            std::string change;
+            for (Variant const& other : VARIANTS)
+                change += "-" + std::string(other.strategy) + ",";
+            change += StockRestore(AiFactory::GetPlayerSpecTab(bot));
+            botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
+        }
+        if (hasNonCombat)
+            botAI->ChangeStrategy("-" + NC_STRATEGY, BOT_STATE_NON_COMBAT);
+        return true;
+    }
+
+    // ---------------------------------------------------------------- triggers
+
+    using Predicate = std::function<bool(PlayerbotAI*, Player*)>;
+
+    class TofuDailiesTrigger : public Trigger
+    {
+    public:
+        TofuDailiesTrigger(PlayerbotAI* botAI, std::string const& name, Predicate predicate, int32 interval = 1)
+            : Trigger(botAI, name, interval), predicate(std::move(predicate)) {}
+
+        bool IsActive() override { return bot && predicate(botAI, bot); }
+
+    private:
+        Predicate predicate;
+    };
+
+    bool PresenceMissing(PlayerbotAI* botAI, Player* bot)
+    {
+        return botAI->HasSpell("unholy presence") && !botAI->HasAura("unholy presence", bot);
+    }
+
+    bool DeathPactTime(PlayerbotAI* botAI, Player* bot)
+    {
+        if (bot->GetHealthPct() > settings.deathPactHealthPct)
+            return false;
+        uint32 const spellId = SpellIdOf(botAI, "death pact");
+        return spellId && !bot->GetSpellHistory()->HasCooldown(spellId);
+    }
+
+    bool DefensiveTime(PlayerbotAI* /*botAI*/, Player* bot)
+    {
+        return bot->GetHealthPct() <= settings.defensiveHealthPct;
+    }
+
+    bool GrindPull(PlayerbotAI* botAI, Player* bot)
+    {
+        if (!GrindOn(botAI))
+            return false;
+        Unit* target = CurrentTarget(botAI);
+        if (!target || !target->IsAlive() || !target->ToCreature() || bot->IsWithinMeleeRange(target))
+            return false;
+        if (bot->GetDistance(target) > RUNNING_IN_MAX_RANGE || !bot->IsWithinLOSInMap(target))
+            return false;
+        return NeededForQuest(bot, target);
+    }
+
+    bool QuestTargetWaiting(PlayerbotAI* botAI, Player* bot)
+    {
+        if (!GrindOn(botAI) || bot->IsInCombat() || CurrentTarget(botAI))
+            return false;
+        return FindQuestTarget(bot, botAI) != nullptr;
+    }
+
+    bool RunningIn(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!target || IsElite(target) || bot->IsWithinMeleeRange(target) || !IsMovingNow(bot))
+            return false;
+        return bot->GetDistance(target) <= RUNNING_IN_MAX_RANGE;
+    }
+
+    bool SingleInMelee(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        return target && !IsElite(target) && bot->IsWithinMeleeRange(target);
+    }
+
+    bool AoeMode(PlayerbotAI* botAI, Player* /*bot*/)
+    {
+        Unit* target = CurrentTarget(botAI);
+        return target && !IsElite(target) && HasEnoughAoeTargets(botAI, target->GetPosition(), AOE_RANGE, AOE_COUNT);
+    }
+
+    bool EliteMode(PlayerbotAI* botAI, Player* /*bot*/)
+    {
+        return IsElite(CurrentTarget(botAI));
+    }
+
+    bool EliteNoFever(PlayerbotAI* botAI, Player* /*bot*/)
+    {
+        Unit* target = CurrentTarget(botAI);
+        return IsElite(target) && !HasOwnDisease(botAI, "frost fever", target);
+    }
+
+    bool EliteNoPlague(PlayerbotAI* botAI, Player* /*bot*/)
+    {
+        Unit* target = CurrentTarget(botAI);
+        return IsElite(target) && !HasOwnDisease(botAI, "blood plague", target);
+    }
+
+    bool EliteRuneStrike(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        return IsElite(target) && bot->IsWithinMeleeRange(target) && botAI->CanCastSpell("rune strike", target);
+    }
+
+    // Enemies in combat within the Pestilence radius of the target (the target itself excluded) that match the test.
+    bool AnyAddNear(Player* bot, Unit* target, std::function<bool(Unit*)> const& test)
+    {
+        std::list<Unit*> units;
+        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(target, bot, PESTILENCE_RADIUS);
+        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(target, units, check);
+        Cell::VisitObjects(target, searcher, PESTILENCE_RADIUS);
+        for (Unit* unit : units)
+            if (unit != target && unit->IsInCombat() && bot->IsValidAttackTarget(unit) && test(unit))
+                return true;
+        return false;
+    }
+
+    bool TargetHasBothDiseases(PlayerbotAI* botAI, Unit* target)
+    {
+        return HasOwnDisease(botAI, "frost fever", target) && HasOwnDisease(botAI, "blood plague", target);
+    }
+
+    bool PestilenceSpread(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!IsElite(target) || !TargetHasBothDiseases(botAI, target))
+            return false;
+        return AnyAddNear(bot, target, [botAI](Unit* add) { return !HasOwnDisease(botAI, "frost fever", add) || !HasOwnDisease(botAI, "blood plague", add); });
+    }
+
+    bool PestilenceRefresh(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!IsBigBoss(target) || !TargetHasBothDiseases(botAI, target))
+            return false;
+        return AnyAddNear(bot, target, [botAI](Unit* add)
+        {
+            for (char const* disease : { "frost fever", "blood plague" })
+                if (Aura* aura = botAI->GetAura(disease, add, true))
+                    if (aura->GetDuration() <= DISEASE_EXPIRING_MS)
+                        return true;
+            return false;
+        });
+    }
+
+    bool BigBossMode(PlayerbotAI* botAI, Player* /*bot*/)
+    {
+        return IsBigBoss(CurrentTarget(botAI));
+    }
+
+    bool SyncNeeded(PlayerbotAI* botAI, Player* bot)
+    {
+        return ApplyDailies(bot, botAI, true);
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    // A spell action that honors the group lock: skipped while another dailies bot of the group holds it for this target, and takes it when cast.
+    class TofuLockedSpellAction : public CastSpellAction
+    {
+    public:
+        TofuLockedSpellAction(PlayerbotAI* botAI, std::string const& spell, LockKind kind, uint32 durationMs, bool melee)
+            : CastSpellAction(botAI, spell), kind(kind), durationMs(durationMs), melee(melee) {}
+
+        bool isUseful() override
+        {
+            Unit* target = GetTarget();
+            if (!target || (melee && !bot->IsWithinMeleeRange(target)) || IsLocked(bot, target, kind))
+                return false;
+            return CastSpellAction::isUseful();
+        }
+
+        bool Execute(Event event) override
+        {
+            Unit* target = GetTarget();
+            if (!CastSpellAction::Execute(event))
+                return false;
+            Lock(bot, target, kind, durationMs);
+            return true;
+        }
+
+    private:
+        LockKind kind;
+        uint32 durationMs;
+        bool melee;
+    };
+
+    // Deathchill without the stock action's Frost Presence prerequisite.
+    class TofuDeathchillAction : public CastBuffSpellAction
+    {
+    public:
+        TofuDeathchillAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "deathchill") {}
+    };
+
+    class TofuSelfSpellAction : public CastSpellAction
+    {
+    public:
+        TofuSelfSpellAction(PlayerbotAI* botAI, std::string const& spell) : CastSpellAction(botAI, spell) {}
+        std::string const GetTargetName() override { return "self target"; }
+    };
+
+    class TofuAntiMagicShellAction : public CastBuffSpellAction
+    {
+    public:
+        TofuAntiMagicShellAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti magic shell") {}
+        bool isUseful() override { return HasMagicPressure(bot) && CastBuffSpellAction::isUseful(); }
+    };
+
+    // Icebound Fortitude when Anti-Magic Shell is not the answer: no magic pressure, or Anti-Magic Shell unknown or cooling down, and no shell up. At the Death Pact threshold it is the last resort and always allowed.
+    class TofuIceboundFortitudeAction : public CastBuffSpellAction
+    {
+    public:
+        TofuIceboundFortitudeAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "icebound fortitude") {}
+
+        bool isUseful() override
+        {
+            if (!CastBuffSpellAction::isUseful())
+                return false;
+            if (bot->GetHealthPct() <= settings.deathPactHealthPct)
+                return true;
+            if (botAI->HasAura("anti magic shell", bot))
+                return false;
+            if (!HasMagicPressure(bot))
+                return true;
+            uint32 const shell = SpellIdOf(botAI, "anti magic shell");
+            return !shell || bot->GetSpellHistory()->HasCooldown(shell);
+        }
+    };
+
+    // Blood Tap so that the named rune spell can be cast next: only in combat, when the spell's target is in its range, and when Blood Tap covers the missing rune.
+    class TofuBloodTapForAction : public CastSpellAction
+    {
+    public:
+        TofuBloodTapForAction(PlayerbotAI* botAI, std::string const& forSpell) : CastSpellAction(botAI, "blood tap"), forSpell(forSpell) {}
+
+        std::string const GetTargetName() override { return "self target"; }
+
+        bool isUseful() override
+        {
+            if (!bot->IsInCombat() || !CastSpellAction::isUseful())
+                return false;
+            Unit* target = CurrentTarget(botAI);
+            if (!target || !InSpellRange(bot, botAI, forSpell, target))
+                return false;
+            return BloodTapCovers(bot, botAI, forSpell);
+        }
+
+    private:
+        std::string forSpell;
+    };
+
+    // Grind mode: attack the nearest quest-related target. Pulls from range are the combat strategy's.
+    class TofuDailiesEngageAction : public AttackAction
+    {
+    public:
+        TofuDailiesEngageAction(PlayerbotAI* botAI) : AttackAction(botAI, A_ENGAGE) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            Unit* target = FindQuestTarget(bot, botAI);
+            return target && Attack(target);
+        }
+    };
+
+    class TofuDailiesToggleAction : public Action
+    {
+    public:
+        TofuDailiesToggleAction(PlayerbotAI* botAI) : Action(botAI, ACT_TOGGLE) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = botAI->GetMaster();
+            if (!master || master == bot || event.getOwner() != master || !TofuBots::IsClientPlayer(master))
+                return false;
+            if (bot->getClass() != CLASS_DEATH_KNIGHT)
+            {
+                botAI->TellMaster("Dailies is for death knights only.");
+                return true;
+            }
+            if (!IsEligibleBot(bot))
+            {
+                botAI->TellMaster("I cannot run dailies.");
+                return true;
+            }
+
+            uint32 const guid = bot->GetGUID().GetCounter();
+            bool const on = !TofuBots::Toggles::IsOn(guid, TOGGLE);
+            TofuBots::Toggles::Set(guid, TOGGLE, on);
+            ApplyDailies(bot, botAI, false);
+
+            if (!on)
+            {
+                botAI->TellMaster("Dailies off.");
+                return true;
+            }
+            if (Variant const* variant = VariantFor(bot))
+                botAI->TellMaster("Dailies on (" + std::string(variant->strategy) + ").");
+            else
+                botAI->TellMaster("Dailies on, but there is no dailies strategy for " + std::string(TreeName(AiFactory::GetPlayerSpecTab(bot))) + " yet. I keep my usual strategy until I respec.");
+            return true;
+        }
+    };
+
+    class TofuDailiesSyncAction : public Action
+    {
+    public:
+        TofuDailiesSyncAction(PlayerbotAI* botAI) : Action(botAI, SYNC) {}
+
+        bool Execute(Event /*event*/) override { return ApplyDailies(bot, botAI, false); }
+    };
+
+    // ---------------------------------------------------------------- action nodes
+
+    class TofuDailiesNodeFactory : public NamedObjectFactory<ActionNode>
+    {
+    public:
+        TofuDailiesNodeFactory()
+        {
+            for (std::string const& spell : RUNE_SPELLS)
+            {
+                bool const chills = spell == "icy touch" || spell == "howling blast";
+                creators[spell] = [spell, chills](PlayerbotAI* /*botAI*/) -> ActionNode*
+                {
+                    std::vector<NextAction> prerequisites;
+                    if (chills)
+                        prerequisites.push_back(NextAction(A_DEATHCHILL));
+                    return new ActionNode(spell, prerequisites, { NextAction(A_BLOOD_TAP_PREFIX + spell) }, {});
+                };
+            }
+            creators["frost strike"] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode("frost strike", { NextAction(A_DEATHCHILL) }, {}, {}); };
+            creators[A_DEATH_PACT] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode(A_DEATH_PACT, {}, { NextAction(A_RAISE_DEAD) }, {}); };
+            creators[A_RAISE_DEAD] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode(A_RAISE_DEAD, {}, { NextAction(A_IBF) }, {}); };
+        }
+    };
+
+    // ---------------------------------------------------------------- strategies
+
+    // Rules every dailies variant shares.
+    class TofuDailiesBaseStrategy : public MeleeCombatStrategy
+    {
+    public:
+        TofuDailiesBaseStrategy(PlayerbotAI* botAI) : MeleeCombatStrategy(botAI)
+        {
+            actionNodeFactories.Add(new TofuDailiesNodeFactory());
+        }
+
+        uint32 GetType() const override { return STRATEGY_TYPE_COMBAT | STRATEGY_TYPE_DPS | STRATEGY_TYPE_MELEE; }
+
+        std::vector<NextAction> getDefaultActions() override { return { NextAction("melee", ACTION_DEFAULT) }; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            MeleeCombatStrategy::InitTriggers(triggers);
+
+            triggers.push_back(new TriggerNode(T_PRESENCE, { NextAction("unholy presence", ACTION_EMERGENCY + 8.0f) }));
+            triggers.push_back(new TriggerNode(T_DEATH_PACT, { NextAction(A_DEATH_PACT, ACTION_EMERGENCY + 5.0f) }));
+            triggers.push_back(new TriggerNode(T_DEFENSIVE, { NextAction(A_AMS, ACTION_EMERGENCY + 3.0f), NextAction(A_IBF, ACTION_EMERGENCY + 2.0f) }));
+            triggers.push_back(new TriggerNode("mind freeze", { NextAction(A_MIND_FREEZE, ACTION_INTERRUPT + 1.0f) }));
+            triggers.push_back(new TriggerNode("horn of winter", { NextAction("horn of winter", ACTION_HIGH) }));
+            triggers.push_back(new TriggerNode(T_GRIND_PULL, { NextAction(A_DEATH_GRIP, ACTION_HIGH + 6.0f), NextAction(A_DARK_COMMAND, ACTION_HIGH + 5.5f), NextAction("icy touch", ACTION_HIGH + 5.0f) }));
+        }
+    };
+
+    class TofuDailiesFrostStrategy : public TofuDailiesBaseStrategy
+    {
+    public:
+        TofuDailiesFrostStrategy(PlayerbotAI* botAI) : TofuDailiesBaseStrategy(botAI) {}
+
+        std::string const getName() override { return "dailies frost"; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            TofuDailiesBaseStrategy::InitTriggers(triggers);
+
+            // big boss: cooldowns first, then the boss rules below
+            triggers.push_back(new TriggerNode(T_BIG_BOSS, {
+                NextAction("army of the dead", ACTION_HIGH + 9.0f),
+                NextAction("use trinket", ACTION_HIGH + 8.0f),
+                NextAction("blood fury", ACTION_HIGH + 7.6f),
+                NextAction("berserking", ACTION_HIGH + 7.5f),
+                NextAction("unbreakable armor", ACTION_HIGH + 7.0f) }));
+
+            // single target while running in
+            triggers.push_back(new TriggerNode(T_RUNNING, { NextAction("death coil", ACTION_HIGH + 2.0f), NextAction("icy touch", ACTION_HIGH + 1.5f) }));
+
+            // aoe (no elite target)
+            triggers.push_back(new TriggerNode(T_AOE, { NextAction("death and decay", ACTION_NORMAL + 9.0f), NextAction("howling blast", ACTION_NORMAL + 8.5f) }));
+
+            // boss and big boss
+            triggers.push_back(new TriggerNode(T_RUNE_STRIKE, { NextAction("rune strike", ACTION_NORMAL + 8.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_FEVER, { NextAction("icy touch", ACTION_NORMAL + 7.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_PLAGUE, { NextAction("plague strike", ACTION_NORMAL + 6.0f) }));
+            triggers.push_back(new TriggerNode(T_PEST_SPREAD, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
+            triggers.push_back(new TriggerNode(T_PEST_REFRESH, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE, {
+                NextAction("blood strike", ACTION_NORMAL + 4.0f),
+                NextAction("death strike", ACTION_NORMAL + 3.0f),
+                NextAction("frost strike", ACTION_NORMAL + 2.0f) }));
+
+            // single target in melee range (also the rest of aoe mode)
+            triggers.push_back(new TriggerNode(T_SINGLE, {
+                NextAction("plague strike", ACTION_NORMAL + 4.0f),
+                NextAction("blood strike", ACTION_NORMAL + 3.0f),
+                NextAction("icy touch", ACTION_NORMAL + 2.0f),
+                NextAction("frost strike", ACTION_NORMAL + 1.0f) }));
+        }
+    };
+
+    class TofuDailiesNonCombatStrategy : public Strategy
+    {
+    public:
+        TofuDailiesNonCombatStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return NC_STRATEGY; }
+        uint32 GetType() const override { return STRATEGY_TYPE_NONCOMBAT; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            triggers.push_back(new TriggerNode(T_PRESENCE, { NextAction("unholy presence", 22.0f) }));
+            triggers.push_back(new TriggerNode("horn of winter", { NextAction("horn of winter", 21.0f) }));
+            // above stock grind's "attack anything" (4.0)
+            triggers.push_back(new TriggerNode(T_QUEST_TARGET, { NextAction(A_ENGAGE, 4.5f) }));
+        }
+    };
+
+    // On every player-owned bot of every class, in both engines: the whisper command and the 2-second re-apply.
+    class TofuDailiesToggleStrategy : public Strategy
+    {
+    public:
+        TofuDailiesToggleStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return TOGGLE_STRATEGY; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            triggers.push_back(new TriggerNode(TOGGLE, { NextAction(ACT_TOGGLE, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(SYNC, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
+        }
+    };
+
+    // ---------------------------------------------------------------- registration
+
+    class ToggleStrategyContext : public NamedObjectContext<Strategy>
+    {
+    public:
+        ToggleStrategyContext()
+        {
+            creators[TOGGLE_STRATEGY] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesToggleStrategy(botAI); };
+        }
+    };
+
+    class ToggleTriggerContext : public NamedObjectContext<Trigger>
+    {
+    public:
+        ToggleTriggerContext()
+        {
+            creators[TOGGLE] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, TOGGLE); };
+            creators[SYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, SYNC, SyncNeeded, SYNC_INTERVAL_MS); };
+        }
+    };
+
+    class ToggleActionContext : public NamedObjectContext<Action>
+    {
+    public:
+        ToggleActionContext()
+        {
+            creators[ACT_TOGGLE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesToggleAction(botAI); };
+            creators[SYNC] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesSyncAction(botAI); };
+        }
+    };
+
+    class DailiesStrategyContext : public NamedObjectContext<Strategy>
+    {
+    public:
+        DailiesStrategyContext()
+        {
+            creators["dailies frost"] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesFrostStrategy(botAI); };
+            creators[NC_STRATEGY] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesNonCombatStrategy(botAI); };
+        }
+    };
+
+    class DailiesTriggerContext : public NamedObjectContext<Trigger>
+    {
+    public:
+        DailiesTriggerContext()
+        {
+            Add(T_PRESENCE, PresenceMissing);
+            Add(T_DEATH_PACT, DeathPactTime);
+            Add(T_DEFENSIVE, DefensiveTime);
+            Add(T_GRIND_PULL, GrindPull);
+            Add(T_QUEST_TARGET, QuestTargetWaiting, QUEST_TARGET_INTERVAL_MS);
+            Add(T_RUNNING, RunningIn);
+            Add(T_SINGLE, SingleInMelee);
+            Add(T_AOE, AoeMode);
+            Add(T_ELITE, EliteMode);
+            Add(T_ELITE_FEVER, EliteNoFever);
+            Add(T_ELITE_PLAGUE, EliteNoPlague);
+            Add(T_RUNE_STRIKE, EliteRuneStrike);
+            Add(T_PEST_SPREAD, PestilenceSpread);
+            Add(T_PEST_REFRESH, PestilenceRefresh);
+            Add(T_BIG_BOSS, BigBossMode);
+        }
+
+    private:
+        void Add(std::string const& name, bool (*predicate)(PlayerbotAI*, Player*), int32 interval = 1)
+        {
+            creators[name] = [name, predicate, interval](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, name, predicate, interval); };
+        }
+    };
+
+    class DailiesActionContext : public NamedObjectContext<Action>
+    {
+    public:
+        DailiesActionContext()
+        {
+            creators[A_MIND_FREEZE] = [](PlayerbotAI* botAI) -> Action* { return new TofuLockedSpellAction(botAI, "mind freeze", LockKind::Interrupt, INTERRUPT_LOCK_MS, true); };
+            creators[A_DEATH_GRIP] = [](PlayerbotAI* botAI) -> Action* { return new TofuLockedSpellAction(botAI, "death grip", LockKind::Pull, PULL_LOCK_MS, false); };
+            creators[A_DARK_COMMAND] = [](PlayerbotAI* botAI) -> Action* { return new TofuLockedSpellAction(botAI, "dark command", LockKind::Pull, PULL_LOCK_MS, false); };
+            creators[A_DEATHCHILL] = [](PlayerbotAI* botAI) -> Action* { return new TofuDeathchillAction(botAI); };
+            creators[A_RAISE_DEAD] = [](PlayerbotAI* botAI) -> Action* { return new TofuSelfSpellAction(botAI, "raise dead"); };
+            creators[A_DEATH_PACT] = [](PlayerbotAI* botAI) -> Action* { return new TofuSelfSpellAction(botAI, "death pact"); };
+            creators[A_AMS] = [](PlayerbotAI* botAI) -> Action* { return new TofuAntiMagicShellAction(botAI); };
+            creators[A_IBF] = [](PlayerbotAI* botAI) -> Action* { return new TofuIceboundFortitudeAction(botAI); };
+            creators[A_ENGAGE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesEngageAction(botAI); };
+            for (std::string const& spell : RUNE_SPELLS)
+                creators[A_BLOOD_TAP_PREFIX + spell] = [spell](PlayerbotAI* botAI) -> Action* { return new TofuBloodTapForAction(botAI, spell); };
+        }
+    };
+
+    void AppendToggleStrategy(std::string& list)
+    {
+        if (list.find(TOGGLE_ENTRY) != std::string::npos)
+            return;
+        if (!list.empty() && list.back() != ',')
+            list += ",";
+        list += TOGGLE_ENTRY;
+    }
+
+    template <class Ctx>
+    void RegisterToggleIn()
+    {
+        Ctx::sharedStrategyContexts.Add(new ToggleStrategyContext());
+        Ctx::sharedTriggerContexts.Add(new ToggleTriggerContext());
+        Ctx::sharedActionContexts.Add(new ToggleActionContext());
+    }
+}
+
+class TofuBotDailies_WorldScript : public WorldScript
+{
+public:
+    TofuBotDailies_WorldScript() : WorldScript("TofuBotDailies_WorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD, WORLDHOOK_ON_STARTUP, WORLDHOOK_ON_UPDATE }) {}
+
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        bool const enabled = registered ? settings.enable : false;
+        LoadSettings();
+        // Registration happens once at startup; .reload config cannot turn the feature on after that.
+        if (registered && !enabled)
+            settings.enable = false;
+    }
+
+    void OnStartup() override
+    {
+        TofuBots::Toggles::Load();
+    }
+
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        if (registered)
+        {
+            if (appended)
+                AppendAll();
+            return;
+        }
+        registered = true;
+        if (!settings.enable)
+            return;
+
+        RegisterToggleIn<WarriorAiObjectContext>();
+        RegisterToggleIn<PaladinAiObjectContext>();
+        RegisterToggleIn<DruidAiObjectContext>();
+        RegisterToggleIn<DKAiObjectContext>();
+        RegisterToggleIn<HunterAiObjectContext>();
+        RegisterToggleIn<MageAiObjectContext>();
+        RegisterToggleIn<PriestAiObjectContext>();
+        RegisterToggleIn<RogueAiObjectContext>();
+        RegisterToggleIn<ShamanAiObjectContext>();
+        RegisterToggleIn<WarlockAiObjectContext>();
+
+        DKAiObjectContext::sharedStrategyContexts.Add(new DailiesStrategyContext());
+        DKAiObjectContext::sharedTriggerContexts.Add(new DailiesTriggerContext());
+        DKAiObjectContext::sharedActionContexts.Add(new DailiesActionContext());
+
+        AppendAll();
+        appended = true;
+        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost; big boss above level {}).", settings.bigBossLevel);
+    }
+
+private:
+    static void AppendAll()
+    {
+        AppendToggleStrategy(sPlayerbotAIConfig.CombatStrategies);
+        AppendToggleStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+    }
+
+    bool registered = false;
+    bool appended = false;
+};
+
+void AddSC_tofubots_dailies()
+{
+    new TofuBotDailies_WorldScript();
+}

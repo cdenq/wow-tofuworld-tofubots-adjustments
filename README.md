@@ -67,6 +67,18 @@ Questing commands for a player's own bots, whispered by the bot's master. Random
 - No playerbots edit: the strategy `tofu questing`, its triggers, and its actions are registered into the ten class registries at the first world tick (when the key is 1 at start) and `+tofu questing` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
 - Startup log line: `TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync, vehicle follow, vehicle spell mirror).`
 
+### Dailies (`src/BotDailies.cpp`, keys `TofuBotsAdjustments.Dailies.*`)
+
+Daily-quest combat strategies for a player's own death knight bots, one variant per talent tree. Whisper `dailies` to your DK altbot (class bots, and autonomous alts while grouped with you, too; never random bots or selfbots) to toggle it. While on, the bot runs the variant for its talent tree with the most points (playerbots' own `AiFactory::GetPlayerSpecTab`) in place of its stock `blood`, `frost`, or `unholy` strategy, plus `dailies nc` out of combat. The toggle is kept per character (`src/BotToggles.cpp`) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. A tree with no variant keeps its stock strategy and the bot says so.
+
+- Variants: `dailies frost`.
+- Every variant: Unholy Presence always (the stock DK strategies force Blood Presence, which is why a variant replaces them); Mind Freeze on interruptible casts; at `DefensiveHealthPct` Anti-Magic Shell when an enemy is casting a non-physical spell at the bot or a non-physical damage-over-time effect from an enemy is on it, else Icebound Fortitude; at `DeathPactHealthPct` Raise Dead when no ghoul is up, then Death Pact (Icebound Fortitude when Raise Dead cannot be cast: no corpse and no Corpse Dust); Horn of Winter; a rune spell that cannot be cast for lack of its rune casts Blood Tap first, only in combat and only when Blood Tap covers the shortfall; Deathchill right before Icy Touch, Howling Blast, and Frost Strike (the stock Deathchill action casts Frost Presence first, so the module has its own).
+- Grind mode is the stock `grind` non-combat strategy, set by you (`nc +grind`); dailies never adds it. While it is on, out of combat the bot goes for the nearest quest-related creature (kill credit still short, or quest loot for the bot; elites included) within `QuestTargetRange` of you, and in combat a quest target out of melee range gets Death Grip, else Dark Command, else Icy Touch.
+- `dailies frost` modes, by the current target: big boss (elite above `BigBossLevel`) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules, plus Pestilence whenever an add's diseases have 3 seconds or less left; boss (elite at or below `BigBossLevel`) Rune Strike, Icy Touch and Plague Strike while the diseases are missing, Pestilence in place of Blood Strike while an add within 10 yards of the boss lacks them, Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3 or more enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch only while already running in (an instant cast does not stop the run).
+- Group lock: Mind Freeze, Death Grip, and Dark Command are skipped by a dailies bot when another dailies bot of the same group used one of them on that target in the last 1.5 seconds (interrupts) or 3 seconds (pulls).
+- No playerbots edit: the strategies, triggers, and actions are registered into the death knight registry (the toggle into all ten, so every class answers the command) at the first world tick, when `Enable` is 1 at start, and `+tofu dailies toggle` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
+- Startup log line: `TofuBotsAdjustments: dailies enabled (variants: dailies frost; big boss above level 78).`
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -120,6 +132,16 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 |---|---|---|
 | `TofuBotsAdjustments.Questing.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 stops it at once |
 
+### Dailies
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Dailies.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 takes every bot off dailies |
+| `TofuBotsAdjustments.Dailies.BigBossLevel` | 78 | An elite above this level is a big boss; at or below it, a boss |
+| `TofuBotsAdjustments.Dailies.QuestTargetRange` | 40 | Yards from the master within which grind mode looks for quest targets |
+| `TofuBotsAdjustments.Dailies.DefensiveHealthPct` | 50 | Health percent for Anti-Magic Shell or Icebound Fortitude |
+| `TofuBotsAdjustments.Dailies.DeathPactHealthPct` | 20 | Health percent for Raise Dead and Death Pact |
+
 All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 ## Install
@@ -133,5 +155,6 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type).
-- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`: one file per feature.
+- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`: one file per feature.
+- `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies).
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.

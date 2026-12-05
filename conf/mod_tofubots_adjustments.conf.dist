@@ -227,3 +227,51 @@ TofuBotsAdjustments.Mount.Range = 100
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.Questing.Enable = 0
+
+
+################################################################################
+# Dailies
+#
+# Daily-quest combat strategies for a player's own death knight bots (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The bot's master whispers "dailies" to toggle it; the toggle is kept per character.
+# While on, the bot runs the variant for its talent tree with the most points in place of its stock spec strategy, re-applied every 2 seconds after playerbots resets its strategies. Variants: "dailies frost". A tree with no variant keeps its stock strategy.
+# Every variant: Unholy Presence always, Mind Freeze, Anti-Magic Shell or Icebound Fortitude at DefensiveHealthPct, Raise Dead and Death Pact at DeathPactHealthPct, Horn of Winter, Blood Tap only when a rune spell lacks its rune, Deathchill before Icy Touch, Howling Blast, and Frost Strike, and in grind mode (the stock "grind" strategy you set) Death Grip, Dark Command, or Icy Touch on quest targets out of melee range.
+# Modes by the current target: big boss (elite above BigBossLevel), boss (elite at or below it), aoe (3 or more enemies within 8 yards of a non-elite target), single target.
+# Dailies bots of one group do not stack Mind Freeze, Death Grip, or Dark Command on the same target.
+# The strategies are registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. The other keys reload with .reload config.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Dailies.Enable
+#        Description: Dailies strategies and the "dailies" whisper toggle.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Dailies.Enable = 0
+
+#
+#    TofuBotsAdjustments.Dailies.BigBossLevel
+#        Description: An elite target above this level is a big boss; an elite at or below it is a boss.
+#        Default:     78
+
+TofuBotsAdjustments.Dailies.BigBossLevel = 78
+
+#
+#    TofuBotsAdjustments.Dailies.QuestTargetRange
+#        Description: Yards from the master (from the bot when it has no master nearby) within which grind mode looks for quest targets.
+#        Default:     40
+
+TofuBotsAdjustments.Dailies.QuestTargetRange = 40
+
+#
+#    TofuBotsAdjustments.Dailies.DefensiveHealthPct
+#        Description: Health percent at or below which the bot uses Anti-Magic Shell (magic damage) or Icebound Fortitude.
+#        Default:     50
+
+TofuBotsAdjustments.Dailies.DefensiveHealthPct = 50
+
+#
+#    TofuBotsAdjustments.Dailies.DeathPactHealthPct
+#        Description: Health percent at or below which the bot raises a ghoul when it has none and uses Death Pact.
+#        Default:     20
+
+TofuBotsAdjustments.Dailies.DeathPactHealthPct = 20
