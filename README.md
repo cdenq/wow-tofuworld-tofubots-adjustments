@@ -89,6 +89,16 @@ The toggle is stored per character in `acore_characters.tofubots_bot_toggles` (`
 - No playerbots edit: the death knight strategies, triggers, and actions are registered into the death knight registry, the toggle and `dailies follow` into all ten, and `dailies healer` into the druid, paladin, priest, and shaman registries, at the first world tick, when `Enable` is 1 at start, and `+tofu dailies toggle` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
 - Startup log line: `TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, dailies healer, dailies follow; big boss above level 78; healers heal the tank at 55% to 80% within 40 yards).`
 
+### Gathering (`src/BotGathering.cpp`, keys `TofuBotsAdjustments.Gathering.*`)
+
+Two strategies for your own paladin bots on gathering trips. Whisper `gathering defensive`, `gathering aggressive`, or `gathering off` (`gathering` alone reports the current one). Replies: `Gathering on (gathering defensive).`, `Gathering on (gathering aggressive).` (plus ` Dailies off.` when dailies was on), `Gathering off.`, `Only paladins can gather.`, `I cannot gather.` (random bots, selfbots). The choice is kept per character in `tofubots_bot_toggles` and re-applied every 2 seconds; gathering and dailies are exclusive.
+
+- Both: out of combat and outdoors the bot mounts at once (instant cast, a flyer where it can fly, `src/BotFollowCommon.cpp`) and stays mounted when you dismount (stock `check mount state` is switched off). It never loots, so the corpses are yours to skin. Crusader Aura while riding (an aura is never cast mounted unless the spell allows it); the stock paladin aura actions are switched off. The fight is its stock spec strategy.
+- `gathering defensive`: stays mounted and follows, in combat too (while mounted it neither attacks nor casts). It gets off only when it is knocked off in a fight, or when you are in combat and not mounted (a mount, Flight Form, or Swift Flight Form count as mounted). On foot it attacks the mob on you (else on a group member within 40 yards, else on itself) and tanks: Righteous Fury, stock `tank assist`, Hand of Reckoning on a mob attacking another group member, else Righteous Defense on that member, in Devotion Aura. It never eats or drinks; it mounts again when combat ends.
+- `gathering aggressive`: only while the bot has the stock `follow` strategy and not `passive` (otherwise it mounts and follows and does nothing else). Out of combat, at `StartPullHealthPct` health and `StartPullManaPct` mana or more, it looks for skinnable mobs (skinning loot, not herb, mine, or engineering; not elite; at most `MaxLevelAbove` levels above it; not in combat or tapped by someone else) within `SearchRange` yards of itself, rides to the nearest, gets off, and tags it: Exorcism first, then Hand of Reckoning, Avenger's Shield, Holy Shock, Judgement of Light, Wisdom, or Justice (whichever is known, ready, and affordable), else one melee swing. Once that mob is on it, it goes for the next without fighting. It tags from points within `CreatureLeashRadius` (worldserver.conf, the distance a mob may be from its spawn point) minus `LeashMargin` of the spawn point of every mob already on it, so none of them evades. It stops pulling and fights them all together (stock spec rotation, AoE included, in Retribution Aura) when no more mobs pass that test, at `StopPullHealthPct` health, at `MaxPull` mobs, when a mob evades, or when a mob outside its leash is about to run out of its post-pull leash time (11 to 16 seconds in the core). A mob that a tag failed to pull is skipped for 30 seconds. Below the start thresholds it stays on foot, where stock eating and drinking can run.
+- No playerbots edit: the strategies, triggers, and actions are registered into the paladin registry and the command into all ten at the first world tick when `Enable` is 1 at start, and `+tofu gathering toggle` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
+- Startup log line: `TofuBotsAdjustments: gathering enabled (paladins; search 40 yards, leash margin 5 yards, at most 6 mobs, stop pulling at 55% health, start at 70% health and 30% mana).`
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -155,6 +165,19 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Dailies.HealerStopHealthPct` | 80 | Health percent at or above which it stops and follows again |
 | `TofuBotsAdjustments.Dailies.HealerRange` | 40 | Yards from you within which it heals the tank |
 
+### Gathering
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Gathering.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 takes every bot off gathering |
+| `TofuBotsAdjustments.Gathering.SearchRange` | 40 | Yards around the bot within which aggressive looks for skinnable mobs |
+| `TofuBotsAdjustments.Gathering.LeashMargin` | 5 | Yards inside each pulled mob's leash the bot keeps to |
+| `TofuBotsAdjustments.Gathering.MaxPull` | 6 | Most mobs pulled before it fights |
+| `TofuBotsAdjustments.Gathering.StopPullHealthPct` | 55 | Health percent at or below which it stops pulling |
+| `TofuBotsAdjustments.Gathering.StartPullHealthPct` | 70 | Health percent needed to start a pull |
+| `TofuBotsAdjustments.Gathering.StartPullManaPct` | 30 | Mana percent needed to start a pull |
+| `TofuBotsAdjustments.Gathering.MaxLevelAbove` | 2 | Most levels above the bot a pulled mob may be |
+
 All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 ## Install
@@ -167,8 +190,8 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 ## Files
 
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
-- `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type).
-- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`: one file per feature; `src/BotDailiesFollow.cpp` holds the `dailies follow` strategy, `src/BotDailiesHealer.cpp` the `dailies healer` strategy, and `src/BotMountPick.cpp` the mount choice and cast shared by bot mount and `dailies follow`.
-- `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
+- `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type, own-bot test).
+- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotDailiesFollow.cpp` holds the `dailies follow` strategy, `src/BotDailiesHealer.cpp` the `dailies healer` strategy, `src/BotMountPick.cpp` the mount choice and cast shared by bot mount, `dailies follow`, and gathering, `src/BotFollowCommon.cpp` the mount and attacker helpers shared by `dailies follow` and gathering, and `src/BotGathering.cpp` the gathering strategies.
+- `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, gathering), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.

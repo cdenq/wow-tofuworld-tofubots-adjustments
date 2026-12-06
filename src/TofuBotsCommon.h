@@ -45,6 +45,21 @@ namespace TofuBots
             return BotType::AddclassBot;
         return BotType::AltBot;
     }
+
+    // A player's own bot: an altbot or class bot, or an autonomous alt while grouped with its player. Random bots and selfbots are not (dailies and gathering run only on own bots).
+    inline bool IsOwnBot(Player* bot)
+    {
+        switch (GetBotType(bot))
+        {
+            case BotType::AltBot:
+            case BotType::AddclassBot:
+                return true;
+            case BotType::AutonomousAlt:
+                return TofuAutonomousAlt::IsAltWithRealPlayer(bot);
+            default:
+                return false;
+        }
+    }
 }
 
 #endif

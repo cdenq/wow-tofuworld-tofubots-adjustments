@@ -296,3 +296,71 @@ TofuBotsAdjustments.Dailies.HealerStopHealthPct = 80
 #        Default:     40
 
 TofuBotsAdjustments.Dailies.HealerRange = 40
+
+
+################################################################################
+# Gathering
+#
+# Strategies for a player's own paladin bots on gathering trips (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The master whispers "gathering defensive", "gathering aggressive", or "gathering off" ("gathering" alone reports); the choice is kept per character and re-applied every 2 seconds after playerbots resets its strategies. Gathering and dailies are exclusive: turning one on turns the other off.
+# Both: the bot mounts at once out of combat (instant, a flyer where it can fly), stays mounted when you dismount, never loots (you skin), keeps Crusader Aura up while riding, and fights with its stock spec strategy.
+# "gathering defensive": stays mounted and follows, in combat too. It gets off only when it is knocked off in a fight, or when you are in combat and not mounted (a mount, Flight Form, or Swift Flight Form count as mounted); then it takes the mobs off you and your group like a tank (Righteous Fury, tank assist, Hand of Reckoning, Righteous Defense) in Devotion Aura. It never eats or drinks.
+# "gathering aggressive": while it has the stock "follow" strategy (and not "passive"), it looks for skinnable non-elite mobs within SearchRange yards of itself, rides to the first, and tags as many as it can (Exorcism first, then Hand of Reckoning, Avenger's Shield, Holy Shock, a Judgement, else one melee swing) without taking any of them past its leash (the core's CreatureLeashRadius in worldserver.conf, minus LeashMargin); then it fights them all together in Retribution Aura. Otherwise it mounts and follows.
+# The strategies are registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. The other keys reload with .reload config.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Gathering.Enable
+#        Description: Gathering strategies and the "gathering" whisper command.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Gathering.Enable = 0
+
+#
+#    TofuBotsAdjustments.Gathering.SearchRange
+#        Description: Yards around the bot within which "gathering aggressive" looks for skinnable mobs.
+#        Default:     40
+
+TofuBotsAdjustments.Gathering.SearchRange = 40
+
+#
+#    TofuBotsAdjustments.Gathering.LeashMargin
+#        Description: Yards inside each pulled mob's leash (CreatureLeashRadius from its spawn point) that the bot keeps to while pulling more.
+#        Default:     5
+
+TofuBotsAdjustments.Gathering.LeashMargin = 5
+
+#
+#    TofuBotsAdjustments.Gathering.MaxPull
+#        Description: Most mobs "gathering aggressive" pulls before it fights.
+#        Default:     6
+
+TofuBotsAdjustments.Gathering.MaxPull = 6
+
+#
+#    TofuBotsAdjustments.Gathering.StopPullHealthPct
+#        Description: Health percent at or below which "gathering aggressive" stops pulling and fights.
+#        Default:     55
+
+TofuBotsAdjustments.Gathering.StopPullHealthPct = 55
+
+#
+#    TofuBotsAdjustments.Gathering.StartPullHealthPct
+#        Description: Health percent the bot needs before it starts a pull (below it, it stays on foot so it can eat).
+#        Default:     70
+
+TofuBotsAdjustments.Gathering.StartPullHealthPct = 70
+
+#
+#    TofuBotsAdjustments.Gathering.StartPullManaPct
+#        Description: Mana percent the bot needs before it starts a pull (below it, it stays on foot so it can drink).
+#        Default:     30
+
+TofuBotsAdjustments.Gathering.StartPullManaPct = 30
+
+#
+#    TofuBotsAdjustments.Gathering.MaxLevelAbove
+#        Description: Most levels above the bot a mob may be for "gathering aggressive" to pull it.
+#        Default:     2
+
+TofuBotsAdjustments.Gathering.MaxLevelAbove = 2

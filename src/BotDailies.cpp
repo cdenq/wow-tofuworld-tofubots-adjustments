@@ -64,6 +64,7 @@
 
 #include "BotDailiesFollow.h"
 #include "BotDailiesHealer.h"
+#include "BotGathering.h"
 #include "BotToggles.h"
 #include "TofuBotsCommon.h"
 
@@ -211,16 +212,7 @@ namespace
     // A player's own bot: an altbot or class bot, or an autonomous alt while grouped with its player. Random bots and selfbots never run dailies.
     bool IsEligibleBot(Player* bot)
     {
-        switch (TofuBots::GetBotType(bot))
-        {
-            case TofuBots::BotType::AltBot:
-            case TofuBots::BotType::AddclassBot:
-                return true;
-            case TofuBots::BotType::AutonomousAlt:
-                return TofuAutonomousAlt::IsAltWithRealPlayer(bot);
-            default:
-                return false;
-        }
+        return TofuBots::IsOwnBot(bot);
     }
 
     Unit* CurrentTarget(PlayerbotAI* botAI)
@@ -1154,6 +1146,9 @@ namespace
             uint32 const guid = bot->GetGUID().GetCounter();
             bool const on = !TofuBots::Toggles::IsOn(guid, TOGGLE);
             TofuBots::Toggles::Set(guid, TOGGLE, on);
+            // Dailies and gathering are exclusive: turning dailies on turns gathering off (its 2-second sync removes the strategies).
+            if (on)
+                TofuBots::Gathering::TurnOff(guid);
             ApplyDailies(bot, botAI, false);
 
             if (!on)
