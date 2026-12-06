@@ -4,7 +4,7 @@
  * Toggle: the master whispers "dailies" to his bot. The bot then runs the variant for the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots blood, frost, or unholy) in place of its stock spec strategies, plus "dailies nc" out of combat. The toggle is stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. Variants built: "dailies frost" and "dailies unholy". A tree with no variant keeps its stock strategy.
  *
  * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter kept up; a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
- * dailies frost: big boss (elite above BigBossLevel) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules plus Pestilence whenever an add's diseases are about to expire; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike to keep the diseases, Pestilence in place of Blood Strike while an add next to the boss lacks them, Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
+ * dailies frost: big boss (elite above BigBossLevel) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike when a disease is missing or has 3 s or less left (with Glyph of Disease and both up, Pestilence refreshes them instead), Pestilence in place of Blood Strike while 2+ adds in combat are next to the boss and one lacks the diseases or has one about to expire (radius from the spell, Glyph of Pestilence included), Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
  * dailies frost also casts Deathchill right before Icy Touch, Howling Blast, and Frost Strike.
  * dailies unholy: the frost rules with Anti-Magic Zone in place of Unbreakable Armor, Death Coil in place of Frost Strike, and no Deathchill or Howling Blast; aoe picks the enemy with the most health in the pack (the group kills the others first), puts Icy Touch and Plague Strike on it without changing the bot's target, spreads them with Pestilence, then Death and Decay, then the single-target rules on the group's target.
  * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again.
@@ -64,6 +64,7 @@
 #include "BotToggles.h"
 #include "TofuBotsCommon.h"
 
+#include <algorithm>
 #include <functional>
 #include <list>
 #include <map>
@@ -101,6 +102,11 @@ namespace
     std::string const T_RUNE_STRIKE = "tofu dailies elite rune strike";
     std::string const T_PEST_SPREAD = "tofu dailies pestilence spread";
     std::string const T_PEST_REFRESH = "tofu dailies pestilence refresh";
+    std::string const T_FROST_PEST_SPREAD = "tofu dailies frost pestilence spread";
+    std::string const T_FROST_PEST_REFRESH = "tofu dailies frost pestilence refresh";
+    std::string const T_ELITE_FEVER_EXPIRING = "tofu dailies elite fever expiring";
+    std::string const T_ELITE_PLAGUE_EXPIRING = "tofu dailies elite plague expiring";
+    std::string const T_ELITE_GLYPH_REFRESH = "tofu dailies elite glyph refresh";
     std::string const T_BIG_BOSS = "tofu dailies big boss";
     std::string const T_TANK_PRESENCE = "tofu dailies tank presence";
     std::string const T_SPREAD_FEVER = "tofu dailies spread no frost fever";
@@ -169,6 +175,8 @@ namespace
     constexpr uint32 AOE_COUNT = 3;
     constexpr float PESTILENCE_RADIUS = 10.0f;
     constexpr int32 DISEASE_EXPIRING_MS = 3000;
+    constexpr uint32 SPELL_GLYPH_OF_DISEASE = 63334;   // Pestilence refreshes the caster's diseases on its primary target (core spell_dk_pestilence)
+    constexpr uint32 BOSS_PESTILENCE_MIN_ADDS = 2;     // frost boss modes spread only with this many adds in combat next to the boss
     constexpr float RUNNING_IN_MAX_RANGE = 30.0f;
 
     // ---------------------------------------------------------------- settings
@@ -751,6 +759,96 @@ namespace
         });
     }
 
+    // Frost boss modes. Pestilence's radius as the bot casts it: the spell's own effect radius through the caster's spell mods, so Glyph of Pestilence (+5 yards) counts. PESTILENCE_RADIUS when the bot does not know the spell.
+    float PestilenceRadius(Player* bot, PlayerbotAI* botAI)
+    {
+        uint32 const spellId = SpellIdOf(botAI, "pestilence");
+        SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!info)
+            return PESTILENCE_RADIUS;
+        float radius = 0.0f;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (info->Effects[i].HasRadius())
+                radius = std::max(radius, info->Effects[i].CalcRadius(bot));
+        return radius > 0.0f ? radius : PESTILENCE_RADIUS;
+    }
+
+    // In-combat, attackable enemies within the bot's Pestilence radius of the target, the target excluded.
+    std::vector<Unit*> AddsNear(Player* bot, PlayerbotAI* botAI, Unit* target)
+    {
+        float const radius = PestilenceRadius(bot, botAI);
+        std::list<Unit*> units;
+        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(target, bot, radius);
+        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(target, units, check);
+        Cell::VisitObjects(target, searcher, radius);
+        std::vector<Unit*> adds;
+        for (Unit* unit : units)
+            if (unit != target && unit->IsInCombat() && bot->IsValidAttackTarget(unit))
+                adds.push_back(unit);
+        return adds;
+    }
+
+    bool OwnDiseaseExpiring(PlayerbotAI* botAI, std::string const& disease, Unit* unit)
+    {
+        Aura* aura = botAI->GetAura(disease, unit, true);
+        return aura && aura->GetDuration() <= DISEASE_EXPIRING_MS;
+    }
+
+    // Pestilence refreshes the boss's diseases instead of Icy Touch and Plague Strike: Glyph of Disease and both diseases still up.
+    bool GlyphRefreshes(PlayerbotAI* botAI, Player* bot, Unit* target)
+    {
+        return bot->HasAura(SPELL_GLYPH_OF_DISEASE) && TargetHasBothDiseases(botAI, target);
+    }
+
+    // Boss or big boss with both diseases and 2+ adds in combat next to it, one of them lacking either disease.
+    bool FrostPestilenceSpread(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!IsElite(target) || !TargetHasBothDiseases(botAI, target))
+            return false;
+        std::vector<Unit*> const adds = AddsNear(bot, botAI, target);
+        if (adds.size() < BOSS_PESTILENCE_MIN_ADDS)
+            return false;
+        for (Unit* add : adds)
+            if (!HasOwnDisease(botAI, "frost fever", add) || !HasOwnDisease(botAI, "blood plague", add))
+                return true;
+        return false;
+    }
+
+    // Boss or big boss with both diseases and an add in combat next to it whose disease from the bot has 3 s or less left.
+    bool FrostPestilenceRefresh(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!IsElite(target) || !TargetHasBothDiseases(botAI, target))
+            return false;
+        for (Unit* add : AddsNear(bot, botAI, target))
+            if (OwnDiseaseExpiring(botAI, "frost fever", add) || OwnDiseaseExpiring(botAI, "blood plague", add))
+                return true;
+        return false;
+    }
+
+    // The boss's Frost Fever from the bot has 3 s or less left and Pestilence will not refresh it.
+    bool EliteFeverExpiring(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        return IsElite(target) && OwnDiseaseExpiring(botAI, "frost fever", target) && !GlyphRefreshes(botAI, bot, target);
+    }
+
+    bool ElitePlagueExpiring(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        return IsElite(target) && OwnDiseaseExpiring(botAI, "blood plague", target) && !GlyphRefreshes(botAI, bot, target);
+    }
+
+    // Glyph of Disease: either disease on the boss has 3 s or less left while both are up, so Pestilence refreshes both.
+    bool EliteGlyphRefresh(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!IsElite(target) || !GlyphRefreshes(botAI, bot, target))
+            return false;
+        return OwnDiseaseExpiring(botAI, "frost fever", target) || OwnDiseaseExpiring(botAI, "blood plague", target);
+    }
+
     bool BigBossMode(PlayerbotAI* botAI, Player* /*bot*/)
     {
         return IsBigBoss(CurrentTarget(botAI));
@@ -1071,8 +1169,11 @@ namespace
             triggers.push_back(new TriggerNode(T_RUNE_STRIKE, { NextAction("rune strike", ACTION_NORMAL + 8.0f) }));
             triggers.push_back(new TriggerNode(T_ELITE_FEVER, { NextAction("icy touch", ACTION_NORMAL + 7.0f) }));
             triggers.push_back(new TriggerNode(T_ELITE_PLAGUE, { NextAction("plague strike", ACTION_NORMAL + 6.0f) }));
-            triggers.push_back(new TriggerNode(T_PEST_SPREAD, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
-            triggers.push_back(new TriggerNode(T_PEST_REFRESH, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_FEVER_EXPIRING, { NextAction("icy touch", ACTION_NORMAL + 7.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_PLAGUE_EXPIRING, { NextAction("plague strike", ACTION_NORMAL + 6.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_GLYPH_REFRESH, { NextAction("pestilence", ACTION_NORMAL + 6.5f) }));
+            triggers.push_back(new TriggerNode(T_FROST_PEST_SPREAD, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
+            triggers.push_back(new TriggerNode(T_FROST_PEST_REFRESH, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
             triggers.push_back(new TriggerNode(T_ELITE, {
                 NextAction("blood strike", ACTION_NORMAL + 4.0f),
                 NextAction("death strike", ACTION_NORMAL + 3.0f),
@@ -1247,6 +1348,11 @@ namespace
             Add(T_RUNE_STRIKE, EliteRuneStrike);
             Add(T_PEST_SPREAD, PestilenceSpread);
             Add(T_PEST_REFRESH, PestilenceRefresh);
+            Add(T_FROST_PEST_SPREAD, FrostPestilenceSpread);
+            Add(T_FROST_PEST_REFRESH, FrostPestilenceRefresh);
+            Add(T_ELITE_FEVER_EXPIRING, EliteFeverExpiring);
+            Add(T_ELITE_PLAGUE_EXPIRING, ElitePlagueExpiring);
+            Add(T_ELITE_GLYPH_REFRESH, EliteGlyphRefresh);
             Add(T_BIG_BOSS, BigBossMode);
             Add(T_TANK_PRESENCE, TankPresenceMissing);
             Add(T_SPREAD_FEVER, SpreadNoFever);
