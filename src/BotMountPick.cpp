@@ -1,0 +1,139 @@
+/*
+ * mod-tofubots-adjustments (Tofu Worldview): choosing and casting a bot's mount (BotMountPick.h).
+ */
+
+#include "BotMountPick.h"
+
+#include "BattlefieldMgr.h"
+#include "DBCStores.h"
+#include "Player.h"
+#include "PlayerbotSpellRepository.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+
+#include <algorithm>
+#include <iterator>
+
+namespace
+{
+    // The Random Mount spells (mod-tofu-random-mount); the mount they summon applies its own aura.
+    constexpr uint32 SPELL_RANDOM_MOUNT = 900010;
+    constexpr uint32 SPELL_RANDOM_GROUND_MOUNT = 900011;
+    // Base spells of scaling mounts that become flyers where the rider may fly (spell_gen_mount registrations; table copied from mod-tofu-random-mount): Magic Broom, Headless Horseman's Mount, Winged Steed of the Ebon Blade, Big Love Rocket, Invincible, Blazing Hippogryph, Celestial Steed, X-53 Touring Rocket. Their base spells have the mount aura but no speed aura; the script casts the variant for the rider's skill.
+    constexpr uint32 SCALING_FLYER_BASES[] = { 47977, 48025, 54729, 71342, 72286, 74856, 75614, 75973 };
+    // Of those, the ones with no ground variant.
+    constexpr uint32 SCALING_FLYING_ONLY_BASES[] = { 54729, 74856, 75973 };
+    constexpr uint32 RIDING_EXPERT = 225;
+    constexpr uint32 RIDING_ARTISAN = 300;
+    constexpr uint32 RIDING_JOURNEYMAN = 150;
+    constexpr TriggerCastFlags MOUNT_CAST_FLAGS = TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_GCD);
+
+    template <size_t N>
+    bool InList(uint32 const (&list)[N], uint32 id)
+    {
+        return std::find(std::begin(list), std::end(list), id) != std::end(list);
+    }
+
+    // Percent speed bonus of one aura type on a spell (BasePoints 59, 99, 149, 279, 309 in the DBC, so 60 to 310 here); 0 when absent.
+    int32 AuraSpeed(SpellInfo const* info, AuraType type)
+    {
+        int32 speed = 0;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (info->Effects[i].Effect == SPELL_EFFECT_APPLY_AURA && info->Effects[i].ApplyAuraName == type)
+                speed = std::max(speed, info->Effects[i].BasePoints + 1);
+        return speed;
+    }
+
+    void Consider(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer)
+    {
+        // Faster wins; at equal speed on the ground a real ground mount beats a flyer walking.
+        if (speed > best.speed || (speed == best.speed && best.isFlyer && !isFlyer))
+        {
+            best.spellId = spellId;
+            best.speed = speed;
+            best.isFlyer = isFlyer;
+        }
+    }
+}
+
+namespace TofuBots::MountPick
+{
+    // The same rules as SpellInfo::CheckLocation for flying-only mounts plus Spell::CheckCast's flying checks.
+    bool CanFlyHere(Player* bot, SpellInfo const* info)
+    {
+        if (bot->IsInWater())
+            return false;
+
+        AreaTableEntry const* area = sAreaTableStore.LookupEntry(bot->GetAreaId());
+        if (!area)
+            area = sAreaTableStore.LookupEntry(bot->GetZoneId());
+        if (!area || !area->IsFlyable() || (area->flags & AREA_FLAG_NO_FLY_ZONE))
+            return false;
+
+        if (Battlefield* bf = sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId()))
+            if (!bf->CanFlyIn())
+                return false;
+
+        return bot->canFlyInZone(bot->GetMapId(), bot->GetZoneId(), info);
+    }
+
+    void ChooseMounts(Player* bot, MountChoice& flyer, MountChoice& ground)
+    {
+        uint32 const ridingSkill = bot->GetPureSkillValue(SKILL_RIDING);
+        uint32 const mapId = bot->GetMapId();
+        uint32 const zoneId = bot->GetZoneId();
+        uint32 const areaId = bot->GetAreaId();
+
+        for (auto const& [spellId, playerSpell] : bot->GetSpellMap())
+        {
+            if (!playerSpell || playerSpell->State == PLAYERSPELL_REMOVED || !playerSpell->Active)
+                continue;
+            if (spellId == SPELL_RANDOM_MOUNT || spellId == SPELL_RANDOM_GROUND_MOUNT)
+                continue;
+
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            if (!info || info->IsPassive() || !info->HasAura(SPELL_AURA_MOUNTED))
+                continue;
+
+            // The core casts a known mount without checking Riding (as in CheckMountStateAction).
+            if (PlayerbotSpellRepository::Instance().GetRequiredRidingSkill(info) > ridingSkill)
+                continue;
+
+            // Area rules of the spell, including where flying-only mounts may be summoned (the same check the cast makes).
+            if (info->CheckLocation(mapId, zoneId, areaId, bot) != SPELL_CAST_OK)
+                continue;
+
+            if (InList(SCALING_FLYER_BASES, spellId))
+            {
+                if (ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info))
+                    Consider(flyer, spellId, ridingSkill >= RIDING_ARTISAN ? 280 : 150, true);
+                if (!InList(SCALING_FLYING_ONLY_BASES, spellId))
+                    Consider(ground, spellId, ridingSkill >= RIDING_JOURNEYMAN ? 100 : 60, false);
+                continue;
+            }
+
+            int32 const flightSpeed = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED);
+            int32 const groundSpeed = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED);
+            if (flightSpeed > 0)
+            {
+                if (CanFlyHere(bot, info))
+                    Consider(flyer, spellId, flightSpeed, true);
+                Consider(ground, spellId, groundSpeed, true);
+            }
+            else
+                Consider(ground, spellId, groundSpeed, false);
+        }
+    }
+
+    SpellCastResult CastMount(Player* bot, uint32 spellId)
+    {
+        bot->StopMoving();
+        return bot->CastSpell(bot, spellId, MOUNT_CAST_FLAGS);
+    }
+
+    std::string SpellName(uint32 spellId)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        return info && info->SpellName[0] ? info->SpellName[0] : "?";
+    }
+}

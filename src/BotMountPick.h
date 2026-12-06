@@ -1,0 +1,40 @@
+/*
+ * mod-tofubots-adjustments (Tofu Worldview): choosing and casting a bot's mount, shared by bot mount (BotMount.cpp) and dailies follow (BotDailiesFollow.cpp).
+ *
+ * ChooseMounts picks the fastest flyer the bot may fly where it stands and the fastest mount it may ride on the ground there, from the mounts it knows; scaling mounts (Invincible, Celestial Steed, and others, whose base spell carries no speed aura) are ranked by the bot's riding skill. CastMount casts instantly (TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_GCD), so follow movement cannot interrupt it; the cast's own location, combat, and flying checks still run.
+ */
+
+#ifndef TOFUBOTS_MOUNT_PICK_H
+#define TOFUBOTS_MOUNT_PICK_H
+
+#include "Define.h"
+#include "SharedDefines.h"
+
+#include <string>
+
+class Player;
+class SpellInfo;
+
+namespace TofuBots::MountPick
+{
+    struct MountChoice
+    {
+        uint32 spellId = 0;
+        int32 speed = -1;
+        bool isFlyer = false;
+    };
+
+    // Whether the bot may take off where it stands with this spell: not in water, area flyable without the no-fly flag, no battlefield forbidding flight, and Player::canFlyInZone (its OnPlayerCanFlyInZone hooks and Cold Weather Flying).
+    bool CanFlyHere(Player* bot, SpellInfo const* info);
+
+    // The fastest flyer the bot may fly here (flyer.spellId 0 when none), and the fastest mount it may ride on the ground here (ground.spellId 0 when none).
+    void ChooseMounts(Player* bot, MountChoice& flyer, MountChoice& ground);
+
+    // Stops the bot and casts the mount instantly.
+    SpellCastResult CastMount(Player* bot, uint32 spellId);
+
+    // The spell's name for log lines ("?" when unknown).
+    std::string SpellName(uint32 spellId);
+}
+
+#endif
