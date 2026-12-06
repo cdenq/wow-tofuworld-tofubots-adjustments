@@ -2,13 +2,14 @@
  * mod-tofubots-adjustments, bot questing (Tofu Worldview): questing commands for a player's own bots.
  *
  * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
- *   ride           the bot walks to the master's target (or the master's own vehicle when the master has no target and sits in one) and clicks it: vehicles and quest NPCs that seat or summon on click. Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit.
- *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name or by bar slot 1 to 6, on the master's target (ground spells at the target's position).
- *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item whose spell fits the target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently.
+ *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit.
+ *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispers the vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ...".
+ *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item whose spell fits the target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          the bot accepts every quest in the master's log that it could take normally, and raises its kill, object, and exploration counts toward the master's, but never leaves a quest complete and never turns in.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle. Stock follow moves the bot's body, not the vehicle.
  *   spell mirror   when the master casts a spell from a vehicle he drives, each bot of his in another vehicle that has the same spell casts it on the same target or position.
+ *   spell list     when the bot takes a vehicle seat that can cast, it whispers the vehicle's spells once (the "vcast ?" text); again after it changes vehicle.
  *
  * No playerbots file is edited. Triggers, actions, and the strategy "tofu questing" are registered into the ten class registries (public statics of the class AiObjectContexts) on the first world tick, as bot spells does, and "+tofu questing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it; who may command is also checked in the actions.
  */
@@ -62,6 +63,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -85,9 +88,11 @@ namespace
     std::string const JOB = "tofu quest job";
     std::string const VEHICLE_FOLLOW = "tofu vehicle follow";
     std::string const VEHICLE_MIRROR = "tofu vehicle mirror";
+    std::string const VEHICLE_ANNOUNCE = "tofu vehicle announce";
 
     constexpr uint32 JOB_TIMEOUT_MS = 30 * IN_MILLISECONDS;
     constexpr float RIDE_DISTANCE = 3.0f;
+    constexpr float RIDE_SEARCH_RANGE = 40.0f;
     constexpr float NO_TARGET_DISTANCE = 4.0f;
     constexpr float GAMEOBJECT_SEARCH_RANGE = 15.0f;
     constexpr float VEHICLE_FOLLOW_DISTANCE = 6.0f;
@@ -138,6 +143,7 @@ namespace
     std::unordered_map<ObjectGuid, Job> jobs;
     std::unordered_map<ObjectGuid, std::vector<MirrorCast>> mirrors;
     std::unordered_map<ObjectGuid, ObjectGuid> vehicleLeaders;
+    std::unordered_map<ObjectGuid, ObjectGuid> announcedVehicles; // bot -> the vehicle whose spells it last whispered
 
     void ClearState(ObjectGuid guid)
     {
@@ -145,6 +151,7 @@ namespace
         jobs.erase(guid);
         mirrors.erase(guid);
         vehicleLeaders.erase(guid);
+        announcedVehicles.erase(guid);
     }
 
     void SetJob(ObjectGuid guid, Job const& job)
@@ -249,7 +256,7 @@ namespace
         return false;
     }
 
-    // Vehicle spell by bar slot (1 to 6) or by name (case-insensitive), from the vehicle's own spell list.
+    // Vehicle spell by bar slot (1 to 6), by spell ID or spell link, or by name (case-insensitive), from the vehicle's own spell list.
     uint32 FindVehicleSpell(Creature* vehicle, std::string const& query)
     {
         if (!vehicle || query.empty())
@@ -259,6 +266,18 @@ namespace
             uint32 const spellId = vehicle->m_spells[query[0] - '1'];
             SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
             return (info && !info->IsPassive()) ? spellId : 0;
+        }
+        // A spell ID ("vcast 62345") or a spell link ("|Hspell:62345|h[...]|h").
+        std::string digits = query;
+        size_t const linkAt = query.find("Hspell:");
+        if (linkAt != std::string::npos)
+            digits = query.substr(linkAt + 7);
+        size_t const digitsEnd = digits.find_first_not_of("0123456789");
+        if (digitsEnd != 0 && (linkAt != std::string::npos || digitsEnd == std::string::npos))
+        {
+            uint32 const spellId = static_cast<uint32>(std::strtoul(digits.substr(0, digitsEnd).c_str(), nullptr, 10));
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            return (info && !info->IsPassive() && VehicleHasSpell(vehicle, spellId)) ? spellId : 0;
         }
         std::string const wanted = Lower(query);
         for (uint8 i = 0; i < MAX_CREATURE_SPELLS; ++i)
@@ -270,6 +289,60 @@ namespace
                 return info->Id;
         }
         return 0;
+    }
+
+    // "Vehicle spells (<vehicle>): 1 <link> 2 <link> ..." for the bar slots that hold a castable spell, or a line saying there are none.
+    std::string VehicleSpellText(Creature* vehicle)
+    {
+        std::string list;
+        for (uint8 i = 0; i < VEHICLE_BAR_SLOTS; ++i)
+        {
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(vehicle->m_spells[i]);
+            if (!info || info->IsPassive())
+                continue;
+            list += " " + std::to_string(i + 1) + " " + ChatHelper::FormatSpell(info);
+        }
+        if (list.empty())
+            return "My vehicle (" + vehicle->GetName() + ") has no spells I can cast.";
+        return "Vehicle spells (" + vehicle->GetName() + "):" + list;
+    }
+
+    // Something the bot could get on: a click-to-ride creature with spell click data, or a vehicle with a free seat.
+    bool CanRide(Unit* target)
+    {
+        if (!target || !target->IsAlive())
+            return false;
+        if (target->HasNpcFlag(UNIT_NPC_FLAG_SPELLCLICK) && target->IsCreature())
+        {
+            SpellClickInfoMapBounds const clicks = sObjectMgr->GetSpellClickInfoMapBounds(target->GetEntry());
+            if (clicks.first != clicks.second)
+                return true;
+        }
+        Vehicle* kit = target->GetVehicleKit();
+        return kit && kit->GetAvailableSeatCount();
+    }
+
+    // The nearest creature to the bot, within RIDE_SEARCH_RANGE, that it could get on and that is not hostile to it.
+    Unit* NearestRideTarget(Player* bot)
+    {
+        std::list<Unit*> units;
+        Acore::AnyUnitInObjectRangeCheck check(bot, RIDE_SEARCH_RANGE);
+        Acore::UnitListSearcher<Acore::AnyUnitInObjectRangeCheck> searcher(bot, units, check);
+        Cell::VisitObjects(bot, searcher, RIDE_SEARCH_RANGE);
+        Unit* best = nullptr;
+        float bestDist = RIDE_SEARCH_RANGE + 1.0f;
+        for (Unit* unit : units)
+        {
+            if (!unit || !unit->IsCreature() || unit->IsPlayer() || bot->IsHostileTo(unit) || !CanRide(unit))
+                continue;
+            float const dist = bot->GetDistance(unit);
+            if (dist < bestDist)
+            {
+                best = unit;
+                bestDist = dist;
+            }
+        }
+        return best;
     }
 
     // Casts a spell of the bot's vehicle on a unit, at a position, or with no target, as the vehicle's driver or gunner would. Returns false with a reason.
@@ -648,6 +721,29 @@ namespace
         }
     };
 
+    // Active once per vehicle: the bot sits in a seat that can cast and has not yet whispered this vehicle's spells.
+    class TofuVehicleAnnounceTrigger : public Trigger
+    {
+    public:
+        TofuVehicleAnnounceTrigger(PlayerbotAI* botAI) : Trigger(botAI, VEHICLE_ANNOUNCE) {}
+
+        bool IsActive() override
+        {
+            if (!bot || !IsPlayersBot(bot, botAI))
+                return false;
+            Creature* vehicle = CastingVehicle(bot);
+            std::lock_guard<std::mutex> guard(stateLock);
+            auto it = announcedVehicles.find(bot->GetGUID());
+            if (!vehicle)
+            {
+                if (it != announcedVehicles.end())
+                    announcedVehicles.erase(it);
+                return false;
+            }
+            return it == announcedVehicles.end() || it->second != vehicle->GetGUID();
+        }
+    };
+
     // ---------------------------------------------------------------- actions
 
     class TofuRideAction : public Action
@@ -665,17 +761,20 @@ namespace
                 botAI->TellMaster("I am already in a vehicle. Whisper 'leave vehicle' first.");
                 return false;
             }
+            // A creature the master targets is what to get on. A player (this bot, another bot, anyone) or no target means: the nearest thing this bot can get on.
             Unit* target = master->GetSelectedUnit();
+            if (target && (target->IsPlayer() || !target->IsInWorld() || target->GetMapId() != bot->GetMapId()))
+                target = nullptr;
             if (!target)
-                target = master->GetVehicleBase();
-            if (!target || target == bot || !target->IsInWorld() || target->GetMapId() != bot->GetMapId())
             {
-                botAI->TellMaster("Target the vehicle or the NPC I should get on first.");
-                return false;
+                target = NearestRideTarget(bot);
+                if (!target)
+                {
+                    botAI->TellMaster("I see nothing to get on within " + std::to_string(static_cast<uint32>(RIDE_SEARCH_RANGE)) + " yards. Target the vehicle or the NPC.");
+                    return false;
+                }
             }
-            bool const clickable = target->HasNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
-            Vehicle* kit = target->GetVehicleKit();
-            if (!clickable && !(kit && kit->GetAvailableSeatCount()))
+            if (!CanRide(target))
             {
                 botAI->TellMaster("I cannot get on that.");
                 return false;
@@ -706,10 +805,15 @@ namespace
                 return false;
             }
             std::string const query = Trim(event.getParam());
+            if (query == "?")
+            {
+                botAI->TellMaster(VehicleSpellText(vehicle));
+                return true;
+            }
             uint32 const spellId = FindVehicleSpell(vehicle, query);
             if (!spellId)
             {
-                botAI->TellMaster(query.empty() ? "Which vehicle spell? Give a name or a slot 1 to 6." : "My vehicle has no spell '" + query + "'.");
+                botAI->TellMaster(query.empty() ? "Which vehicle spell? Give a name, a slot 1 to 6, or ? for the list." : "My vehicle has no spell '" + query + "'.");
                 return false;
             }
             Unit* target = master->GetSelectedUnit();
@@ -733,6 +837,8 @@ namespace
             Player* master = CommandingMaster(bot, botAI, event);
             if (!master)
                 return false;
+            if (Trim(event.getParam()) == "?")
+                return ListQuestItems();
             if (bot->GetVehicle())
             {
                 botAI->TellMaster("I cannot use items in a vehicle.");
@@ -810,6 +916,32 @@ namespace
             if (target)
                 bot->SetSelection(target->GetGUID());
             SetJob(bot->GetGUID(), job);
+            return true;
+        }
+
+    private:
+        // One whisper per usable quest item kind, "Quest item: <link>x<count>", in bag order.
+        bool ListQuestItems()
+        {
+            std::vector<uint32> order;
+            std::unordered_map<uint32, uint32> counts;
+            for (Item* item : BagItems(bot))
+            {
+                if (!IsQuestUseItem(bot, item))
+                    continue;
+                uint32 const entry = item->GetEntry();
+                if (!counts.count(entry))
+                    order.push_back(entry);
+                counts[entry] += item->GetCount();
+            }
+            if (order.empty())
+            {
+                botAI->TellMaster("I have no quest items I can use.");
+                return true;
+            }
+            for (uint32 entry : order)
+                if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry))
+                    botAI->TellMaster("Quest item: " + ChatHelper::FormatItem(proto, counts[entry]));
             return true;
         }
     };
@@ -979,6 +1111,26 @@ namespace
         }
     };
 
+    // Whispers the spells of the vehicle the bot just took a casting seat in, once per vehicle.
+    class TofuVehicleAnnounceAction : public Action
+    {
+    public:
+        TofuVehicleAnnounceAction(PlayerbotAI* botAI) : Action(botAI, VEHICLE_ANNOUNCE) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            Creature* vehicle = CastingVehicle(bot);
+            if (!vehicle)
+                return false;
+            {
+                std::lock_guard<std::mutex> guard(stateLock);
+                announcedVehicles[bot->GetGUID()] = vehicle->GetGUID();
+            }
+            botAI->TellMaster(VehicleSpellText(vehicle));
+            return true;
+        }
+    };
+
     // Drives the bot's vehicle after the master, or after the master's vehicle.
     class TofuVehicleFollowAction : public Action
     {
@@ -1060,6 +1212,7 @@ namespace
             triggers.push_back(new TriggerNode(VEHICLE_MIRROR, { NextAction(VEHICLE_MIRROR, ACTION_EMERGENCY + 6.0f) }));
             triggers.push_back(new TriggerNode(JOB, { NextAction(JOB, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(VEHICLE_FOLLOW, { NextAction(VEHICLE_FOLLOW, ACTION_MOVE + 8.0f) }));
+            triggers.push_back(new TriggerNode(VEHICLE_ANNOUNCE, { NextAction(VEHICLE_ANNOUNCE, ACTION_MOVE + 10.0f) }));
         }
     };
 
@@ -1084,6 +1237,7 @@ namespace
             creators[JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuQuestJobTrigger(botAI); };
             creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleFollowTrigger(botAI); };
             creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleMirrorTrigger(botAI); };
+            creators[VEHICLE_ANNOUNCE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleAnnounceTrigger(botAI); };
         }
     };
 
@@ -1099,6 +1253,7 @@ namespace
             creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuQuestJobAction(botAI); };
             creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleFollowAction(botAI); };
             creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleMirrorAction(botAI); };
+            creators[VEHICLE_ANNOUNCE] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleAnnounceAction(botAI); };
         }
     };
 
@@ -1154,7 +1309,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync, vehicle follow, vehicle spell mirror).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync, vehicle follow, vehicle spell mirror, vehicle spell list).");
     }
 
 private:
