@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree, stock healing for healer specs, and follow mode for the rest.
+ * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree, follow mode with tank heals for healer specs, and follow mode for the rest.
  *
- * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; a healer spec (PlayerbotAI::IsHeal by spec: Discipline or Holy priest, Restoration druid, Restoration shaman, Holy paladin) keeps its stock strategies; every other bot (Blood death knights included) runs "dailies follow" in both engines (BotDailiesFollow.cpp: stays on its fastest mount, follows, never starts a fight, fights back only when attacked on foot). The toggle is stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
+ * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; a healer spec (PlayerbotAI::IsHeal by spec: Discipline or Holy priest, Restoration druid, Restoration shaman, Holy paladin) runs "dailies follow" plus "dailies healer" in both engines (BotDailiesHealer.cpp: tags along, and heals the tank at or below HealerTankHealthPct and itself, up to HealerStopHealthPct); every other bot (Blood death knights included) runs "dailies follow" in both engines (BotDailiesFollow.cpp: stays on its fastest mount, follows, never starts a fight, fights back only when attacked on foot). The toggle is stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
  *
  * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter kept up; a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
  * dailies frost: big boss (elite above BigBossLevel) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike when a disease is missing or has 3 s or less left (with Glyph of Disease and both up, Pestilence refreshes them instead), Pestilence in place of Blood Strike while 2+ adds in combat are next to the boss and one lacks the diseases or has one about to expire (radius from the spell, Glyph of Pestilence included), Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
@@ -63,6 +63,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotDailiesFollow.h"
+#include "BotDailiesHealer.h"
 #include "BotToggles.h"
 #include "TofuBotsCommon.h"
 
@@ -183,6 +184,9 @@ namespace
         float questTargetRange = 40.0f;
         float defensiveHealthPct = 50.0f;
         float deathPactHealthPct = 20.0f;
+        float healerTankHealthPct = 55.0f;
+        float healerStopHealthPct = 80.0f;
+        float healerRange = 40.0f;
     };
 
     Settings settings;
@@ -195,7 +199,11 @@ namespace
         s.questTargetRange = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.QuestTargetRange", 40.0f);
         s.defensiveHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DefensiveHealthPct", 50.0f);
         s.deathPactHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DeathPactHealthPct", 20.0f);
+        s.healerTankHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.HealerTankHealthPct", 55.0f);
+        s.healerStopHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.HealerStopHealthPct", 80.0f);
+        s.healerRange = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.HealerRange", 40.0f);
         settings = s;
+        TofuBots::DailiesHealer::Configure(s.healerTankHealthPct, s.healerStopHealthPct, s.healerRange);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -520,7 +528,7 @@ namespace
     enum class DailiesMode
     {
         DeathKnightVariant, // a death knight whose tree has a variant
-        Healer,             // a healer spec: its stock strategies
+        Healer,             // a healer spec: "dailies follow" plus "dailies healer"
         Follow              // everyone else: "dailies follow"
     };
 
@@ -617,11 +625,9 @@ namespace
         return true;
     }
 
-    // The follow part: "dailies follow" in both engines while on and the mode is Follow, gone otherwise.
-    bool ApplyFollow(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    // Adds a strategy to both engines when want, removes it from both otherwise. With dryRun nothing changes. Returns true when something does (or would).
+    bool ApplyBothEngines(PlayerbotAI* botAI, std::string const& name, bool want, bool dryRun)
     {
-        std::string const& name = TofuBots::DailiesFollow::STRATEGY;
-        bool const want = DailiesActive(bot) && ModeFor(bot) == DailiesMode::Follow;
         bool const changeCombat = botAI->HasStrategy(name, BOT_STATE_COMBAT) != want;
         bool const changeNonCombat = botAI->HasStrategy(name, BOT_STATE_NON_COMBAT) != want;
         if (dryRun || (!changeCombat && !changeNonCombat))
@@ -635,6 +641,21 @@ namespace
         return true;
     }
 
+    // The follow part: "dailies follow" in both engines while on and the mode is Follow or Healer, gone otherwise.
+    bool ApplyFollow(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    {
+        DailiesMode const mode = ModeFor(bot);
+        bool const want = DailiesActive(bot) && (mode == DailiesMode::Follow || mode == DailiesMode::Healer);
+        return ApplyBothEngines(botAI, TofuBots::DailiesFollow::STRATEGY, want, dryRun);
+    }
+
+    // The healer part: "dailies healer" in both engines while on and the mode is Healer, gone otherwise.
+    bool ApplyHealer(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    {
+        bool const want = DailiesActive(bot) && ModeFor(bot) == DailiesMode::Healer;
+        return ApplyBothEngines(botAI, TofuBots::DailiesHealer::STRATEGY, want, dryRun);
+    }
+
     // Brings the bot's strategies in line with its toggle (see the top of the file). With dryRun nothing changes. Returns true when something does (or would).
     bool ApplyDailies(Player* bot, PlayerbotAI* botAI, bool dryRun)
     {
@@ -642,7 +663,10 @@ namespace
         if (dryRun && deathKnight)
             return true;
         bool const follow = ApplyFollow(bot, botAI, dryRun);
-        return deathKnight || follow;
+        if (dryRun && follow)
+            return true;
+        bool const healer = ApplyHealer(bot, botAI, dryRun);
+        return deathKnight || follow || healer;
     }
 
     // ---------------------------------------------------------------- triggers
@@ -1143,7 +1167,7 @@ namespace
                     botAI->TellMaster("Dailies on (" + std::string(VariantFor(bot)->strategy) + ").");
                     break;
                 case DailiesMode::Healer:
-                    botAI->TellMaster("Dailies on (healer: keeping my healing strategy).");
+                    botAI->TellMaster("Dailies on (" + TofuBots::DailiesHealer::STRATEGY + ").");
                     break;
                 case DailiesMode::Follow:
                     botAI->TellMaster("Dailies on (" + TofuBots::DailiesFollow::STRATEGY + ").");
@@ -1550,6 +1574,7 @@ public:
         RegisterToggleIn<WarlockAiObjectContext>();
 
         TofuBots::DailiesFollow::Register();
+        TofuBots::DailiesHealer::Register();
 
         DKAiObjectContext::sharedStrategyContexts.Add(new DailiesStrategyContext());
         DKAiObjectContext::sharedTriggerContexts.Add(new DailiesTriggerContext());
@@ -1557,7 +1582,7 @@ public:
 
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, healer stock, dailies follow; big boss above level {}).", settings.bigBossLevel);
+        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, dailies healer, dailies follow; big boss above level {}; healers heal the tank at {}% to {}% within {} yards).", settings.bigBossLevel, settings.healerTankHealthPct, settings.healerStopHealthPct, settings.healerRange);
     }
 
 private:

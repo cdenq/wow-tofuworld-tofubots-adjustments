@@ -72,7 +72,7 @@ Questing commands for a player's own bots, whispered by the bot's master. Random
 Daily-quest strategies for a player's own bots of every class. Whisper `dailies` to your altbot (class bots, and autonomous alts while grouped with you, too; never random bots or selfbots) to toggle it. What it runs depends on the class and the talent tree with the most points (playerbots' own `AiFactory::GetPlayerSpecTab`):
 
 - A death knight whose tree has a variant (Frost, Unholy) runs it in place of its stock `frost` or `unholy` strategy, plus `dailies nc` out of combat. Reply `Dailies on (dailies frost).` or `Dailies on (dailies unholy).`
-- A healer spec (playerbots' `PlayerbotAI::IsHeal` by spec: Discipline or Holy priest, Restoration druid, Restoration shaman, Holy paladin) keeps its stock strategies. Reply `Dailies on (healer: keeping my healing strategy).`
+- A healer spec (playerbots' `PlayerbotAI::IsHeal` by spec: Discipline or Holy priest, Restoration druid, Restoration shaman, Holy paladin) runs `dailies follow` plus `dailies healer` in both engines (`src/BotDailiesHealer.cpp`). Reply `Dailies on (dailies healer).`
 - Every other bot, Blood death knights included, runs `dailies follow` in both engines (`src/BotDailiesFollow.cpp`). Reply `Dailies on (dailies follow).`
 
 The toggle is stored per character in `acore_characters.tofubots_bot_toggles` (`src/BotToggles.cpp`), so it survives logouts and restarts, and is re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
@@ -84,9 +84,10 @@ The toggle is stored per character in `acore_characters.tofubots_bot_toggles` (`
 - `dailies unholy`: the frost rules with Anti-Magic Zone in place of Unbreakable Armor, Death Coil in place of Frost Strike, and no Deathchill or Howling Blast; aoe puts Icy Touch and Plague Strike on the enemy with the most health in the pack (without changing the bot's target), spreads them with Pestilence, then Death and Decay, then the single-target rules on the group's target; on a boss with 2 or more adds near it, diseases and Pestilence come first.
 - Offtank (`dailies unholy` only): while you are dead, the first Unholy dailies bot of your group swaps to the stock `tank` and `tank assist` strategies in Frost Presence, says `I'm tanking until <you> is back up.`, and goes back to DPS (`Back to DPS.`) when you are alive again.
 - `dailies follow`: the bot only tags along for quest credit. Out of combat and outdoors it mounts its fastest flyer usable where it stands, else its fastest ground mount (instant cast; a ground mount is swapped for a flyer once it can fly), and stays mounted while you walk; it waits while it has loot to pick up (stock looting dismounts it), then mounts. It never starts a fight: assist, attack anything, attack enemy player, and the death knight pulls are switched off at all times; out of combat any attack and any spell on another unit that is hostile or in combat (heals and buffs on you while you fight) are switched off. While mounted it does nothing but follow, so a mob that hits it is outrun, not fought. On foot (indoors, dazed, or unable to mount) and attacked, it targets its nearest attacker and its normal class strategies take over; when combat ends it mounts again.
+- `dailies healer`: tags along exactly like `dailies follow`, with one exception: when the tank (the group's Main Tank assignment, else the first living group member with a tank spec) is at or below `HealerTankHealthPct` and within `HealerRange` yards of you (or is you), or the bot itself is at or below that percent, it heals that unit (the lower of the two) until it is back to `HealerStopHealthPct`, then follows again and remounts once out of combat. It rides into range if needed, dismounts to cast (never in the air), and leaves any form but Tree of Life. Spells, first usable wins: druid Nature's Swiftness then Healing Touch at 25% or lower, Swiftmend, Rejuvenation and Regrowth when missing, Nourish, Healing Touch; priest Guardian Spirit at 25% or lower, Power Word: Shield (no Weakened Soul), Penance, Renew when missing, Prayer of Mending, Flash Heal, Greater Heal, Heal, Lesser Heal; shaman Nature's Swiftness then Healing Wave at 25% or lower, Riptide, Earth Shield on the tank when missing, Lesser Healing Wave, Healing Wave; paladin Lay on Hands at 15% or lower (no Forbearance), Holy Shock, Holy Light at 35% or lower, Flash of Light, Holy Light. Its stock healer strategies stay but heal only the bot itself (heals on others, group heals, and walking to heal others are switched off).
 - Group lock: Mind Freeze, Death Grip, and Dark Command are skipped by a dailies bot when another dailies bot of the same group used one of them on that target in the last 1.5 seconds (interrupts) or 3 seconds (pulls).
-- No playerbots edit: the death knight strategies, triggers, and actions are registered into the death knight registry, and the toggle and `dailies follow` into all ten, at the first world tick, when `Enable` is 1 at start, and `+tofu dailies toggle` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
-- Startup log line: `TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, healer stock, dailies follow; big boss above level 78).`
+- No playerbots edit: the death knight strategies, triggers, and actions are registered into the death knight registry, the toggle and `dailies follow` into all ten, and `dailies healer` into the druid, paladin, priest, and shaman registries, at the first world tick, when `Enable` is 1 at start, and `+tofu dailies toggle` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
+- Startup log line: `TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, dailies healer, dailies follow; big boss above level 78; healers heal the tank at 55% to 80% within 40 yards).`
 
 ## Config
 
@@ -150,6 +151,9 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Dailies.QuestTargetRange` | 40 | Yards from the master within which grind mode looks for quest targets |
 | `TofuBotsAdjustments.Dailies.DefensiveHealthPct` | 50 | Health percent for Anti-Magic Shell or Icebound Fortitude |
 | `TofuBotsAdjustments.Dailies.DeathPactHealthPct` | 20 | Health percent for Raise Dead and Death Pact |
+| `TofuBotsAdjustments.Dailies.HealerTankHealthPct` | 55 | Health percent at or below which a `dailies healer` bot heals the tank (and itself) |
+| `TofuBotsAdjustments.Dailies.HealerStopHealthPct` | 80 | Health percent at or above which it stops and follows again |
+| `TofuBotsAdjustments.Dailies.HealerRange` | 40 | Yards from you within which it heals the tank |
 
 All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
@@ -164,7 +168,7 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type).
-- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`: one file per feature; `src/BotDailiesFollow.cpp` holds the `dailies follow` strategy, and `src/BotMountPick.cpp` the mount choice and cast shared by bot mount and `dailies follow`.
+- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`: one file per feature; `src/BotDailiesFollow.cpp` holds the `dailies follow` strategy, `src/BotDailiesHealer.cpp` the `dailies healer` strategy, and `src/BotMountPick.cpp` the mount choice and cast shared by bot mount and `dailies follow`.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
