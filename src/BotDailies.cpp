@@ -1,10 +1,13 @@
 /*
  * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest combat strategies for a player's death knight bots, one variant per talent tree.
  *
- * Toggle: the master whispers "dailies" to his bot. The bot then runs the variant for the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots blood, frost, or unholy) in place of its stock spec strategies, plus "dailies nc" out of combat. The toggle is stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. Variants built: "dailies frost". A tree with no variant keeps its stock strategy.
+ * Toggle: the master whispers "dailies" to his bot. The bot then runs the variant for the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots blood, frost, or unholy) in place of its stock spec strategies, plus "dailies nc" out of combat. The toggle is stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. Variants built: "dailies frost" and "dailies unholy". A tree with no variant keeps its stock strategy.
  *
- * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter kept up; a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); Deathchill right before Icy Touch, Howling Blast, and Frost Strike; in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
+ * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter kept up; a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
  * dailies frost: big boss (elite above BigBossLevel) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules plus Pestilence whenever an add's diseases are about to expire; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike to keep the diseases, Pestilence in place of Blood Strike while an add next to the boss lacks them, Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
+ * dailies frost also casts Deathchill right before Icy Touch, Howling Blast, and Frost Strike.
+ * dailies unholy: the frost rules with Anti-Magic Zone in place of Unbreakable Armor, Death Coil in place of Frost Strike, and no Deathchill or Howling Blast; aoe picks the enemy with the most health in the pack (the group kills the others first), puts Icy Touch and Plague Strike on it without changing the bot's target, spreads them with Pestilence, then Death and Decay, then the single-target rules on the group's target.
+ * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
  * No playerbots file is edited. The strategies, triggers, and actions are registered into the death knight registry (the toggle into all ten class registries, so the command answers every class) on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
@@ -34,6 +37,7 @@
 #include "Action.h"
 #include "AiFactory.h"
 #include "AttackAction.h"
+#include "MovementActions.h"
 #include "ChatCommandTrigger.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
@@ -76,9 +80,11 @@ namespace
     std::string const TOGGLE_STRATEGY = "tofu dailies toggle";  // always present: the command and the re-apply check
     std::string const TOGGLE_ENTRY = "+" + TOGGLE_STRATEGY;
     std::string const NC_STRATEGY = "dailies nc";
+    std::string const OFFTANK_STRATEGY = "dailies offtank";      // combat, while the bot tanks for its dead master
 
     std::string const ACT_TOGGLE = "tofu dailies toggle";
     std::string const SYNC = "tofu dailies sync";
+    std::string const OFFTANK_CHECK = "tofu dailies offtank check";
 
     // Triggers
     std::string const T_PRESENCE = "tofu dailies presence";
@@ -96,6 +102,10 @@ namespace
     std::string const T_PEST_SPREAD = "tofu dailies pestilence spread";
     std::string const T_PEST_REFRESH = "tofu dailies pestilence refresh";
     std::string const T_BIG_BOSS = "tofu dailies big boss";
+    std::string const T_TANK_PRESENCE = "tofu dailies tank presence";
+    std::string const T_SPREAD_FEVER = "tofu dailies spread no frost fever";
+    std::string const T_SPREAD_PLAGUE = "tofu dailies spread no blood plague";
+    std::string const T_SPREAD_PEST = "tofu dailies spread pestilence";
 
     // Actions of this module (stock actions are used by their stock names)
     std::string const A_MIND_FREEZE = "tofu mind freeze";
@@ -108,6 +118,12 @@ namespace
     std::string const A_IBF = "tofu icebound fortitude";
     std::string const A_ENGAGE = "tofu dailies engage";
     std::string const A_BLOOD_TAP_PREFIX = "tofu blood tap:";
+    std::string const A_AMZ = "tofu anti magic zone";
+    std::string const A_SPREAD_PREFIX = "tofu spread:";          // a disease spell cast on the spread target, not the current target
+    std::string const A_REACH_SPREAD = "tofu dailies reach spread";
+
+    // Spells the unholy aoe casts on the spread target.
+    std::vector<std::string> const SPREAD_SPELLS = { "icy touch", "plague strike", "pestilence" };
 
     // Rune spells that fall back to Blood Tap.
     std::vector<std::string> const RUNE_SPELLS = { "icy touch", "plague strike", "blood strike", "death strike", "pestilence", "howling blast", "death and decay" };
@@ -122,7 +138,7 @@ namespace
     };
 
     // One row per built variant. A new variant is a strategy class plus a row here.
-    std::vector<Variant> const VARIANTS = { { DEATH_KNIGHT_TAB_FROST, "dailies frost" } };
+    std::vector<Variant> const VARIANTS = { { DEATH_KNIGHT_TAB_FROST, "dailies frost" }, { DEATH_KNIGHT_TAB_UNHOLY, "dailies unholy" } };
 
     char const* TreeName(uint8 tab)
     {
@@ -219,6 +235,25 @@ namespace
     bool IsBigBoss(Unit* unit)
     {
         return IsElite(unit) && unit->GetLevel() > settings.bigBossLevel;
+    }
+
+    // Unholy aoe: the enemy with the most current health within the aoe range of a non-elite current target (the target included), while the pack is big enough for aoe. The group kills the current target first, so diseases spread from the last one to die.
+    Unit* FindSpreadTarget(Player* bot, PlayerbotAI* botAI)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!target || !target->IsAlive() || IsElite(target) || !HasEnoughAoeTargets(botAI, target->GetPosition(), AOE_RANGE, AOE_COUNT))
+            return nullptr;
+
+        std::list<Unit*> units;
+        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(target, bot, AOE_RANGE);
+        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(target, units, check);
+        Cell::VisitObjects(target, searcher, AOE_RANGE);
+
+        Unit* best = target;
+        for (Unit* unit : units)
+            if (unit->IsAlive() && unit->IsInCombat() && bot->IsValidAttackTarget(unit) && bot->IsWithinLOSInMap(unit) && unit->GetHealth() > best->GetHealth())
+                best = unit;
+        return best;
     }
 
     // Within the spell's range and in line of sight. Stock CanCastSpell treats out of range as castable, so range is checked here.
@@ -433,42 +468,109 @@ namespace
         return false;
     }
 
-    // Brings the bot's strategies in line with its toggle: the variant of its tree in place of the stock spec strategies while on, the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
+    bool IsUnholyDailies(Player* bot)
+    {
+        Variant const* variant = VariantFor(bot);
+        return variant && variant->tab == DEATH_KNIGHT_TAB_UNHOLY;
+    }
+
+    bool InOfftankMode(PlayerbotAI* botAI)
+    {
+        return botAI->HasStrategy(OFFTANK_STRATEGY, BOT_STATE_COMBAT);
+    }
+
+    // The bot's master is dead (or a ghost), in the bot's group and on its map, and the bot is the first living Unholy dailies bot of that master in group order. Only that one bot tanks.
+    bool WantsOfftank(Player* bot, PlayerbotAI* botAI)
+    {
+        if (!settings.enable || !bot->IsAlive())
+            return false;
+        Player* master = botAI->GetMaster();
+        Group* group = bot->GetGroup();
+        if (!master || master == bot || !group || master->GetGroup() != group || !master->IsInMap(bot) || master->IsAlive())
+            return false;
+
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld() || !member->IsInMap(bot) || !member->IsAlive() || member->getClass() != CLASS_DEATH_KNIGHT)
+                continue;
+            PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+            if (!memberAI || memberAI->GetMaster() != master || !IsEligibleBot(member))
+                continue;
+            if (!TofuBots::Toggles::IsOn(member->GetGUID().GetCounter(), TOGGLE) || !IsUnholyDailies(member))
+                continue;
+            return member == bot;
+        }
+        return false;
+    }
+
+    std::string StockSpecRemovals(bool keepTank)
+    {
+        std::string change;
+        for (std::string const& name : STOCK_SPEC_STRATEGIES)
+            if (!keepTank || name != "tank")
+                change += "-" + name + ",";
+        return change;
+    }
+
+    // Brings the bot's strategies in line with its toggle: the variant of its tree in place of the stock spec strategies while on (the stock tank strategies while an Unholy bot tanks for its dead master), the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
     bool ApplyDailies(Player* bot, PlayerbotAI* botAI, bool dryRun)
     {
         bool const on = settings.enable && bot->getClass() == CLASS_DEATH_KNIGHT && IsEligibleBot(bot) && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE);
         Variant const* variant = on ? VariantFor(bot) : nullptr;
+        bool const wasTank = InOfftankMode(botAI);
 
         if (variant)
         {
-            bool needCombat = !botAI->HasStrategy(variant->strategy, BOT_STATE_COMBAT);
-            for (std::string const& name : STOCK_SPEC_STRATEGIES)
-                if (botAI->HasStrategy(name, BOT_STATE_COMBAT))
-                    needCombat = true;
-            for (Variant const& other : VARIANTS)
-                if (&other != variant && botAI->HasStrategy(other.strategy, BOT_STATE_COMBAT))
-                    needCombat = true;
-            bool const needNonCombat = !botAI->HasStrategy(NC_STRATEGY, BOT_STATE_NON_COMBAT);
+            bool const tank = variant->tab == DEATH_KNIGHT_TAB_UNHOLY && WantsOfftank(bot, botAI);
+            bool needCombat = false;
+            bool needNonCombat = !botAI->HasStrategy(NC_STRATEGY, BOT_STATE_NON_COMBAT);
+
+            if (tank)
+            {
+                needCombat = !wasTank || !botAI->HasStrategy("tank", BOT_STATE_COMBAT) || !botAI->HasStrategy("tank assist", BOT_STATE_COMBAT) || botAI->HasStrategy("dps assist", BOT_STATE_COMBAT) || HasAnyVariant(botAI);
+                for (std::string const& name : STOCK_SPEC_STRATEGIES)
+                    if (name != "tank" && botAI->HasStrategy(name, BOT_STATE_COMBAT))
+                        needCombat = true;
+                needNonCombat = needNonCombat || !botAI->HasStrategy("tank assist", BOT_STATE_NON_COMBAT) || botAI->HasStrategy("dps assist", BOT_STATE_NON_COMBAT);
+            }
+            else
+            {
+                needCombat = wasTank || !botAI->HasStrategy(variant->strategy, BOT_STATE_COMBAT);
+                for (std::string const& name : STOCK_SPEC_STRATEGIES)
+                    if (botAI->HasStrategy(name, BOT_STATE_COMBAT))
+                        needCombat = true;
+                for (Variant const& other : VARIANTS)
+                    if (&other != variant && botAI->HasStrategy(other.strategy, BOT_STATE_COMBAT))
+                        needCombat = true;
+                needNonCombat = needNonCombat || botAI->HasStrategy("tank assist", BOT_STATE_NON_COMBAT);
+            }
             if (dryRun || (!needCombat && !needNonCombat))
                 return needCombat || needNonCombat;
 
             if (needCombat)
             {
                 std::string change;
-                for (std::string const& name : STOCK_SPEC_STRATEGIES)
-                    change += "-" + name + ",";
                 for (Variant const& other : VARIANTS)
-                    if (&other != variant)
+                    if (tank || &other != variant)
                         change += "-" + std::string(other.strategy) + ",";
-                change += "+" + std::string(variant->strategy);
+                if (tank)
+                    change += StockSpecRemovals(true) + "-dps assist,+tank,+tank assist,+" + OFFTANK_STRATEGY;
+                else
+                    change += StockSpecRemovals(false) + (wasTank ? "-tank assist,-" + OFFTANK_STRATEGY + ",+dps assist," : std::string()) + "+" + std::string(variant->strategy);
                 botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
             }
             if (needNonCombat)
-                botAI->ChangeStrategy("+" + NC_STRATEGY, BOT_STATE_NON_COMBAT);
+                botAI->ChangeStrategy("+" + NC_STRATEGY + (tank ? ",-dps assist,+tank assist" : ",-tank assist,+dps assist"), BOT_STATE_NON_COMBAT);
+
+            if (tank && !wasTank)
+                botAI->SayToParty("I'm tanking until " + botAI->GetMaster()->GetName() + " is back up.");
+            else if (!tank && wasTank && bot->IsAlive())
+                botAI->SayToParty("Back to DPS.");
             return true;
         }
 
-        bool const hasCombat = HasAnyVariant(botAI);
+        bool const hasCombat = HasAnyVariant(botAI) || wasTank;
         bool const hasNonCombat = botAI->HasStrategy(NC_STRATEGY, BOT_STATE_NON_COMBAT);
         if (dryRun || (!hasCombat && !hasNonCombat))
             return hasCombat || hasNonCombat;
@@ -478,11 +580,15 @@ namespace
             std::string change;
             for (Variant const& other : VARIANTS)
                 change += "-" + std::string(other.strategy) + ",";
+            if (wasTank)
+                change += "-" + OFFTANK_STRATEGY + ",-tank,-tank assist,+dps assist,";
             change += StockRestore(AiFactory::GetPlayerSpecTab(bot));
             botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
         }
         if (hasNonCombat)
             botAI->ChangeStrategy("-" + NC_STRATEGY, BOT_STATE_NON_COMBAT);
+        if (wasTank)
+            botAI->ChangeStrategy("-tank assist,+dps assist", BOT_STATE_NON_COMBAT);
         return true;
     }
 
@@ -504,7 +610,29 @@ namespace
 
     bool PresenceMissing(PlayerbotAI* botAI, Player* bot)
     {
-        return botAI->HasSpell("unholy presence") && !botAI->HasAura("unholy presence", bot);
+        return !InOfftankMode(botAI) && botAI->HasSpell("unholy presence") && !botAI->HasAura("unholy presence", bot);
+    }
+
+    bool TankPresenceMissing(PlayerbotAI* botAI, Player* bot)
+    {
+        return InOfftankMode(botAI) && botAI->HasSpell("frost presence") && !botAI->HasAura("frost presence", bot);
+    }
+
+    // Checked every tick so that the takeover follows the master's death at once: an Unholy dailies bot whose tank mode differs from what WantsOfftank says.
+    bool OfftankChangeNeeded(PlayerbotAI* botAI, Player* bot)
+    {
+        if (!settings.enable || bot->getClass() != CLASS_DEATH_KNIGHT)
+            return false;
+        bool const tanking = InOfftankMode(botAI);
+        if (!tanking)
+        {
+            Player* master = botAI->GetMaster();
+            if (!master || master == bot || master->IsAlive())
+                return false;
+        }
+        if (!TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE) || !IsUnholyDailies(bot))
+            return tanking;
+        return WantsOfftank(bot, botAI) != tanking;
     }
 
     bool DeathPactTime(PlayerbotAI* botAI, Player* bot)
@@ -628,6 +756,27 @@ namespace
         return IsBigBoss(CurrentTarget(botAI));
     }
 
+    bool SpreadNoFever(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = FindSpreadTarget(bot, botAI);
+        return target && !HasOwnDisease(botAI, "frost fever", target);
+    }
+
+    bool SpreadNoPlague(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = FindSpreadTarget(bot, botAI);
+        return target && !HasOwnDisease(botAI, "blood plague", target);
+    }
+
+    // The spread target carries both diseases and an enemy in combat within the Pestilence radius of it lacks either.
+    bool SpreadPestilence(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = FindSpreadTarget(bot, botAI);
+        if (!target || !TargetHasBothDiseases(botAI, target))
+            return false;
+        return AnyAddNear(bot, target, [botAI](Unit* add) { return !HasOwnDisease(botAI, "frost fever", add) || !HasOwnDisease(botAI, "blood plague", add); });
+    }
+
     bool SyncNeeded(PlayerbotAI* botAI, Player* bot)
     {
         return ApplyDailies(bot, botAI, true);
@@ -677,6 +826,45 @@ namespace
     public:
         TofuSelfSpellAction(PlayerbotAI* botAI, std::string const& spell) : CastSpellAction(botAI, spell) {}
         std::string const GetTargetName() override { return "self target"; }
+    };
+
+    // A disease spell on the unholy aoe's spread target. The bot's current target stays as it is, so stock dps assist does not pull it back.
+    class TofuSpreadSpellAction : public CastSpellAction
+    {
+    public:
+        TofuSpreadSpellAction(PlayerbotAI* botAI, std::string const& spell) : CastSpellAction(botAI, spell) {}
+
+        Unit* GetTarget() override { return FindSpreadTarget(bot, botAI); }
+
+        bool isUseful() override
+        {
+            Unit* target = GetTarget();
+            if (!target)
+                return false;
+            // Icy Touch is ranged and is skipped out of range; the melee spells walk in first (prerequisite tofu dailies reach spread).
+            if (spell == "icy touch" && !InSpellRange(bot, botAI, spell, target))
+                return false;
+            return CastSpellAction::isUseful();
+        }
+    };
+
+    // Walks into melee range of the spread target.
+    class TofuReachSpreadAction : public MovementAction
+    {
+    public:
+        TofuReachSpreadAction(PlayerbotAI* botAI) : MovementAction(botAI, A_REACH_SPREAD) {}
+
+        bool isUseful() override
+        {
+            Unit* target = FindSpreadTarget(bot, botAI);
+            return target && !bot->IsWithinMeleeRange(target);
+        }
+
+        bool Execute(Event /*event*/) override
+        {
+            Unit* target = FindSpreadTarget(bot, botAI);
+            return target && ReachCombatTo(target);
+        }
     };
 
     class TofuAntiMagicShellAction : public CastBuffSpellAction
@@ -794,11 +982,12 @@ namespace
     class TofuDailiesNodeFactory : public NamedObjectFactory<ActionNode>
     {
     public:
-        TofuDailiesNodeFactory()
+        // deathchill: Deathchill as a prerequisite of Icy Touch, Howling Blast, and Frost Strike (dailies frost only).
+        explicit TofuDailiesNodeFactory(bool deathchill)
         {
             for (std::string const& spell : RUNE_SPELLS)
             {
-                bool const chills = spell == "icy touch" || spell == "howling blast";
+                bool const chills = deathchill && (spell == "icy touch" || spell == "howling blast");
                 creators[spell] = [spell, chills](PlayerbotAI* /*botAI*/) -> ActionNode*
                 {
                     std::vector<NextAction> prerequisites;
@@ -807,7 +996,19 @@ namespace
                     return new ActionNode(spell, prerequisites, { NextAction(A_BLOOD_TAP_PREFIX + spell) }, {});
                 };
             }
-            creators["frost strike"] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode("frost strike", { NextAction(A_DEATHCHILL) }, {}, {}); };
+            if (deathchill)
+                creators["frost strike"] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode("frost strike", { NextAction(A_DEATHCHILL) }, {}, {}); };
+            for (std::string const& spell : SPREAD_SPELLS)
+            {
+                bool const walks = spell != "icy touch";
+                creators[A_SPREAD_PREFIX + spell] = [spell, walks](PlayerbotAI* /*botAI*/) -> ActionNode*
+                {
+                    std::vector<NextAction> prerequisites;
+                    if (walks)
+                        prerequisites.push_back(NextAction(A_REACH_SPREAD));
+                    return new ActionNode(A_SPREAD_PREFIX + spell, prerequisites, { NextAction(A_BLOOD_TAP_PREFIX + spell) }, {});
+                };
+            }
             creators[A_DEATH_PACT] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode(A_DEATH_PACT, {}, { NextAction(A_RAISE_DEAD) }, {}); };
             creators[A_RAISE_DEAD] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode(A_RAISE_DEAD, {}, { NextAction(A_IBF) }, {}); };
         }
@@ -819,9 +1020,9 @@ namespace
     class TofuDailiesBaseStrategy : public MeleeCombatStrategy
     {
     public:
-        TofuDailiesBaseStrategy(PlayerbotAI* botAI) : MeleeCombatStrategy(botAI)
+        TofuDailiesBaseStrategy(PlayerbotAI* botAI, bool deathchill) : MeleeCombatStrategy(botAI)
         {
-            actionNodeFactories.Add(new TofuDailiesNodeFactory());
+            actionNodeFactories.Add(new TofuDailiesNodeFactory(deathchill));
         }
 
         uint32 GetType() const override { return STRATEGY_TYPE_COMBAT | STRATEGY_TYPE_DPS | STRATEGY_TYPE_MELEE; }
@@ -844,7 +1045,7 @@ namespace
     class TofuDailiesFrostStrategy : public TofuDailiesBaseStrategy
     {
     public:
-        TofuDailiesFrostStrategy(PlayerbotAI* botAI) : TofuDailiesBaseStrategy(botAI) {}
+        TofuDailiesFrostStrategy(PlayerbotAI* botAI) : TofuDailiesBaseStrategy(botAI, true) {}
 
         std::string const getName() override { return "dailies frost"; }
 
@@ -886,6 +1087,69 @@ namespace
         }
     };
 
+    // The frost rules with Anti-Magic Zone for Unbreakable Armor, Death Coil for Frost Strike, no Deathchill, and a disease-spreading aoe.
+    class TofuDailiesUnholyStrategy : public TofuDailiesBaseStrategy
+    {
+    public:
+        TofuDailiesUnholyStrategy(PlayerbotAI* botAI) : TofuDailiesBaseStrategy(botAI, false) {}
+
+        std::string const getName() override { return "dailies unholy"; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            TofuDailiesBaseStrategy::InitTriggers(triggers);
+
+            // big boss: cooldowns first, then the boss rules below
+            triggers.push_back(new TriggerNode(T_BIG_BOSS, {
+                NextAction("army of the dead", ACTION_HIGH + 9.0f),
+                NextAction("use trinket", ACTION_HIGH + 8.0f),
+                NextAction("blood fury", ACTION_HIGH + 7.6f),
+                NextAction("berserking", ACTION_HIGH + 7.5f),
+                NextAction(A_AMZ, ACTION_HIGH + 7.0f) }));
+
+            // single target while running in
+            triggers.push_back(new TriggerNode(T_RUNNING, { NextAction("death coil", ACTION_HIGH + 2.0f), NextAction("icy touch", ACTION_HIGH + 1.5f) }));
+
+            // aoe (no elite target): diseases on the enemy with the most health, above reach melee so the walk to it is not undone, then Pestilence from it, then Death and Decay, then the single-target rules
+            triggers.push_back(new TriggerNode(T_SPREAD_FEVER, { NextAction(A_SPREAD_PREFIX + "icy touch", ACTION_HIGH + 1.8f) }));
+            triggers.push_back(new TriggerNode(T_SPREAD_PLAGUE, { NextAction(A_SPREAD_PREFIX + "plague strike", ACTION_HIGH + 1.7f) }));
+            triggers.push_back(new TriggerNode(T_SPREAD_PEST, { NextAction(A_SPREAD_PREFIX + "pestilence", ACTION_HIGH + 1.6f) }));
+            triggers.push_back(new TriggerNode(T_AOE, { NextAction("death and decay", ACTION_NORMAL + 9.0f) }));
+
+            // boss and big boss
+            triggers.push_back(new TriggerNode(T_RUNE_STRIKE, { NextAction("rune strike", ACTION_NORMAL + 8.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_FEVER, { NextAction("icy touch", ACTION_NORMAL + 7.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_PLAGUE, { NextAction("plague strike", ACTION_NORMAL + 6.0f) }));
+            triggers.push_back(new TriggerNode(T_PEST_SPREAD, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
+            triggers.push_back(new TriggerNode(T_PEST_REFRESH, { NextAction("pestilence", ACTION_NORMAL + 5.0f) }));
+            triggers.push_back(new TriggerNode(T_ELITE, {
+                NextAction("blood strike", ACTION_NORMAL + 4.0f),
+                NextAction("death strike", ACTION_NORMAL + 3.0f),
+                NextAction("death coil", ACTION_NORMAL + 2.0f) }));
+
+            // single target in melee range (also the rest of aoe mode)
+            triggers.push_back(new TriggerNode(T_SINGLE, {
+                NextAction("plague strike", ACTION_NORMAL + 4.0f),
+                NextAction("blood strike", ACTION_NORMAL + 3.0f),
+                NextAction("icy touch", ACTION_NORMAL + 2.0f),
+                NextAction("death coil", ACTION_NORMAL + 1.0f) }));
+        }
+    };
+
+    // Next to the stock "tank" and "tank assist" strategies while an Unholy dailies bot tanks for its dead master: keeps Frost Presence.
+    class TofuDailiesOfftankStrategy : public Strategy
+    {
+    public:
+        TofuDailiesOfftankStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return OFFTANK_STRATEGY; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            triggers.push_back(new TriggerNode(T_TANK_PRESENCE, { NextAction("frost presence", ACTION_EMERGENCY + 8.0f) }));
+        }
+    };
+
     class TofuDailiesNonCombatStrategy : public Strategy
     {
     public:
@@ -897,6 +1161,7 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(T_PRESENCE, { NextAction("unholy presence", 22.0f) }));
+            triggers.push_back(new TriggerNode(T_TANK_PRESENCE, { NextAction("frost presence", 22.0f) }));
             triggers.push_back(new TriggerNode("horn of winter", { NextAction("horn of winter", 21.0f) }));
             // above stock grind's "attack anything" (4.0)
             triggers.push_back(new TriggerNode(T_QUEST_TARGET, { NextAction(A_ENGAGE, 4.5f) }));
@@ -915,6 +1180,7 @@ namespace
         {
             triggers.push_back(new TriggerNode(TOGGLE, { NextAction(ACT_TOGGLE, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(SYNC, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(OFFTANK_CHECK, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
         }
     };
 
@@ -936,6 +1202,7 @@ namespace
         {
             creators[TOGGLE] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, TOGGLE); };
             creators[SYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, SYNC, SyncNeeded, SYNC_INTERVAL_MS); };
+            creators[OFFTANK_CHECK] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, OFFTANK_CHECK, OfftankChangeNeeded); };
         }
     };
 
@@ -955,6 +1222,8 @@ namespace
         DailiesStrategyContext()
         {
             creators["dailies frost"] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesFrostStrategy(botAI); };
+            creators["dailies unholy"] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesUnholyStrategy(botAI); };
+            creators[OFFTANK_STRATEGY] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesOfftankStrategy(botAI); };
             creators[NC_STRATEGY] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesNonCombatStrategy(botAI); };
         }
     };
@@ -979,6 +1248,10 @@ namespace
             Add(T_PEST_SPREAD, PestilenceSpread);
             Add(T_PEST_REFRESH, PestilenceRefresh);
             Add(T_BIG_BOSS, BigBossMode);
+            Add(T_TANK_PRESENCE, TankPresenceMissing);
+            Add(T_SPREAD_FEVER, SpreadNoFever);
+            Add(T_SPREAD_PLAGUE, SpreadNoPlague);
+            Add(T_SPREAD_PEST, SpreadPestilence);
         }
 
     private:
@@ -1002,6 +1275,10 @@ namespace
             creators[A_AMS] = [](PlayerbotAI* botAI) -> Action* { return new TofuAntiMagicShellAction(botAI); };
             creators[A_IBF] = [](PlayerbotAI* botAI) -> Action* { return new TofuIceboundFortitudeAction(botAI); };
             creators[A_ENGAGE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesEngageAction(botAI); };
+            creators[A_AMZ] = [](PlayerbotAI* botAI) -> Action* { return new TofuSelfSpellAction(botAI, "anti magic zone"); };
+            creators[A_REACH_SPREAD] = [](PlayerbotAI* botAI) -> Action* { return new TofuReachSpreadAction(botAI); };
+            for (std::string const& spell : SPREAD_SPELLS)
+                creators[A_SPREAD_PREFIX + spell] = [spell](PlayerbotAI* botAI) -> Action* { return new TofuSpreadSpellAction(botAI, spell); };
             for (std::string const& spell : RUNE_SPELLS)
                 creators[A_BLOOD_TAP_PREFIX + spell] = [spell](PlayerbotAI* botAI) -> Action* { return new TofuBloodTapForAction(botAI, spell); };
         }
@@ -1073,7 +1350,7 @@ public:
 
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost; big boss above level {}).", settings.bigBossLevel);
+        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy; big boss above level {}).", settings.bigBossLevel);
     }
 
 private:
