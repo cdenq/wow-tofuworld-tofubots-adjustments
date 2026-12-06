@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest combat strategies for a player's death knight bots, one variant per talent tree.
+ * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree, stock healing for healer specs, and follow mode for the rest.
  *
- * Toggle: the master whispers "dailies" to his bot. The bot then runs the variant for the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots blood, frost, or unholy) in place of its stock spec strategies, plus "dailies nc" out of combat. The toggle is stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes. Variants built: "dailies frost" and "dailies unholy". A tree with no variant keeps its stock strategy.
+ * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; a healer spec (PlayerbotAI::IsHeal by spec: Discipline or Holy priest, Restoration druid, Restoration shaman, Holy paladin) keeps its stock strategies; every other bot (Blood death knights included) runs "dailies follow" in both engines (BotDailiesFollow.cpp: stays on its fastest mount, follows, never starts a fight, fights back only when attacked on foot). The toggle is stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
  *
  * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter kept up; a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
  * dailies frost: big boss (elite above BigBossLevel) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike when a disease is missing or has 3 s or less left (with Glyph of Disease and both up, Pestilence refreshes them instead), Pestilence in place of Blood Strike while 2+ adds in combat are next to the boss and one lacks the diseases or has one about to expire (radius from the spell, Glyph of Pestilence included), Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
@@ -11,7 +11,7 @@
  * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
- * No playerbots file is edited. The strategies, triggers, and actions are registered into the death knight registry (the toggle into all ten class registries, so the command answers every class) on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
+ * No playerbots file is edited. The death knight strategies, triggers, and actions are registered into the death knight registry, and the toggle and "dailies follow" into all ten class registries, on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
  */
 
 #include "Config.h"
@@ -62,6 +62,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotDailiesFollow.h"
 #include "BotToggles.h"
 #include "TofuBotsCommon.h"
 
@@ -149,16 +150,6 @@ namespace
 
     // One row per built variant. A new variant is a strategy class plus a row here.
     std::vector<Variant> const VARIANTS = { { DEATH_KNIGHT_TAB_FROST, "dailies frost" }, { DEATH_KNIGHT_TAB_UNHOLY, "dailies unholy" } };
-
-    char const* TreeName(uint8 tab)
-    {
-        switch (tab)
-        {
-            case DEATH_KNIGHT_TAB_BLOOD: return "Blood";
-            case DEATH_KNIGHT_TAB_FROST: return "Frost";
-            default: return "Unholy";
-        }
-    }
 
     // The stock strategies a tree gets back when dailies goes off.
     char const* StockRestore(uint8 tab)
@@ -525,10 +516,32 @@ namespace
         return change;
     }
 
-    // Brings the bot's strategies in line with its toggle: the variant of its tree in place of the stock spec strategies while on (the stock tank strategies while an Unholy bot tanks for its dead master), the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
-    bool ApplyDailies(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    // What the dailies toggle runs on this bot.
+    enum class DailiesMode
     {
-        bool const on = settings.enable && bot->getClass() == CLASS_DEATH_KNIGHT && IsEligibleBot(bot) && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE);
+        DeathKnightVariant, // a death knight whose tree has a variant
+        Healer,             // a healer spec: its stock strategies
+        Follow              // everyone else: "dailies follow"
+    };
+
+    DailiesMode ModeFor(Player* bot)
+    {
+        if (bot->getClass() == CLASS_DEATH_KNIGHT && VariantFor(bot))
+            return DailiesMode::DeathKnightVariant;
+        if (PlayerbotAI::IsHeal(bot, true))
+            return DailiesMode::Healer;
+        return DailiesMode::Follow;
+    }
+
+    bool DailiesActive(Player* bot)
+    {
+        return settings.enable && IsEligibleBot(bot) && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE);
+    }
+
+    // The death knight part: the variant of its tree in place of the stock spec strategies while on (the stock tank strategies while an Unholy bot tanks for its dead master), the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
+    bool ApplyDeathKnight(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    {
+        bool const on = bot->getClass() == CLASS_DEATH_KNIGHT && DailiesActive(bot);
         Variant const* variant = on ? VariantFor(bot) : nullptr;
         bool const wasTank = InOfftankMode(botAI);
 
@@ -602,6 +615,34 @@ namespace
         if (wasTank)
             botAI->ChangeStrategy("-tank assist,+dps assist", BOT_STATE_NON_COMBAT);
         return true;
+    }
+
+    // The follow part: "dailies follow" in both engines while on and the mode is Follow, gone otherwise.
+    bool ApplyFollow(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    {
+        std::string const& name = TofuBots::DailiesFollow::STRATEGY;
+        bool const want = DailiesActive(bot) && ModeFor(bot) == DailiesMode::Follow;
+        bool const changeCombat = botAI->HasStrategy(name, BOT_STATE_COMBAT) != want;
+        bool const changeNonCombat = botAI->HasStrategy(name, BOT_STATE_NON_COMBAT) != want;
+        if (dryRun || (!changeCombat && !changeNonCombat))
+            return changeCombat || changeNonCombat;
+
+        std::string const change = (want ? "+" : "-") + name;
+        if (changeCombat)
+            botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
+        if (changeNonCombat)
+            botAI->ChangeStrategy(change, BOT_STATE_NON_COMBAT);
+        return true;
+    }
+
+    // Brings the bot's strategies in line with its toggle (see the top of the file). With dryRun nothing changes. Returns true when something does (or would).
+    bool ApplyDailies(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    {
+        bool const deathKnight = ApplyDeathKnight(bot, botAI, dryRun);
+        if (dryRun && deathKnight)
+            return true;
+        bool const follow = ApplyFollow(bot, botAI, dryRun);
+        return deathKnight || follow;
     }
 
     // ---------------------------------------------------------------- triggers
@@ -1080,11 +1121,6 @@ namespace
             Player* master = botAI->GetMaster();
             if (!master || master == bot || event.getOwner() != master || !TofuBots::IsClientPlayer(master))
                 return false;
-            if (bot->getClass() != CLASS_DEATH_KNIGHT)
-            {
-                botAI->TellMaster("Dailies is for death knights only.");
-                return true;
-            }
             if (!IsEligibleBot(bot))
             {
                 botAI->TellMaster("I cannot run dailies.");
@@ -1101,10 +1137,18 @@ namespace
                 botAI->TellMaster("Dailies off.");
                 return true;
             }
-            if (Variant const* variant = VariantFor(bot))
-                botAI->TellMaster("Dailies on (" + std::string(variant->strategy) + ").");
-            else
-                botAI->TellMaster("Dailies on, but there is no dailies strategy for " + std::string(TreeName(AiFactory::GetPlayerSpecTab(bot))) + " yet. I keep my usual strategy until I respec.");
+            switch (ModeFor(bot))
+            {
+                case DailiesMode::DeathKnightVariant:
+                    botAI->TellMaster("Dailies on (" + std::string(VariantFor(bot)->strategy) + ").");
+                    break;
+                case DailiesMode::Healer:
+                    botAI->TellMaster("Dailies on (healer: keeping my healing strategy).");
+                    break;
+                case DailiesMode::Follow:
+                    botAI->TellMaster("Dailies on (" + TofuBots::DailiesFollow::STRATEGY + ").");
+                    break;
+            }
             return true;
         }
     };
@@ -1505,13 +1549,15 @@ public:
         RegisterToggleIn<ShamanAiObjectContext>();
         RegisterToggleIn<WarlockAiObjectContext>();
 
+        TofuBots::DailiesFollow::Register();
+
         DKAiObjectContext::sharedStrategyContexts.Add(new DailiesStrategyContext());
         DKAiObjectContext::sharedTriggerContexts.Add(new DailiesTriggerContext());
         DKAiObjectContext::sharedActionContexts.Add(new DailiesActionContext());
 
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy; big boss above level {}).", settings.bigBossLevel);
+        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, healer stock, dailies follow; big boss above level {}).", settings.bigBossLevel);
     }
 
 private:
