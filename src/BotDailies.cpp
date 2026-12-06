@@ -7,6 +7,7 @@
  * dailies frost: big boss (elite above BigBossLevel) Army of the Dead, trinkets, Blood Fury and Berserking, Unbreakable Armor, then the boss rules; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike when a disease is missing or has 3 s or less left (with Glyph of Disease and both up, Pestilence refreshes them instead), Pestilence in place of Blood Strike while 2+ adds in combat are next to the boss and one lacks the diseases or has one about to expire (radius from the spell, Glyph of Pestilence included), Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Death and Decay and Howling Blast, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
  * dailies frost also casts Deathchill right before Icy Touch, Howling Blast, and Frost Strike.
  * dailies unholy: the frost rules with Anti-Magic Zone in place of Unbreakable Armor, Death Coil in place of Frost Strike, and no Deathchill or Howling Blast; aoe picks the enemy with the most health in the pack (the group kills the others first), puts Icy Touch and Plague Strike on it without changing the bot's target, spreads them with Pestilence, then Death and Decay, then the single-target rules on the group's target.
+ * dailies unholy on a boss or big boss: with 2+ adds in combat within the Pestilence radius of it, Icy Touch and Plague Strike on the boss while a disease is missing, then Pestilence while an add lacks one, ahead of the rest of the boss rotation; a disease on the boss with 3 s or less left is recast, or refreshed with Pestilence when the bot has Glyph of Disease and both are up. Its Pestilence radius comes from the spell (Glyph of Pestilence included).
  * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
@@ -107,6 +108,9 @@ namespace
     std::string const T_ELITE_FEVER_EXPIRING = "tofu dailies elite fever expiring";
     std::string const T_ELITE_PLAGUE_EXPIRING = "tofu dailies elite plague expiring";
     std::string const T_ELITE_GLYPH_REFRESH = "tofu dailies elite glyph refresh";
+    std::string const T_PACK_FEVER = "tofu dailies boss pack no frost fever";
+    std::string const T_PACK_PLAGUE = "tofu dailies boss pack no blood plague";
+    std::string const T_PACK_PEST = "tofu dailies boss pack pestilence";
     std::string const T_BIG_BOSS = "tofu dailies big boss";
     std::string const T_TANK_PRESENCE = "tofu dailies tank presence";
     std::string const T_SPREAD_FEVER = "tofu dailies spread no frost fever";
@@ -719,12 +723,17 @@ namespace
     }
 
     // Enemies in combat within the Pestilence radius of the target (the target itself excluded) that match the test.
+    float PestilenceRadius(Player* bot, PlayerbotAI* botAI);
+
+    // Used by the unholy rules; the radius is the bot's Pestilence radius (PestilenceRadius).
     bool AnyAddNear(Player* bot, Unit* target, std::function<bool(Unit*)> const& test)
     {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        float const radius = botAI ? PestilenceRadius(bot, botAI) : PESTILENCE_RADIUS;
         std::list<Unit*> units;
-        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(target, bot, PESTILENCE_RADIUS);
+        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(target, bot, radius);
         Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(target, units, check);
-        Cell::VisitObjects(target, searcher, PESTILENCE_RADIUS);
+        Cell::VisitObjects(target, searcher, radius);
         for (Unit* unit : units)
             if (unit != target && unit->IsInCombat() && bot->IsValidAttackTarget(unit) && test(unit))
                 return true;
@@ -852,6 +861,39 @@ namespace
     bool BigBossMode(PlayerbotAI* botAI, Player* /*bot*/)
     {
         return IsBigBoss(CurrentTarget(botAI));
+    }
+
+    // Unholy boss pack: an elite target with BOSS_PESTILENCE_MIN_ADDS or more adds in combat within the bot's Pestilence radius.
+    Unit* BossPackTarget(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!IsElite(target) || AddsNear(bot, botAI, target).size() < BOSS_PESTILENCE_MIN_ADDS)
+            return nullptr;
+        return target;
+    }
+
+    bool PackNoFever(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = BossPackTarget(botAI, bot);
+        return target && !HasOwnDisease(botAI, "frost fever", target);
+    }
+
+    bool PackNoPlague(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = BossPackTarget(botAI, bot);
+        return target && !HasOwnDisease(botAI, "blood plague", target);
+    }
+
+    // Both diseases on the boss pack's boss and an add lacking either.
+    bool PackPestilence(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = BossPackTarget(botAI, bot);
+        if (!target || !TargetHasBothDiseases(botAI, target))
+            return false;
+        for (Unit* add : AddsNear(bot, botAI, target))
+            if (!HasOwnDisease(botAI, "frost fever", add) || !HasOwnDisease(botAI, "blood plague", add))
+                return true;
+        return false;
     }
 
     bool SpreadNoFever(PlayerbotAI* botAI, Player* bot)
@@ -1217,6 +1259,16 @@ namespace
             triggers.push_back(new TriggerNode(T_SPREAD_PEST, { NextAction(A_SPREAD_PREFIX + "pestilence", ACTION_HIGH + 1.6f) }));
             triggers.push_back(new TriggerNode(T_AOE, { NextAction("death and decay", ACTION_NORMAL + 9.0f) }));
 
+            // boss and big boss with 2+ adds near it: diseases on the boss, then Pestilence, before the rest of the boss rotation
+            triggers.push_back(new TriggerNode(T_PACK_FEVER, { NextAction("icy touch", ACTION_NORMAL + 8.6f) }));
+            triggers.push_back(new TriggerNode(T_PACK_PLAGUE, { NextAction("plague strike", ACTION_NORMAL + 8.5f) }));
+            triggers.push_back(new TriggerNode(T_PACK_PEST, { NextAction("pestilence", ACTION_NORMAL + 8.4f) }));
+
+            // boss and big boss: a disease with 3 s or less left is recast, or refreshed by Pestilence with Glyph of Disease
+            triggers.push_back(new TriggerNode(T_ELITE_GLYPH_REFRESH, { NextAction("pestilence", ACTION_NORMAL + 8.3f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_FEVER_EXPIRING, { NextAction("icy touch", ACTION_NORMAL + 8.3f) }));
+            triggers.push_back(new TriggerNode(T_ELITE_PLAGUE_EXPIRING, { NextAction("plague strike", ACTION_NORMAL + 8.2f) }));
+
             // boss and big boss
             triggers.push_back(new TriggerNode(T_RUNE_STRIKE, { NextAction("rune strike", ACTION_NORMAL + 8.0f) }));
             triggers.push_back(new TriggerNode(T_ELITE_FEVER, { NextAction("icy touch", ACTION_NORMAL + 7.0f) }));
@@ -1353,6 +1405,9 @@ namespace
             Add(T_ELITE_FEVER_EXPIRING, EliteFeverExpiring);
             Add(T_ELITE_PLAGUE_EXPIRING, ElitePlagueExpiring);
             Add(T_ELITE_GLYPH_REFRESH, EliteGlyphRefresh);
+            Add(T_PACK_FEVER, PackNoFever);
+            Add(T_PACK_PLAGUE, PackNoPlague);
+            Add(T_PACK_PEST, PackPestilence);
             Add(T_BIG_BOSS, BigBossMode);
             Add(T_TANK_PRESENCE, TankPresenceMissing);
             Add(T_SPREAD_FEVER, SpreadNoFever);
