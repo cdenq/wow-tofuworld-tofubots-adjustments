@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): helpers shared by dailies follow and gathering. See BotFollowCommon.h.
+ * mod-tofubots-adjustments (Tofu Worldview): helpers shared by passive follow and gathering. See BotFollowCommon.h.
  *
  * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): LootAction::Execute removes the bot's mount aura before it loots; CheckMountStateAction::isUseful refuses in combat, on a taxi or vehicle, in arenas and battlegrounds, indoors, while casting, below Playerbots.UseGroundMountAtMinLevel, and in a disallowed transform.
  */

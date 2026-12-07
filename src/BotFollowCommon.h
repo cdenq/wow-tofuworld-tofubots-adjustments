@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): helpers shared by the strategies that keep a bot mounted beside its master (dailies follow and gathering).
+ * mod-tofubots-adjustments (Tofu Worldview): helpers shared by the strategies that keep a bot mounted beside its master (passive follow and gathering).
  */
 
 #ifndef TOFUBOTS_FOLLOW_COMMON_H

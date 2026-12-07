@@ -15,7 +15,7 @@ namespace TofuBots::Gathering
     std::string const DEFENSIVE = "gathering defensive";
     std::string const AGGRESSIVE = "gathering aggressive";
 
-    // Turns both gathering toggles off for the character (by low GUID). Dailies calls this when it turns on; the 2-second sync then removes the strategies.
+    // Turns both gathering toggles off for the character (by low GUID). Dailies and passive follow call this when they turn on; the 2-second sync then removes the strategies.
     void TurnOff(uint32 guidLow);
 }
 

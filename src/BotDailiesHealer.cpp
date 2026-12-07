@@ -58,7 +58,7 @@ namespace
     std::string const T_HEAL = "tofu dailies heal";
     std::string const A_HEAL = "tofu dailies heal";
     std::string const MULTIPLIER = "tofu dailies healer";
-    std::string const FOLLOW_MOUNT = "tofu dailies follow mount";   // BotDailiesFollow.cpp
+    std::string const FOLLOW_MOUNT = "tofu passive follow mount";   // BotPassiveFollow.cpp
 
     constexpr float CRITICAL_PCT = 25.0f;     // Nature's Swiftness and Guardian Spirit
     constexpr float LAY_ON_HANDS_PCT = 15.0f;

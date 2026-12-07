@@ -1,18 +1,18 @@
 /*
- * mod-tofubots-adjustments, dailies follow (Tofu Worldview): a bot that only tags along for quest credit.
+ * mod-tofubots-adjustments, passive follow (Tofu Worldview): a bot that only tags along, staying mounted.
  *
- * Strategy "dailies follow", in both engines, added by BotDailies.cpp (ApplyDailies) to a player's bot with the dailies toggle on when its class and tree have no other dailies strategy:
+ * Strategy "passive follow", in both engines, added by BotDailies.cpp (ApplyDailies) to a player's bot (any class) with the "passive follow" toggle on (the master whispers "passive follow"):
  *   - Mount: out of combat and outdoors, an unmounted bot casts its fastest flyer usable where it stands, else its fastest ground mount (BotFollowCommon.h and BotMountPick.h, instant cast); a bot on a ground mount that can now fly swaps to its flyer. It stays mounted while its master walks. It waits while loot is available to it (stock looting dismounts the bot), then mounts.
- *   - Never starts a fight: multiplier "tofu dailies follow" zeroes the stock actions that choose a target (dps assist, dps aoe, tank assist, attack anything, attack enemy player) and the dailies death knight pulls and engage at all times, and out of combat every other AttackAction but its own defend (attack my target, melee) and every spell cast on another unit that is hostile or in combat (so it never heals or buffs its way into its master's fight).
+ *   - Never starts a fight: multiplier "tofu passive follow" zeroes the stock actions that choose a target (dps assist, dps aoe, tank assist, attack anything, attack enemy player) and the dailies death knight pulls and engage at all times, and out of combat every other AttackAction but its own defend (attack my target, melee) and every spell cast on another unit that is hostile or in combat (so it never heals or buffs its way into its master's fight).
  *   - Keeps riding when attacked: while mounted (or in a druid travel or flight form, which stock mounting gives druid bots when the master flies), the multiplier also zeroes stock "check mount state" (which dismounts a bot whose master is on foot or that has a target close by), every AttackAction, every spell cast, and the stock reach actions.
- *   - Takes off and lands with its master: trigger and action "tofu dailies follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air. Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off.
- *   - Big boss mode: while TofuBots::Dailies::InBigBossFight (a living elite above TofuBotsAdjustments.Dailies.BigBossLevel is fighting the bot, its master, or a group member nearby), the multiplier zeroes nothing and the mount trigger is off, so the bot's own class and spec strategies fight as they would without dailies (stock "check mount state" dismounts it); afterwards it is back to follow mode and mounts once combat ends. Ordinary bosses (elites at or below BigBossLevel) stay in follow mode.
- *   - Fights back on foot: in combat, unmounted, with no current target, trigger "tofu dailies follow defend" targets the nearest living attacker of the bot (Unit::getAttackers) with action "tofu dailies follow defend", an AttackAction; from then on its class strategies (heals included) run as usual. When combat ends it mounts again on the next check.
+ *   - Takes off and lands with its master: trigger and action "tofu follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air. Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off. Other strategies may use the same trigger and action by name (TofuBots::PassiveFollow::FLY).
+ *   - Big boss mode: while TofuBots::Dailies::InBigBossFight (a living elite above TofuBotsAdjustments.Dailies.BigBossLevel is fighting the bot, its master, or a group member nearby), the multiplier zeroes nothing and the mount trigger is off, so the bot's own class and spec strategies fight as they would without passive follow (stock "check mount state" dismounts it); afterwards it is back to follow mode and mounts once combat ends. Ordinary bosses (elites at or below BigBossLevel) stay in follow mode.
+ *   - Fights back on foot: in combat, unmounted, with no current target, trigger "tofu passive follow defend" targets the nearest living attacker of the bot (Unit::getAttackers) with action "tofu passive follow defend", an AttackAction; from then on its class strategies (heals included) run as usual. When combat ends it mounts again on the next check.
  *
  * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): Engine::DoNextAction applies every multiplier of every strategy in the engine to each action, after isUseful and before isPossible, and skips an action whose relevance becomes 0; stock CheckMountStateAction::isUseful has no side effects, but CastSpellAction::isUseful for the stock "mount" action dismounts a bot in combat (no stock strategy pushes that action); LootAction::Execute removes the bot's mount aura before it loots.
  */
 
-#include "BotDailiesFollow.h"
+#include "BotPassiveFollow.h"
 
 #include "Log.h"
 #include "MotionMaster.h"
@@ -58,7 +58,8 @@
 
 namespace
 {
-    using TofuBots::DailiesFollow::STRATEGY;
+    using TofuBots::PassiveFollow::FLY;
+    using TofuBots::PassiveFollow::STRATEGY;
     using TofuBots::Dailies::InBigBossFight;
     using TofuBots::FollowCommon::MountNow;
     using TofuBots::FollowCommon::MountToCast;
@@ -66,13 +67,13 @@ namespace
     using TofuBots::MountPick::OnFlyer;
     using TofuBots::MountPick::SpellName;
 
-    std::string const T_MOUNT = "tofu dailies follow mount";
-    std::string const T_DEFEND = "tofu dailies follow defend";
-    std::string const T_FLY = "tofu dailies follow fly";
-    std::string const A_FLY = "tofu dailies follow fly";
-    std::string const A_MOUNT = "tofu dailies follow mount";
-    std::string const A_DEFEND = "tofu dailies follow defend";
-    std::string const MULTIPLIER = "tofu dailies follow";
+    std::string const T_MOUNT = "tofu passive follow mount";
+    std::string const T_DEFEND = "tofu passive follow defend";
+    std::string const T_FLY = FLY;
+    std::string const A_FLY = FLY;
+    std::string const A_MOUNT = "tofu passive follow mount";
+    std::string const A_DEFEND = "tofu passive follow defend";
+    std::string const MULTIPLIER = "tofu passive follow";
 
     constexpr uint32 MOUNT_CHECK_INTERVAL_MS = 1000;
     constexpr uint32 FLY_CHECK_INTERVAL_MS = 500;
@@ -81,13 +82,13 @@ namespace
 
     std::atomic<bool> logging{false};
 
-    // Actions that choose a target or start a fight, zeroed always. The dailies death knight pulls and engage are listed for Blood death knights, which run follow.
+    // Actions that choose a target or start a fight, zeroed always. The dailies death knight pulls and engage are listed in case a bot still has a dailies strategy while the sync catches up.
     std::set<std::string> const NEVER = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "tofu dailies engage", "tofu death grip", "tofu dark command" };
 
     // Movement toward a target, zeroed while mounted.
     std::set<std::string> const NOT_MOUNTED = { "check mount state", "reach melee", "reach spell", "reach party member to heal", "reach party member to resurrect" };
 
-    // Follow mode waits for loot before it mounts (stock looting dismounts the bot).
+    // Passive follow waits for loot before it mounts (stock looting dismounts the bot).
     constexpr bool WAIT_FOR_LOOT = true;
 
     // Riding: on a mount, or in a druid travel or flight form (stock "check mount state" puts druid bots in Flight Form or Swift Flight Form when the master flies, and a form is not a mount, so IsMounted is false).
@@ -111,7 +112,7 @@ namespace
         Land,
     };
 
-    // What the stock flight-flag step would change now, in the cases it misses for a follow-mode bot: take off (on a flyer, master in the air, bot not), land (master on the ground, bot flying at ground level), or drop stale flags (flying with no flyer under it). The conditions match the step's own, so the action never runs without an effect.
+    // What the stock flight-flag step would change now, in the cases it misses for a bot riding beside its master: take off (on a flyer, master in the air, bot not), land (master on the ground, bot flying at ground level), or drop stale flags (flying with no flyer under it). The conditions match the step's own, so the action never runs without an effect.
     FlightChange NeededFlightChange(Player* bot, PlayerbotAI* botAI)
     {
         if (!bot->IsAlive() || bot->IsInFlight() || bot->GetVehicle())
@@ -189,7 +190,7 @@ namespace
             if (!MountNow(bot, botAI, WAIT_FOR_LOOT, &cast))
                 return false;
             if (logging.load())
-                LOG_INFO("module", "TofuBotsAdjustments: dailies {} mounted {} ({}).", bot->GetName(), cast, SpellName(cast));
+                LOG_INFO("module", "TofuBotsAdjustments: passive follow {} mounted {} ({}).", bot->GetName(), cast, SpellName(cast));
             return true;
         }
     };
@@ -220,7 +221,7 @@ namespace
                 bot->GetMotionMaster()->MoveFollow(master, sPlayerbotAIConfig.FollowDistance, GetFollowAngle());
 
             if (logging.load())
-                LOG_INFO("module", "TofuBotsAdjustments: dailies {} {} with {}.", bot->GetName(), change == FlightChange::TakeOff ? "took off" : "landed", master ? master->GetName() : "?");
+                LOG_INFO("module", "TofuBotsAdjustments: {} {} with {}.", bot->GetName(), change == FlightChange::TakeOff ? "took off" : "landed", master ? master->GetName() : "?");
             return true;
         }
     };
@@ -284,10 +285,10 @@ namespace
 
     // ---------------------------------------------------------------- strategy and registration
 
-    class TofuDailiesFollowStrategy : public Strategy
+    class TofuPassiveFollowStrategy : public Strategy
     {
     public:
-        TofuDailiesFollowStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+        TofuPassiveFollowStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
         std::string const getName() override { return STRATEGY; }
 
@@ -311,7 +312,7 @@ namespace
     public:
         FollowStrategyContext()
         {
-            creators[STRATEGY] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuDailiesFollowStrategy(botAI); };
+            creators[STRATEGY] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuPassiveFollowStrategy(botAI); };
         }
     };
 
@@ -346,7 +347,7 @@ namespace
     }
 }
 
-namespace TofuBots::DailiesFollow
+namespace TofuBots::PassiveFollow
 {
     void Configure(bool log)
     {
