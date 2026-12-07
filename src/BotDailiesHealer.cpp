@@ -3,8 +3,8 @@
  *
  * Strategy "dailies healer", in both engines, added by BotDailies.cpp (ApplyDailies) together with "dailies follow" to a player's bot with the dailies toggle on when its spec is a healer spec (PlayerbotAI::IsHeal by spec: Discipline or Holy priest, Restoration druid, Restoration shaman, Holy paladin). "dailies follow" keeps it mounted, following, and out of fights; this strategy adds the one exception:
  *   - Heal window: the tank (PlayerbotAI::GetMainTankGuid: the group's Main Tank assignment, else the first living group member with a tank spec) opens a window at or below HealerTankHealthPct when it is alive, on the bot's map, and within HealerRange yards of the master (or is the master); the bot itself opens one at or below the same percent. A window closes at or above HealerStopHealthPct, or when its unit dies, leaves, or (the tank) moves out of range of the master.
- *   - Trigger and action "tofu dailies heal" (ACTION_EMERGENCY + 2): heals the open window's unit with the lower health percent. Out of spell range or line of sight it walks there first (mounted if it is); in range it dismounts (never while flying: playerbots refuses to cast in the air), leaves any form but Tree of Life, and casts the first usable spell of its class list. Healing a unit that is in combat puts the bot in combat, so it does not remount until the fight is over.
- *   - Multiplier "tofu dailies healer": zeroes stock heals on any unit but the bot itself (CastHealingSpellAction, which HealPartyMemberAction derives from), every group heal (CastAoeHealSpellAction), and stock "reach party member to heal", so the bot's stock healer strategies heal only itself; while a window is open it also zeroes the follow mount, so the bot does not remount between heals.
+ *   - Trigger and action "tofu dailies heal" (ACTION_EMERGENCY + 2): heals the open window's unit with the lower health percent, only while that unit is in combat (after a fight the bot keeps riding). Out of spell range or line of sight it walks there first (mounted if it is); in range it picks the first spell of its class list it can cast (while riding: known, wanted, off cooldown, and affordable, because a mounted player's cast check fails), and only then dismounts (never while flying: playerbots refuses to cast in the air), leaves any form but Tree of Life, re-checks the spell, and casts it. With nothing to cast it stays mounted. Healing a unit that is in combat puts the bot in combat, so it does not remount until the fight is over.
+ *   - Multiplier "tofu dailies healer": zeroes stock heals on any unit but the bot itself (CastHealingSpellAction, which HealPartyMemberAction derives from), every group heal (CastAoeHealSpellAction), and stock "reach party member to heal", so the bot's stock healer strategies heal only itself; for REMOUNT_HOLD_MS after its last heal cast it also zeroes the follow mount, so the bot does not remount between heals.
  *
  * Spell names are matched by playerbots' "spell id" value (the bot's highest known rank of that name). Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): PlayerbotAI::CanCastSpell does not reject a target out of range, so range and line of sight are checked here; PlayerbotAI::CastSpell refuses while the bot is flying and does not dismount it.
  */
@@ -15,8 +15,10 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "SpellAuraDefines.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Unit.h"
 
 #include "Action.h"
@@ -56,6 +58,7 @@ namespace
     constexpr float CRITICAL_PCT = 25.0f;     // Nature's Swiftness and Guardian Spirit
     constexpr float LAY_ON_HANDS_PCT = 15.0f;
     constexpr float BIG_HEAL_PCT = 35.0f;     // paladin Holy Light before Flash of Light
+    constexpr uint32 REMOUNT_HOLD_MS = 3000;  // no follow remount this long after the bot's last heal cast
     constexpr float WALK_TO = 5.0f;           // yards inside the spell range the bot walks to
 
     std::atomic<float> startPct{55.0f};
@@ -66,11 +69,26 @@ namespace
     std::mutex windowLock;
     std::unordered_map<uint64, std::set<uint64>> windows;
 
-    bool HasOpenWindow(Player* bot)
+    // The time (getMSTime) of each bot's last heal cast, guarded by windowLock.
+    std::unordered_map<uint64, uint32> lastCast;
+
+    void NoteCast(Player* bot)
     {
         std::lock_guard<std::mutex> guard(windowLock);
-        auto it = windows.find(bot->GetGUID().GetRawValue());
-        return it != windows.end() && !it->second.empty();
+        lastCast[bot->GetGUID().GetRawValue()] = getMSTime();
+    }
+
+    // The bot cast a heal within REMOUNT_HOLD_MS.
+    bool HoldingMount(Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(windowLock);
+        auto it = lastCast.find(bot->GetGUID().GetRawValue());
+        if (it == lastCast.end())
+            return false;
+        if (GetMSTimeDiffToNow(it->second) < REMOUNT_HOLD_MS)
+            return true;
+        lastCast.erase(it);
+        return false;
     }
 
     // Updates the bot's window for one unit and returns whether it is open. keep: the unit may still be healed (alive, on the map, in range).
@@ -139,7 +157,7 @@ namespace
         return tank == master || tank->GetExactDist(master) <= masterRange.load();
     }
 
-    // The unit to heal now: the open window with the lower health percent (the bot or its tank), or none.
+    // The unit to heal now: the open window with the lower health percent (the bot or its tank) whose unit is in combat, or none. Windows are updated out of combat too, so a window opened in a fight stays open after it.
     Unit* HealTarget(Player* bot, PlayerbotAI* botAI)
     {
         if (!bot->IsAlive())
@@ -147,8 +165,8 @@ namespace
         Player* tank = TankFor(bot);
         PruneWindows(bot, tank);
 
-        bool const tankOpen = tank && UpdateWindow(bot, tank, TankHealable(bot, botAI, tank));
-        bool const selfOpen = UpdateWindow(bot, bot, true);
+        bool const tankOpen = tank && UpdateWindow(bot, tank, TankHealable(bot, botAI, tank)) && tank->IsInCombat();
+        bool const selfOpen = UpdateWindow(bot, bot, true) && bot->IsInCombat();
         if (tankOpen && selfOpen)
             return bot->GetHealthPct() < tank->GetHealthPct() ? static_cast<Unit*>(bot) : static_cast<Unit*>(tank);
         if (tankOpen)
@@ -253,8 +271,28 @@ namespace
         return bot->IsWithinDistInMap(target, range) && bot->IsWithinLOSInMap(target);
     }
 
-    // The first step of the class list the bot knows, wants, and can cast on its target.
-    HealStep const* PickStep(HealContext const& c)
+    // Riding: a mount or a druid travel or flight form, which must come off before a heal.
+    bool Riding(Player* bot)
+    {
+        if (bot->IsMounted())
+            return true;
+        ShapeshiftForm const form = bot->GetShapeshiftForm();
+        return form == FORM_TRAVEL || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
+    }
+
+    // While riding, CanCastSpell fails (SPELL_FAILED_NOT_MOUNTED), so the step is checked by hand: off cooldown and affordable.
+    bool ReadyWhileRiding(HealContext const& c, HealStep const& step)
+    {
+        SpellInfo const* info = InfoFor(c.botAI, step.spell);
+        if (!info || c.bot->GetSpellHistory()->HasCooldown(info))
+            return false;
+        if (info->PowerType >= MAX_POWERS)
+            return true;
+        return info->CalcPowerCost(c.bot, info->GetSchoolMask()) <= int32(c.bot->GetPower(Powers(info->PowerType)));
+    }
+
+    // The first step of the class list the bot knows, wants, and can cast on its target (riding: ReadyWhileRiding in place of CanCastSpell).
+    HealStep const* PickStep(HealContext const& c, bool riding)
     {
         std::vector<HealStep> const* steps = StepsFor(c.bot);
         if (!steps)
@@ -263,7 +301,7 @@ namespace
         {
             if (!c.botAI->HasSpell(step.spell) || !step.when(c))
                 continue;
-            if (!c.botAI->CanCastSpell(step.spell, step.onSelf ? c.bot : c.target))
+            if (riding ? !ReadyWhileRiding(c, step) : !c.botAI->CanCastSpell(step.spell, step.onSelf ? c.bot : c.target))
                 continue;
             return &step;
         }
@@ -320,23 +358,41 @@ namespace
                     return MoveNear(target, std::max(range - WALK_TO, 1.0f));
             }
 
+            HealContext const context{ bot, botAI, target, target->GetHealthPct() };
+
+            // Pick before dismounting: with nothing to cast, or out of that spell's range, the bot stays on its mount.
+            bool const riding = Riding(bot);
+            HealStep const* step = PickStep(context, riding);
+            if (!step)
+                return false;
+            SpellInfo const* info = InfoFor(botAI, step->spell);
+            if (!info || !InHealRange(bot, step->onSelf ? bot : target, info))
+                return false;
+
             if (bot->IsMounted())
                 bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
             ShapeshiftForm const form = bot->GetShapeshiftForm();
             if (form != FORM_NONE && form != FORM_TREE)
                 botAI->RemoveShapeshift();
 
-            HealContext const context{ bot, botAI, target, target->GetHealthPct() };
-            HealStep const* step = PickStep(context);
-            if (!step)
-                return false;
+            // On foot now: the full cast check (riding only checked cooldown and cost).
+            if (riding)
+            {
+                step = PickStep(context, false);
+                if (!step)
+                    return false;
+                info = InfoFor(botAI, step->spell);
+                if (!info || !InHealRange(bot, step->onSelf ? bot : target, info))
+                    return false;
+            }
+
             Unit* castOn = step->onSelf ? bot : target;
-            SpellInfo const* info = InfoFor(botAI, step->spell);
-            if (!info || !InHealRange(bot, castOn, info))
-                return false;
             if (info->CalcCastTime() > 0 && bot->isMoving())
                 bot->StopMoving();
-            return botAI->CastSpell(step->spell, castOn);
+            if (!botAI->CastSpell(step->spell, castOn))
+                return false;
+            NoteCast(bot);
+            return true;
         }
     };
 
@@ -358,7 +414,7 @@ namespace
             if (name == "reach party member to heal")
                 return 0.0f;
             if (name == FOLLOW_MOUNT)
-                return HasOpenWindow(bot) ? 0.0f : 1.0f;
+                return HoldingMount(bot) ? 0.0f : 1.0f;
             if (dynamic_cast<CastAoeHealSpellAction*>(action))
                 return 0.0f;
             if (CastHealingSpellAction* heal = dynamic_cast<CastHealingSpellAction*>(action))
