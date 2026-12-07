@@ -205,6 +205,7 @@ namespace
         s.healerRange = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.HealerRange", 40.0f);
         settings = s;
         TofuBots::DailiesHealer::Configure(s.healerTankHealthPct, s.healerStopHealthPct, s.healerRange);
+        TofuBots::DailiesFollow::Configure(sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Mount.Log", false, false));
     }
 
     // ---------------------------------------------------------------- helpers

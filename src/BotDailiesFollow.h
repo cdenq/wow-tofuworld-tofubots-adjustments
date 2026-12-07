@@ -12,6 +12,9 @@ namespace TofuBots::DailiesFollow
     // The strategy name, in both the combat and the non-combat engine.
     std::string const STRATEGY = "dailies follow";
 
+    // Whether mounts, form casts, take-offs, and landings are logged (TofuBotsAdjustments.Mount.Log, read by BotDailies.cpp at startup and on .reload config).
+    void Configure(bool log);
+
     // Registers the strategy, its triggers, and its actions into all ten class registries. Called once, on the first world tick, before any bot logs in.
     void Register();
 }

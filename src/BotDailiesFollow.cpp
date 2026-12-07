@@ -5,6 +5,7 @@
  *   - Mount: out of combat and outdoors, an unmounted bot casts its fastest flyer usable where it stands, else its fastest ground mount (BotFollowCommon.h and BotMountPick.h, instant cast); a bot on a ground mount that can now fly swaps to its flyer. It stays mounted while its master walks. It waits while loot is available to it (stock looting dismounts the bot), then mounts.
  *   - Never starts a fight: multiplier "tofu dailies follow" zeroes the stock actions that choose a target (dps assist, dps aoe, tank assist, attack anything, attack enemy player) and the dailies death knight pulls and engage at all times, and out of combat every other AttackAction but its own defend (attack my target, melee) and every spell cast on another unit that is hostile or in combat (so it never heals or buffs its way into its master's fight).
  *   - Keeps riding when attacked: while mounted (or in a druid travel or flight form, which stock mounting gives druid bots when the master flies), the multiplier also zeroes stock "check mount state" (which dismounts a bot whose master is on foot or that has a target close by), every AttackAction, every spell cast, and the stock reach actions.
+ *   - Takes off and lands with its master: trigger and action "tofu dailies follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air. Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off.
  *   - Fights back on foot: in combat, unmounted, with no current target, trigger "tofu dailies follow defend" targets the nearest living attacker of the bot (Unit::getAttackers) with action "tofu dailies follow defend", an AttackAction; from then on its class strategies (heals included) run as usual. When combat ends it mounts again on the next check.
  *
  * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): Engine::DoNextAction applies every multiplier of every strategy in the engine to each action, after isUseful and before isPossible, and skips an action whose relevance becomes 0; stock CheckMountStateAction::isUseful has no side effects, but CastSpellAction::isUseful for the stock "mount" action dismounts a bot in combat (no stock strategy pushes that action); LootAction::Execute removes the bot's mount aura before it loots.
@@ -12,6 +13,8 @@
 
 #include "BotDailiesFollow.h"
 
+#include "Log.h"
+#include "MotionMaster.h"
 #include "Player.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -23,6 +26,7 @@
 #include "AttackAction.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
+#include "MovementActions.h"
 #include "Multiplier.h"
 #include "NamedObjectContext.h"
 #include "PlayerbotAI.h"
@@ -43,7 +47,9 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotFollowCommon.h"
+#include "BotMountPick.h"
 
+#include <atomic>
 #include <set>
 #include <string>
 #include <vector>
@@ -54,14 +60,23 @@ namespace
     using TofuBots::FollowCommon::MountNow;
     using TofuBots::FollowCommon::MountToCast;
     using TofuBots::FollowCommon::NearestAttacker;
+    using TofuBots::MountPick::OnFlyer;
+    using TofuBots::MountPick::SpellName;
 
     std::string const T_MOUNT = "tofu dailies follow mount";
     std::string const T_DEFEND = "tofu dailies follow defend";
+    std::string const T_FLY = "tofu dailies follow fly";
+    std::string const A_FLY = "tofu dailies follow fly";
     std::string const A_MOUNT = "tofu dailies follow mount";
     std::string const A_DEFEND = "tofu dailies follow defend";
     std::string const MULTIPLIER = "tofu dailies follow";
 
     constexpr uint32 MOUNT_CHECK_INTERVAL_MS = 1000;
+    constexpr uint32 FLY_CHECK_INTERVAL_MS = 500;
+    // The stock flight-flag step treats a bot less than this far above the ground (or water) as on the ground (MovementAction::UpdateMovementState at playerbots tofu e71f7f9).
+    constexpr float ON_GROUND_MARGIN = 1.0f;
+
+    std::atomic<bool> logging{false};
 
     // Actions that choose a target or start a fight, zeroed always. The dailies death knight pulls and engage are listed for Blood death knights, which run follow.
     std::set<std::string> const NEVER = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "tofu dailies engage", "tofu death grip", "tofu dark command" };
@@ -86,6 +101,42 @@ namespace
         return botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     }
 
+    enum class FlightChange
+    {
+        None,
+        TakeOff,
+        Land,
+    };
+
+    // What the stock flight-flag step would change now, in the cases it misses for a follow-mode bot: take off (on a flyer, master in the air, bot not), land (master on the ground, bot flying at ground level), or drop stale flags (flying with no flyer under it). The conditions match the step's own, so the action never runs without an effect.
+    FlightChange NeededFlightChange(Player* bot, PlayerbotAI* botAI)
+    {
+        if (!bot->IsAlive() || bot->IsInFlight() || bot->GetVehicle())
+            return FlightChange::None;
+        if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || bot->IsRooted() || bot->isFrozen() || bot->IsPolymorphed())
+            return FlightChange::None;
+
+        Player* master = botAI->GetMaster();
+        if (!master || master == bot || !master->IsInWorld() || !master->IsInMap(bot))
+            return FlightChange::None;
+
+        bool const wantsFly = OnFlyer(bot);
+        bool const flying = bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING);
+        bool const masterFlying = master->HasUnitMovementFlag(MOVEMENTFLAG_FLYING);
+
+        if (wantsFly && masterFlying && !flying)
+            return FlightChange::TakeOff;
+        if (!wantsFly && (flying || bot->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY)) && !bot->HasUnitMovementFlag(MOVEMENTFLAG_WATERWALKING))
+            return FlightChange::Land;
+        if (wantsFly && !masterFlying && flying)
+        {
+            float const groundZ = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            if (bot->GetPositionZ() < groundZ + ON_GROUND_MARGIN)
+                return FlightChange::Land;
+        }
+        return FlightChange::None;
+    }
+
     // ---------------------------------------------------------------- triggers
 
     class TofuFollowMountTrigger : public Trigger
@@ -94,6 +145,14 @@ namespace
         TofuFollowMountTrigger(PlayerbotAI* botAI) : Trigger(botAI, T_MOUNT, MOUNT_CHECK_INTERVAL_MS) {}
 
         bool IsActive() override { return bot && MountToCast(bot, botAI, WAIT_FOR_LOOT, nullptr) != 0; }
+    };
+
+    class TofuFollowFlyTrigger : public Trigger
+    {
+    public:
+        TofuFollowFlyTrigger(PlayerbotAI* botAI) : Trigger(botAI, T_FLY, FLY_CHECK_INTERVAL_MS) {}
+
+        bool IsActive() override { return bot && NeededFlightChange(bot, botAI) != FlightChange::None; }
     };
 
     class TofuFollowDefendTrigger : public Trigger
@@ -121,7 +180,46 @@ namespace
 
         bool isUseful() override { return MountToCast(bot, botAI, WAIT_FOR_LOOT, nullptr) != 0; }
 
-        bool Execute(Event /*event*/) override { return MountNow(bot, botAI, WAIT_FOR_LOOT); }
+        bool Execute(Event /*event*/) override
+        {
+            uint32 cast = 0;
+            if (!MountNow(bot, botAI, WAIT_FOR_LOOT, &cast))
+                return false;
+            if (logging.load())
+                LOG_INFO("module", "TofuBotsAdjustments: dailies {} mounted {} ({}).", bot->GetName(), cast, SpellName(cast));
+            return true;
+        }
+    };
+
+    // Sets or clears the flight flags with the stock step, then, after a take-off, restarts the follow so the follow movement rebuilds its path in the air.
+    class TofuFollowFlyAction : public MovementAction
+    {
+    public:
+        TofuFollowFlyAction(PlayerbotAI* botAI) : MovementAction(botAI, A_FLY) {}
+
+        bool isUseful() override { return NeededFlightChange(bot, botAI) != FlightChange::None; }
+
+        bool Execute(Event /*event*/) override
+        {
+            FlightChange const change = NeededFlightChange(bot, botAI);
+            if (change == FlightChange::None)
+                return false;
+
+            UpdateMovementState();
+            bool const flying = bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING);
+            if (change == FlightChange::TakeOff && !flying)
+                return false;
+            if (change == FlightChange::Land && flying)
+                return false;
+
+            Player* master = botAI->GetMaster();
+            if (change == FlightChange::TakeOff && master && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+                bot->GetMotionMaster()->MoveFollow(master, sPlayerbotAIConfig.FollowDistance, GetFollowAngle());
+
+            if (logging.load())
+                LOG_INFO("module", "TofuBotsAdjustments: dailies {} {} with {}.", bot->GetName(), change == FlightChange::TakeOff ? "took off" : "landed", master ? master->GetName() : "?");
+            return true;
+        }
     };
 
     // Targets the nearest attacker; the class strategies take it from there.
@@ -150,7 +248,7 @@ namespace
                 return 1.0f;
 
             std::string const name = action->getName();
-            if (name == A_MOUNT || name == A_DEFEND)
+            if (name == A_MOUNT || name == A_DEFEND || name == A_FLY)
                 return 1.0f;
             if (NEVER.count(name))
                 return 0.0f;
@@ -192,6 +290,8 @@ namespace
             // Above stock follow and loot; the mount trigger is false in combat and the defend trigger out of it, so each engine runs the one that applies.
             triggers.push_back(new TriggerNode(T_MOUNT, { NextAction(A_MOUNT, ACTION_MOVE + 5.0f) }));
             triggers.push_back(new TriggerNode(T_DEFEND, { NextAction(A_DEFEND, ACTION_RAID) }));
+            // Above the mount action; it changes only movement flags, so it never keeps another action from its turn for long.
+            triggers.push_back(new TriggerNode(T_FLY, { NextAction(A_FLY, ACTION_MOVE + 6.0f) }));
         }
 
         void InitMultipliers(std::vector<Multiplier*>& multipliers) override
@@ -216,6 +316,7 @@ namespace
         {
             creators[T_MOUNT] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFollowMountTrigger(botAI); };
             creators[T_DEFEND] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFollowDefendTrigger(botAI); };
+            creators[T_FLY] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFollowFlyTrigger(botAI); };
         }
     };
 
@@ -226,6 +327,7 @@ namespace
         {
             creators[A_MOUNT] = [](PlayerbotAI* botAI) -> Action* { return new TofuFollowMountAction(botAI); };
             creators[A_DEFEND] = [](PlayerbotAI* botAI) -> Action* { return new TofuFollowDefendAction(botAI); };
+            creators[A_FLY] = [](PlayerbotAI* botAI) -> Action* { return new TofuFollowFlyAction(botAI); };
         }
     };
 
@@ -240,6 +342,11 @@ namespace
 
 namespace TofuBots::DailiesFollow
 {
+    void Configure(bool log)
+    {
+        logging.store(log);
+    }
+
     void Register()
     {
         RegisterIn<WarriorAiObjectContext>();
