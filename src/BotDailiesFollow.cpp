@@ -4,7 +4,7 @@
  * Strategy "dailies follow", in both engines, added by BotDailies.cpp (ApplyDailies) to a player's bot with the dailies toggle on when its class and tree have no other dailies strategy:
  *   - Mount: out of combat and outdoors, an unmounted bot casts its fastest flyer usable where it stands, else its fastest ground mount (BotFollowCommon.h and BotMountPick.h, instant cast); a bot on a ground mount that can now fly swaps to its flyer. It stays mounted while its master walks. It waits while loot is available to it (stock looting dismounts the bot), then mounts.
  *   - Never starts a fight: multiplier "tofu dailies follow" zeroes the stock actions that choose a target (dps assist, dps aoe, tank assist, attack anything, attack enemy player) and the dailies death knight pulls and engage at all times, and out of combat every other AttackAction but its own defend (attack my target, melee) and every spell cast on another unit that is hostile or in combat (so it never heals or buffs its way into its master's fight).
- *   - Keeps riding when attacked: while mounted, the multiplier also zeroes stock "check mount state" (which dismounts a bot whose master is on foot or that has a target close by), every AttackAction, every spell cast, and the stock reach actions.
+ *   - Keeps riding when attacked: while mounted (or in a druid travel or flight form, which stock mounting gives druid bots when the master flies), the multiplier also zeroes stock "check mount state" (which dismounts a bot whose master is on foot or that has a target close by), every AttackAction, every spell cast, and the stock reach actions.
  *   - Fights back on foot: in combat, unmounted, with no current target, trigger "tofu dailies follow defend" targets the nearest living attacker of the bot (Unit::getAttackers) with action "tofu dailies follow defend", an AttackAction; from then on its class strategies (heals included) run as usual. When combat ends it mounts again on the next check.
  *
  * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): Engine::DoNextAction applies every multiplier of every strategy in the engine to each action, after isUseful and before isPossible, and skips an action whose relevance becomes 0; stock CheckMountStateAction::isUseful has no side effects, but CastSpellAction::isUseful for the stock "mount" action dismounts a bot in combat (no stock strategy pushes that action); LootAction::Execute removes the bot's mount aura before it loots.
@@ -72,6 +72,15 @@ namespace
     // Follow mode waits for loot before it mounts (stock looting dismounts the bot).
     constexpr bool WAIT_FOR_LOOT = true;
 
+    // Riding: on a mount, or in a druid travel or flight form (stock "check mount state" puts druid bots in Flight Form or Swift Flight Form when the master flies, and a form is not a mount, so IsMounted is false).
+    bool Riding(Player* bot)
+    {
+        if (bot->IsMounted())
+            return true;
+        ShapeshiftForm const form = bot->GetShapeshiftForm();
+        return form == FORM_TRAVEL || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
+    }
+
     Unit* CurrentTarget(PlayerbotAI* botAI)
     {
         return botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
@@ -94,7 +103,7 @@ namespace
 
         bool IsActive() override
         {
-            if (!bot || !bot->IsAlive() || bot->IsMounted() || !bot->IsInCombat())
+            if (!bot || !bot->IsAlive() || Riding(bot) || !bot->IsInCombat())
                 return false;
             Unit* target = CurrentTarget(botAI);
             if (target && target->IsAlive())
@@ -146,7 +155,7 @@ namespace
             if (NEVER.count(name))
                 return 0.0f;
 
-            bool const mounted = bot->IsMounted();
+            bool const mounted = Riding(bot);
             bool const fighting = bot->IsInCombat();
             if (mounted && NOT_MOUNTED.count(name))
                 return 0.0f;
