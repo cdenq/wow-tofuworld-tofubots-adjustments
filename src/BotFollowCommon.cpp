@@ -22,6 +22,7 @@ namespace TofuBots::FollowCommon
     using TofuBots::MountPick::CastMount;
     using TofuBots::MountPick::ChooseMounts;
     using TofuBots::MountPick::MountChoice;
+    using TofuBots::MountPick::OnFlyer;
 
     bool HasLootWaiting(PlayerbotAI* botAI)
     {
@@ -40,8 +41,9 @@ namespace TofuBots::FollowCommon
             return false;
         if (bot->HasAuraType(SPELL_AURA_TRANSFORM) && bot->IsInDisallowedMountForm())
             return false;
+        // A druid already in a flight form rides its flyer; Travel Form may still turn into a flight form where the druid can fly.
         ShapeshiftForm const form = bot->GetShapeshiftForm();
-        if (form == FORM_TRAVEL || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC)
+        if (form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC)
             return false;
         if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
             return false;
@@ -59,6 +61,16 @@ namespace TofuBots::FollowCommon
         MountChoice ground;
         ChooseMounts(bot, flyer, ground);
 
+        // In Travel Form (a ground mount for a druid): only a flyer is worth a change.
+        if (bot->GetShapeshiftForm() == FORM_TRAVEL)
+        {
+            if (!flyer.spellId)
+                return 0;
+            if (fallback)
+                *fallback = ground.spellId;
+            return flyer.spellId;
+        }
+
         if (!bot->IsMounted())
         {
             if (flyer.spellId)
@@ -71,7 +83,7 @@ namespace TofuBots::FollowCommon
         }
 
         // Mounted on the ground where it could fly: swap, unless it already wears that flyer (a scaling mount whose script gave the ground variant here).
-        if (flyer.spellId && !bot->HasIncreaseMountedFlightSpeedAura() && !bot->HasAura(flyer.spellId))
+        if (flyer.spellId && !OnFlyer(bot) && !bot->HasAura(flyer.spellId))
         {
             if (fallback)
                 *fallback = ground.spellId;
@@ -80,8 +92,10 @@ namespace TofuBots::FollowCommon
         return 0;
     }
 
-    bool MountNow(Player* bot, PlayerbotAI* botAI, bool waitForLoot)
+    bool MountNow(Player* bot, PlayerbotAI* botAI, bool waitForLoot, uint32* cast)
     {
+        if (cast)
+            *cast = 0;
         uint32 fallback = 0;
         uint32 const spellId = MountToCast(bot, botAI, waitForLoot, &fallback);
         if (!spellId)
@@ -94,9 +108,19 @@ namespace TofuBots::FollowCommon
             bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
         if (CastMount(bot, spellId) == SPELL_CAST_OK)
+        {
+            if (cast)
+                *cast = spellId;
             return true;
-        // The flyer failed: ride the ground mount (when swapping, back on the ground mount).
-        return fallback && CastMount(bot, fallback) == SPELL_CAST_OK;
+        }
+        // The flyer failed: ride the ground mount (when swapping, back on the ground mount or in Travel Form).
+        if (fallback && CastMount(bot, fallback) == SPELL_CAST_OK)
+        {
+            if (cast)
+                *cast = fallback;
+            return true;
+        }
+        return false;
     }
 
     Unit* NearestAttacker(Player* bot)

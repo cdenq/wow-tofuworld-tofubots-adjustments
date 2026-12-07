@@ -29,6 +29,13 @@ namespace
     constexpr uint32 RIDING_EXPERT = 225;
     constexpr uint32 RIDING_ARTISAN = 300;
     constexpr uint32 RIDING_JOURNEYMAN = 150;
+    // Druid forms used as mounts (Spell.dbc read 2026-12-07): Flight Form and Swift Flight Form carry the Fly aura (201) and get their speed from passive spells 33948 (+150%) and 40121 (+280%, aura 206); Travel Form 783 gives +40% run speed (passive 5419).
+    constexpr uint32 SPELL_TRAVEL_FORM = 783;
+    constexpr uint32 SPELL_FLIGHT_FORM = 33943;
+    constexpr uint32 SPELL_SWIFT_FLIGHT_FORM = 40120;
+    constexpr int32 TRAVEL_FORM_SPEED = 40;
+    constexpr int32 FLIGHT_FORM_SPEED = 150;
+    constexpr int32 SWIFT_FLIGHT_FORM_SPEED = 280;
     constexpr TriggerCastFlags MOUNT_CAST_FLAGS = TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_GCD);
 
     template <size_t N>
@@ -57,20 +64,41 @@ namespace
         return false;
     }
 
-    void Consider(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer)
+    void Consider(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer, bool isForm = false)
     {
-        // Faster wins; at equal speed on the ground a real ground mount beats a flyer walking.
+        // Faster wins; at equal speed on the ground a real ground mount beats a flyer walking, and a mount considered first (forms come last) keeps a tie.
         if (speed > best.speed || (speed == best.speed && best.isFlyer && !isFlyer))
         {
             best.spellId = spellId;
             best.speed = speed;
             best.isFlyer = isFlyer;
+            best.isForm = isForm;
         }
+    }
+
+    // A form the druid knows and may take here (the spell's own area rules, which include the outdoor and flying-area checks).
+    bool FormUsable(Player* bot, uint32 spellId, SpellInfo const*& info)
+    {
+        info = nullptr;
+        if (!bot->HasActiveSpell(spellId))
+            return false;
+        info = sSpellMgr->GetSpellInfo(spellId);
+        return info && info->CheckLocation(bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), bot) == SPELL_CAST_OK;
     }
 }
 
 namespace TofuBots::MountPick
 {
+    bool IsMountForm(uint32 spellId)
+    {
+        return spellId == SPELL_TRAVEL_FORM || spellId == SPELL_FLIGHT_FORM || spellId == SPELL_SWIFT_FLIGHT_FORM;
+    }
+
+    bool OnFlyer(Player* bot)
+    {
+        return bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
+    }
+
     // The same rules as SpellInfo::CheckLocation for flying-only mounts plus Spell::CheckCast's flying checks.
     bool CanFlyHere(Player* bot, SpellInfo const* info)
     {
@@ -146,6 +174,17 @@ namespace TofuBots::MountPick
             else
                 Consider(ground, spellId, groundSpeed, false);
         }
+
+        // Druid forms, after the mounts so a mount keeps a tie: flight forms where the druid may fly (Cold Weather Flying in Northrend and the old-world permission, as for flying mounts), Travel Form only when it has no ground mount.
+        if (bot->getClass() != CLASS_DRUID)
+            return;
+        SpellInfo const* info = nullptr;
+        if (FormUsable(bot, SPELL_SWIFT_FLIGHT_FORM, info) && CanFlyHere(bot, info))
+            Consider(flyer, SPELL_SWIFT_FLIGHT_FORM, SWIFT_FLIGHT_FORM_SPEED, true, true);
+        if (FormUsable(bot, SPELL_FLIGHT_FORM, info) && CanFlyHere(bot, info))
+            Consider(flyer, SPELL_FLIGHT_FORM, FLIGHT_FORM_SPEED, true, true);
+        if (!ground.spellId && FormUsable(bot, SPELL_TRAVEL_FORM, info))
+            Consider(ground, SPELL_TRAVEL_FORM, TRAVEL_FORM_SPEED, false, true);
     }
 
     SpellCastResult CastMount(Player* bot, uint32 spellId)
