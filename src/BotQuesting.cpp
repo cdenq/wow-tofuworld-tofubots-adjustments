@@ -4,7 +4,7 @@
  * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
  *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit.
  *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispers the vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ...".
- *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item whose spell fits the target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
+ *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          the bot accepts every quest in the master's log that it could take normally, and raises its kill, object, and exploration counts toward the master's, but never leaves a quest complete and never turns in.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle. Stock follow moves the bot's body, not the vehicle.
@@ -14,6 +14,7 @@
  * No playerbots file is edited. Triggers, actions, and the strategy "tofu questing" are registered into the ten class registries (public statics of the class AiObjectContexts) on the first world tick, as bot spells does, and "+tofu questing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it; who may command is also checked in the actions.
  */
 
+#include "ConditionMgr.h"
 #include "Config.h"
 #include "Creature.h"
 #include "GameObject.h"
@@ -94,7 +95,12 @@ namespace
     constexpr float RIDE_DISTANCE = 3.0f;
     constexpr float RIDE_SEARCH_RANGE = 40.0f;
     constexpr float NO_TARGET_DISTANCE = 4.0f;
-    constexpr float GAMEOBJECT_SEARCH_RANGE = 15.0f;
+    constexpr float GAMEOBJECT_SEARCH_RANGE = 15.0f;  // qitem: objects this close to the master's target count for object items
+    constexpr float QITEM_SEARCH_RANGE = 8.0f;        // qitem with nothing targeted: creatures and objects this close to the master count (Chris, 2026-12-07)
+    constexpr uint32 SHARED_PICK_MS = 3 * IN_MILLISECONDS;
+    constexpr int32 SCORE_DATA = 8;
+    constexpr int32 SCORE_OBJECTIVE = 4;
+    constexpr int32 SCORE_LOGGED = 2;
     constexpr float VEHICLE_FOLLOW_DISTANCE = 6.0f;
     constexpr uint8 VEHICLE_BAR_SLOTS = 6;
 
@@ -145,6 +151,14 @@ namespace
     std::unordered_map<ObjectGuid, ObjectGuid> vehicleLeaders;
     std::unordered_map<ObjectGuid, ObjectGuid> announcedVehicles; // bot -> the vehicle whose spells it last whispered
 
+    // The target one bot of a master picked for qitem with nothing targeted, so his other bots use the same one. Kept for SHARED_PICK_MS.
+    struct SharedPick
+    {
+        ObjectGuid target;
+        uint32 timeMs = 0;
+    };
+    std::unordered_map<ObjectGuid, SharedPick> sharedPicks; // master -> pick
+
     void ClearState(ObjectGuid guid)
     {
         std::lock_guard<std::mutex> guard(stateLock);
@@ -152,6 +166,7 @@ namespace
         mirrors.erase(guid);
         vehicleLeaders.erase(guid);
         announcedVehicles.erase(guid);
+        sharedPicks.erase(guid);
     }
 
     void SetJob(ObjectGuid guid, Job const& job)
@@ -437,6 +452,17 @@ namespace
         return 0;
     }
 
+    // True when the item is the quest's start item or one of its source drops.
+    bool ItemOfQuest(Quest const* quest, uint32 entry)
+    {
+        if (quest->GetSrcItemId() == entry)
+            return true;
+        for (uint8 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
+            if (quest->ItemDrop[i] == entry)
+                return true;
+        return false;
+    }
+
     // True when the item belongs to a quest in the bot's log (its source or start item).
     bool ItemOfLoggedQuest(Player* bot, uint32 entry)
     {
@@ -444,15 +470,27 @@ namespace
         {
             uint32 const questId = bot->GetQuestSlotQuestId(slot);
             Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-            if (!quest)
-                continue;
-            if (quest->GetSrcItemId() == entry)
+            if (quest && ItemOfQuest(quest, entry))
                 return true;
-            for (uint8 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
-                if (quest->ItemDrop[i] == entry)
-                    return true;
         }
         return false;
+    }
+
+    // False only when every quest in the bot's log that the item belongs to is no longer incomplete (done or failed); an item of no logged quest stays usable.
+    bool ItemStillNeeded(Player* bot, uint32 entry)
+    {
+        bool owned = false;
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            uint32 const questId = bot->GetQuestSlotQuestId(slot);
+            Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+            if (!quest || !ItemOfQuest(quest, entry))
+                continue;
+            owned = true;
+            if (bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
+                return true;
+        }
+        return !owned;
     }
 
     bool IsQuestUseItem(Player* bot, Item* item)
@@ -486,59 +524,283 @@ namespace
         return items;
     }
 
-    // The quest item to use with no item named: one whose spell fits the unit target when there is one, preferring items of quests in the bot's log.
-    Item* PickQuestItem(Player* bot, Unit* target)
+    // True when the candidate is an unfinished objective (a creature by its entry or kill credit entries, or an object) of an incomplete quest in the bot's log that the item belongs to.
+    bool IsOpenObjectiveOfItemQuest(Player* bot, uint32 itemEntry, WorldObject* candidate)
     {
-        Item* best = nullptr;
-        int32 bestScore = -1;
+        std::vector<int32> ids;
+        if (Creature* creature = candidate->ToCreature())
+        {
+            ids.push_back(static_cast<int32>(creature->GetEntry()));
+            if (CreatureTemplate const* info = creature->GetCreatureTemplate())
+                for (uint8 i = 0; i < MAX_KILL_CREDIT; ++i)
+                    if (info->KillCredit[i])
+                        ids.push_back(static_cast<int32>(info->KillCredit[i]));
+        }
+        else if (GameObject* go = candidate->ToGameObject())
+            ids.push_back(-static_cast<int32>(go->GetEntry()));
+        else
+            return false;
+
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            uint32 const questId = bot->GetQuestSlotQuestId(slot);
+            Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+            if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE || !ItemOfQuest(quest, itemEntry))
+                continue;
+            for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+            {
+                int32 const required = quest->RequiredNpcOrGo[i];
+                if (!required || bot->GetQuestSlotCounter(slot, i) >= quest->RequiredNpcOrGoCount[i])
+                    continue;
+                if (std::find(ids.begin(), ids.end(), required) != ids.end())
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    bool HasTargetCondition(ConditionList const& conditions)
+    {
+        for (Condition const* condition : conditions)
+            if (condition && condition->ConditionTarget == 1)
+                return true;
+        return false;
+    }
+
+    bool MatchesTargetType(SpellTargetObjectTypes type, WorldObject* candidate)
+    {
+        switch (type)
+        {
+            case TARGET_OBJECT_TYPE_UNIT:
+            case TARGET_OBJECT_TYPE_UNIT_AND_DEST:
+                return candidate->ToUnit() != nullptr;
+            case TARGET_OBJECT_TYPE_GOBJ:
+            case TARGET_OBJECT_TYPE_GOBJ_ITEM:
+                return candidate->ToGameObject() != nullptr;
+            case TARGET_OBJECT_TYPE_DEST:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // How well the item's spell fits a candidate creature or object; -1 when it cannot be used on it. Evidence from data (the spell's conditions naming its target, nearby-entry conditions, or its spell focus) scores SCORE_DATA; the candidate being an open objective of the item's own quest scores SCORE_OBJECTIVE; an item of a logged quest scores SCORE_LOGGED.
+    int32 FitScore(Player* bot, Item* item, SpellInfo const* info, WorldObject* candidate)
+    {
+        uint32 const mask = info->GetExplicitTargetMask();
+        Unit* unit = candidate->ToUnit();
+        GameObject* go = candidate->ToGameObject();
+        bool data = false;
+
+        if (mask & TARGET_FLAG_UNIT_MASK)
+        {
+            if (!unit || !SpellFitsUnit(bot, info, unit))
+                return -1;
+        }
+        else if (mask & TARGET_FLAG_GAMEOBJECT_MASK)
+        {
+            if (!go)
+                return -1;
+        }
+
+        // The spell's own conditions (source type 17), checked by Spell::CheckCast with the caster as target 0 and the explicit target as target 1.
+        ConditionList const spellConditions = sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_SPELL, info->Id);
+        if (!spellConditions.empty() && (mask & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_GAMEOBJECT_MASK)))
+        {
+            ConditionSourceInfo source(bot, candidate);
+            if (!sConditionMgr->IsObjectMeetToConditions(source, spellConditions))
+                return -1;
+            if (HasTargetCondition(spellConditions))
+                data = true;
+        }
+
+        // Nearby-entry targets (source type 13): the core picks the nearest object meeting the effect's conditions, with the target as target 0 and the caster as target 1.
+        bool hasEntryTarget = false;
+        bool entryMatch = false;
+        for (uint8 eff = 0; eff < MAX_SPELL_EFFECTS; ++eff)
+        {
+            SpellEffectInfo const& effect = info->Effects[eff];
+            ConditionList* conditions = effect.ImplicitTargetConditions;
+            if (!effect.IsEffect() || !conditions || conditions->empty())
+                continue;
+            for (SpellImplicitTargetInfo const* target : { &effect.TargetA, &effect.TargetB })
+            {
+                if (target->GetCheckType() != TARGET_CHECK_ENTRY)
+                    continue;
+                hasEntryTarget = true;
+                if (!MatchesTargetType(target->GetObjectType(), candidate))
+                    continue;
+                ConditionSourceInfo source(candidate, bot);
+                if (sConditionMgr->IsObjectMeetToConditions(source, *conditions))
+                    entryMatch = true;
+            }
+        }
+        if (entryMatch)
+            data = true;
+        else if (hasEntryTarget && !(mask & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_GAMEOBJECT_MASK)))
+            return -1;
+
+        // Spell focus: the item works only near an object of that focus.
+        if (info->RequiresSpellFocus)
+        {
+            if (go && go->GetGoType() == GAMEOBJECT_TYPE_SPELL_FOCUS && go->GetGOInfo()->spellFocus.focusId == info->RequiresSpellFocus)
+                data = true;
+            else if (!(mask & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_GAMEOBJECT_MASK)) && !entryMatch)
+                return -1;
+        }
+
+        int32 score = data ? SCORE_DATA : 0;
+        if (IsOpenObjectiveOfItemQuest(bot, item->GetEntry(), candidate))
+            score += SCORE_OBJECTIVE;
+        if (ItemOfLoggedQuest(bot, item->GetEntry()))
+            score += SCORE_LOGGED;
+        return score;
+    }
+
+    // The quest items qitem chooses from: the one named, else every usable quest item whose quest still needs it, one per item kind.
+    std::vector<Item*> UsableQuestItems(Player* bot)
+    {
+        std::vector<Item*> items;
+        std::vector<uint32> seen;
         for (Item* item : BagItems(bot))
         {
-            if (!IsQuestUseItem(bot, item))
+            if (std::find(seen.begin(), seen.end(), item->GetEntry()) != seen.end())
                 continue;
+            if (!IsQuestUseItem(bot, item) || !ItemStillNeeded(bot, item->GetEntry()))
+                continue;
+            seen.push_back(item->GetEntry());
+            items.push_back(item);
+        }
+        return items;
+    }
+
+    struct QuestItemPick
+    {
+        Item* item = nullptr;
+        WorldObject* target = nullptr; // nullptr: use the item where the master stands
+        int32 score = -1;
+        float distance = 0.0f;
+    };
+
+    // Keeps the better of two picks: higher score, then nearer.
+    void KeepBetter(QuestItemPick& best, QuestItemPick const& candidate)
+    {
+        if (!candidate.item)
+            return;
+        if (!best.item || candidate.score > best.score || (candidate.score == best.score && candidate.distance < best.distance))
+            best = candidate;
+    }
+
+    // The best item for one candidate. With evidenceOnly, a candidate counts only when data or an open quest objective ties it to the item.
+    QuestItemPick PickItemFor(Player* bot, std::vector<Item*> const& items, WorldObject* candidate, WorldObject const* from, bool evidenceOnly)
+    {
+        QuestItemPick best;
+        for (Item* item : items)
+        {
             SpellInfo const* info = sSpellMgr->GetSpellInfo(ItemUseSpell(item->GetTemplate()));
             if (!info)
                 continue;
-            uint32 const mask = info->GetExplicitTargetMask();
-            int32 score = ItemOfLoggedQuest(bot, item->GetEntry()) ? 2 : 0;
-            if (mask & TARGET_FLAG_UNIT_MASK)
-            {
-                if (!SpellFitsUnit(bot, info, target))
-                    continue;
-                score += 4;
-            }
-            else if (target && (mask & TARGET_FLAG_DEST_LOCATION))
-                score += 1;
-            if (score > bestScore)
-            {
-                best = item;
-                bestScore = score;
-            }
+            int32 const score = FitScore(bot, item, info, candidate);
+            if (score < 0 || (evidenceOnly && score < SCORE_OBJECTIVE))
+                continue;
+            QuestItemPick pick;
+            pick.item = item;
+            pick.target = candidate;
+            pick.score = score;
+            pick.distance = from->GetExactDist(candidate);
+            KeepBetter(best, pick);
         }
         return best;
     }
 
-    // The nearest spawned object to a point, for item spells that target an object.
-    GameObject* NearestGameObject(Player* bot, Position const& around)
+    struct CreaturesInRange
     {
-        std::list<GameObject*> objects;
-        float const searchRange = GAMEOBJECT_SEARCH_RANGE + bot->GetDistance(around);
-        Acore::GameObjectInRangeCheck check(around.GetPositionX(), around.GetPositionY(), around.GetPositionZ(), GAMEOBJECT_SEARCH_RANGE);
-        Acore::GameObjectListSearcher<Acore::GameObjectInRangeCheck> searcher(bot, objects, check);
-        Cell::VisitObjects(bot, searcher, searchRange);
-        GameObject* best = nullptr;
-        float bestDist = GAMEOBJECT_SEARCH_RANGE;
-        for (GameObject* go : objects)
+        WorldObject const* center;
+        float range;
+        bool operator()(Unit* unit) const { return unit->IsCreature() && center->IsWithinDistInMap(unit, range); }
+    };
+
+    std::vector<WorldObject*> NearbyCandidates(WorldObject* center, float range, bool creatures, bool objects)
+    {
+        std::vector<WorldObject*> result;
+        if (creatures)
         {
-            if (!go || !go->isSpawned() || go->GetGoType() == GAMEOBJECT_TYPE_TRANSPORT || go->GetGoType() == GAMEOBJECT_TYPE_MO_TRANSPORT)
+            std::list<Unit*> units;
+            CreaturesInRange check{ center, range };
+            Acore::UnitListSearcher<CreaturesInRange> searcher(center, units, check);
+            Cell::VisitObjects(center, searcher, range);
+            for (Unit* unit : units)
+                result.push_back(unit);
+        }
+        if (objects)
+        {
+            std::list<GameObject*> gos;
+            Acore::GameObjectInRangeCheck check(center->GetPositionX(), center->GetPositionY(), center->GetPositionZ(), range);
+            Acore::GameObjectListSearcher<Acore::GameObjectInRangeCheck> searcher(center, gos, check);
+            Cell::VisitObjects(center, searcher, range);
+            for (GameObject* go : gos)
+                if (go && go->isSpawned() && go->GetGoType() != GAMEOBJECT_TYPE_TRANSPORT && go->GetGoType() != GAMEOBJECT_TYPE_MO_TRANSPORT)
+                    result.push_back(go);
+        }
+        return result;
+    }
+
+    // The master targets a creature: the item that fits it best, or an object item for the best object within GAMEOBJECT_SEARCH_RANGE of it. The targeted creature wins a tie.
+    QuestItemPick PickForTarget(Player* bot, std::vector<Item*> const& items, Unit* target)
+    {
+        QuestItemPick best = PickItemFor(bot, items, target, target, false);
+        if (best.item)
+            best.score += 1;
+        for (WorldObject* go : NearbyCandidates(target, GAMEOBJECT_SEARCH_RANGE, false, true))
+            KeepBetter(best, PickItemFor(bot, items, go, target, false));
+        return best;
+    }
+
+    // Nothing targeted: the best creature or object within QITEM_SEARCH_RANGE of the master that data or an open objective ties to one of the items; else an item whose spell is limited to an area the master stands in, used where he stands.
+    QuestItemPick PickNearMaster(Player* bot, Player* master, std::vector<Item*> const& items)
+    {
+        QuestItemPick best;
+        for (WorldObject* candidate : NearbyCandidates(master, QITEM_SEARCH_RANGE, true, true))
+            KeepBetter(best, PickItemFor(bot, items, candidate, master, true));
+        if (best.item)
+            return best;
+
+        uint32 zoneId = 0;
+        uint32 areaId = 0;
+        master->GetZoneAndAreaId(zoneId, areaId);
+        for (Item* item : items)
+        {
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(ItemUseSpell(item->GetTemplate()));
+            if (!info || info->AreaGroupId <= 0 || (info->GetExplicitTargetMask() & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_GAMEOBJECT_MASK)))
                 continue;
-            float const dist = go->GetExactDist(&around);
-            if (dist < bestDist)
-            {
-                best = go;
-                bestDist = dist;
-            }
+            if (info->CheckLocation(master->GetMapId(), zoneId, areaId, bot) != SPELL_CAST_OK)
+                continue;
+            QuestItemPick pick;
+            pick.item = item;
+            pick.score = ItemOfLoggedQuest(bot, item->GetEntry()) ? SCORE_LOGGED : 0;
+            KeepBetter(best, pick);
         }
         return best;
+    }
+
+    ObjectGuid GetSharedPick(ObjectGuid master)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = sharedPicks.find(master);
+        if (it == sharedPicks.end())
+            return ObjectGuid::Empty;
+        if (getMSTimeDiff(it->second.timeMs, getMSTime()) > SHARED_PICK_MS)
+        {
+            sharedPicks.erase(it);
+            return ObjectGuid::Empty;
+        }
+        return it->second.target;
+    }
+
+    void SetSharedPick(ObjectGuid master, ObjectGuid target)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        sharedPicks[master] = SharedPick{ target, getMSTime() };
     }
 
     // Uses the item through the client's use-item packet, so item scripts and the core's checks run as for a player.
@@ -845,11 +1107,13 @@ namespace
                 return false;
             }
 
+            // A creature the master targets is the target; a player (himself, a bot, anyone) or nothing means "find it near me".
             Unit* target = master->GetSelectedUnit();
-            if (target && (!target->IsInWorld() || target->GetMapId() != bot->GetMapId()))
+            if (target && (!target->IsInWorld() || target->GetMapId() != bot->GetMapId() || target->IsPlayer()))
                 target = nullptr;
 
-            Item* item = nullptr;
+            std::vector<Item*> items;
+            Item* named = nullptr;
             std::string const name = Trim(event.getParam());
             if (!name.empty())
             {
@@ -859,16 +1123,55 @@ namespace
                     botAI->TellMaster("I do not have " + name + ".");
                     return false;
                 }
-                item = found.front();
+                named = found.front();
+                items.push_back(named);
             }
             else
-                item = PickQuestItem(bot, target);
-
-            if (!item)
+                items = UsableQuestItems(bot);
+            if (items.empty())
             {
-                botAI->TellMaster(target ? "I have no quest item that works on that target." : "I have no quest item to use. Target something first.");
+                botAI->TellMaster("I have no quest item to use.");
                 return false;
             }
+
+            QuestItemPick pick;
+            if (target)
+                pick = PickForTarget(bot, items, target);
+            else
+            {
+                // Another bot of this master already picked a target: use the same one when one of this bot's items fits it.
+                ObjectGuid const shared = GetSharedPick(master->GetGUID());
+                WorldObject* sharedTarget = nullptr;
+                if (shared.IsUnit())
+                    sharedTarget = ObjectAccessor::GetCreature(*master, shared);
+                else if (shared.IsGameObject())
+                    sharedTarget = ObjectAccessor::GetGameObject(*master, shared);
+                if (sharedTarget && sharedTarget->IsInWorld() && sharedTarget->GetMapId() == bot->GetMapId())
+                    pick = PickItemFor(bot, items, sharedTarget, master, true);
+                if (!pick.item)
+                {
+                    pick = PickNearMaster(bot, master, items);
+                    if (pick.item && pick.target)
+                        SetSharedPick(master->GetGUID(), pick.target->GetGUID());
+                }
+                // A named item with no target and nothing found: use it where the master stands, as before.
+                if (!pick.item && named)
+                {
+                    SpellInfo const* namedInfo = sSpellMgr->GetSpellInfo(ItemUseSpell(named->GetTemplate()));
+                    if (namedInfo && !(namedInfo->GetExplicitTargetMask() & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_GAMEOBJECT_MASK)))
+                        pick.item = named;
+                }
+            }
+
+            if (!pick.item)
+            {
+                if (target)
+                    botAI->TellMaster(named ? ChatHelper::FormatItem(named->GetTemplate()) + " does not work on that target." : "I have no quest item that works on that target.");
+                else
+                    botAI->TellMaster(named ? "I see nothing within 8 yards of you to use " + ChatHelper::FormatItem(named->GetTemplate()) + " on." : "I see nothing within 8 yards of you to use a quest item on.");
+                return false;
+            }
+            Item* item = pick.item;
             uint32 const spellId = ItemUseSpell(item->GetTemplate());
             SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
             if (!info)
@@ -882,39 +1185,24 @@ namespace
             job.item = item->GetGUID();
             job.spellId = spellId;
             job.startMs = getMSTime();
+            Unit* unitTarget = pick.target ? pick.target->ToUnit() : nullptr;
+            GameObject* goTarget = pick.target ? pick.target->ToGameObject() : nullptr;
             uint32 const mask = info->GetExplicitTargetMask();
-            if (mask & TARGET_FLAG_UNIT_MASK)
+            if (mask & TARGET_FLAG_DEST_LOCATION && !(mask & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_GAMEOBJECT_MASK)))
             {
-                if (!target)
-                {
-                    botAI->TellMaster("Target what I should use " + ChatHelper::FormatItem(item->GetTemplate()) + " on first.");
-                    return false;
-                }
-                job.unitTarget = target->GetGUID();
-            }
-            else if (mask & TARGET_FLAG_DEST_LOCATION)
-            {
-                job.dest = target ? target->GetPosition() : master->GetPosition();
+                job.dest = pick.target ? pick.target->GetPosition() : master->GetPosition();
                 job.destIsSpellTarget = true;
             }
-            else if (mask & TARGET_FLAG_GAMEOBJECT_MASK)
-            {
-                GameObject* go = NearestGameObject(bot, target ? target->GetPosition() : master->GetPosition());
-                if (!go)
-                {
-                    botAI->TellMaster("I see no object to use " + ChatHelper::FormatItem(item->GetTemplate()) + " on.");
-                    return false;
-                }
-                job.goTarget = go->GetGUID();
-            }
-            else if (target)
-                job.unitTarget = target->GetGUID();
+            else if (unitTarget)
+                job.unitTarget = unitTarget->GetGUID();
+            else if (goTarget)
+                job.goTarget = goTarget->GetGUID();
             else
                 job.dest = master->GetPosition();
 
-            // Assist: take the master's target, without attacking it.
-            if (target)
-                bot->SetSelection(target->GetGUID());
+            // Assist: take the target, without attacking it.
+            if (unitTarget)
+                bot->SetSelection(unitTarget->GetGUID());
             SetJob(bot->GetGUID(), job);
             return true;
         }
