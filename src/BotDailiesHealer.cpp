@@ -6,6 +6,8 @@
  *   - Trigger and action "tofu dailies heal" (ACTION_EMERGENCY + 2): heals the open window's unit with the lower health percent, only while that unit is in combat (after a fight the bot keeps riding). Out of spell range or line of sight it walks there first (mounted if it is); in range it picks the first spell of its class list it can cast (while riding: known, wanted, off cooldown, and affordable, because a mounted player's cast check fails), and only then dismounts (never while flying: playerbots refuses to cast in the air), leaves any form but Tree of Life, re-checks the spell, and casts it. With nothing to cast it stays mounted. Healing a unit that is in combat puts the bot in combat, so it does not remount until the fight is over.
  *   - Multiplier "tofu dailies healer": zeroes stock heals on any unit but the bot itself (CastHealingSpellAction, which HealPartyMemberAction derives from), every group heal (CastAoeHealSpellAction), and stock "reach party member to heal", so the bot's stock healer strategies heal only itself; for REMOUNT_HOLD_MS after its last heal cast it also zeroes the follow mount, so the bot does not remount between heals.
  *
+ * Big boss mode: while TofuBots::Dailies::InBigBossFight (see BotDailiesFollow.cpp), the heal trigger is off and the multiplier zeroes nothing, so the bot's stock healer strategies heal the whole party, group heals included.
+ *
  * Spell names are matched by playerbots' "spell id" value (the bot's highest known rank of that name). Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): PlayerbotAI::CanCastSpell does not reject a target out of range, so range and line of sight are checked here; PlayerbotAI::CastSpell refuses while the bot is flying and does not dismount it.
  */
 
@@ -33,6 +35,8 @@
 #include "Strategy.h"
 #include "Trigger.h"
 
+#include "BotDailiesCommon.h"
+
 #include "DruidAiObjectContext.h"
 #include "PaladinAiObjectContext.h"
 #include "PriestAiObjectContext.h"
@@ -48,6 +52,7 @@
 
 namespace
 {
+    using TofuBots::Dailies::InBigBossFight;
     using TofuBots::DailiesHealer::STRATEGY;
 
     std::string const T_HEAL = "tofu dailies heal";
@@ -332,7 +337,7 @@ namespace
     public:
         TofuDailiesHealTrigger(PlayerbotAI* botAI) : Trigger(botAI, T_HEAL) {}
 
-        bool IsActive() override { return bot && FreeToHeal(bot) && HealTarget(bot, botAI); }
+        bool IsActive() override { return bot && FreeToHeal(bot) && !InBigBossFight(bot) && HealTarget(bot, botAI); }
     };
 
     class TofuDailiesHealAction : public MovementAction
@@ -340,7 +345,7 @@ namespace
     public:
         TofuDailiesHealAction(PlayerbotAI* botAI) : MovementAction(botAI, A_HEAL) {}
 
-        bool isUseful() override { return FreeToHeal(bot) && HealTarget(bot, botAI); }
+        bool isUseful() override { return FreeToHeal(bot) && !InBigBossFight(bot) && HealTarget(bot, botAI); }
 
         bool Execute(Event /*event*/) override
         {
@@ -410,6 +415,9 @@ namespace
 
             std::string const name = action->getName();
             if (name == A_HEAL)
+                return 1.0f;
+            // Against a big boss the stock healer strategies heal the whole party.
+            if (InBigBossFight(bot))
                 return 1.0f;
             if (name == "reach party member to heal")
                 return 0.0f;

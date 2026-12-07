@@ -62,6 +62,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotDailiesCommon.h"
 #include "BotDailiesFollow.h"
 #include "BotDailiesHealer.h"
 #include "BotGathering.h"
@@ -75,6 +76,8 @@
 #include <mutex>
 #include <string>
 #include <tuple>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace
@@ -239,6 +242,46 @@ namespace
     bool IsBigBoss(Unit* unit)
     {
         return IsElite(unit) && unit->GetLevel() > settings.bigBossLevel;
+    }
+
+    // Big boss mode for dailies follow and dailies healer (TofuBots::Dailies::InBigBossFight).
+    constexpr float BIG_BOSS_RANGE = 100.0f;
+    constexpr uint32 BIG_BOSS_CACHE_MS = 500;
+
+    std::mutex bigBossLock;
+    std::unordered_map<uint64, std::pair<uint32, bool>> bigBossCache;   // raw bot GUID to (getMSTime of the check, result)
+
+    bool FightsBigBoss(Unit* unit)
+    {
+        Unit* victim = unit->GetVictim();
+        if (victim && victim->IsAlive() && IsBigBoss(victim))
+            return true;
+        for (Unit* attacker : unit->getAttackers())
+            if (attacker && attacker->IsAlive() && IsBigBoss(attacker))
+                return true;
+        return false;
+    }
+
+    bool CheckBigBossFight(Player* bot)
+    {
+        if (FightsBigBoss(bot))
+            return true;
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+            if (Player* master = botAI->GetMaster())
+                if (master != bot && master->IsInWorld() && master->IsInMap(bot) && bot->IsWithinDistInMap(master, BIG_BOSS_RANGE) && FightsBigBoss(master))
+                    return true;
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == bot || !member->IsInWorld() || !member->IsInMap(bot) || !bot->IsWithinDistInMap(member, BIG_BOSS_RANGE))
+                continue;
+            if (FightsBigBoss(member))
+                return true;
+        }
+        return false;
     }
 
     // Unholy aoe: the enemy with the most current health within the aoe range of a non-elite current target (the target included), while the pack is big enough for aoe. The group kills the current target first, so diseases spread from the last one to die.
@@ -1591,6 +1634,36 @@ private:
     bool registered = false;
     bool appended = false;
 };
+
+namespace TofuBots::Dailies
+{
+    bool IsBigBoss(Unit* unit)
+    {
+        return ::IsBigBoss(unit);
+    }
+
+    bool InBigBossFight(Player* bot)
+    {
+        if (!bot)
+            return false;
+        uint64 const key = bot->GetGUID().GetRawValue();
+        uint32 const now = getMSTime();
+        {
+            std::lock_guard<std::mutex> guard(bigBossLock);
+            auto it = bigBossCache.find(key);
+            if (it != bigBossCache.end() && getMSTimeDiff(it->second.first, now) < BIG_BOSS_CACHE_MS)
+                return it->second.second;
+        }
+        bool const result = CheckBigBossFight(bot);
+        std::lock_guard<std::mutex> guard(bigBossLock);
+        bigBossCache[key] = { now, result };
+        // Entries of bots that logged out are dropped once stale.
+        if (bigBossCache.size() > 256)
+            for (auto it = bigBossCache.begin(); it != bigBossCache.end();)
+                it = getMSTimeDiff(it->second.first, now) >= BIG_BOSS_CACHE_MS ? bigBossCache.erase(it) : std::next(it);
+        return result;
+    }
+}
 
 void AddSC_tofubots_dailies()
 {

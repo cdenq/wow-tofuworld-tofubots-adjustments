@@ -6,6 +6,7 @@
  *   - Never starts a fight: multiplier "tofu dailies follow" zeroes the stock actions that choose a target (dps assist, dps aoe, tank assist, attack anything, attack enemy player) and the dailies death knight pulls and engage at all times, and out of combat every other AttackAction but its own defend (attack my target, melee) and every spell cast on another unit that is hostile or in combat (so it never heals or buffs its way into its master's fight).
  *   - Keeps riding when attacked: while mounted (or in a druid travel or flight form, which stock mounting gives druid bots when the master flies), the multiplier also zeroes stock "check mount state" (which dismounts a bot whose master is on foot or that has a target close by), every AttackAction, every spell cast, and the stock reach actions.
  *   - Takes off and lands with its master: trigger and action "tofu dailies follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air. Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off.
+ *   - Big boss mode: while TofuBots::Dailies::InBigBossFight (a living elite above TofuBotsAdjustments.Dailies.BigBossLevel is fighting the bot, its master, or a group member nearby), the multiplier zeroes nothing and the mount trigger is off, so the bot's own class and spec strategies fight as they would without dailies (stock "check mount state" dismounts it); afterwards it is back to follow mode and mounts once combat ends. Ordinary bosses (elites at or below BigBossLevel) stay in follow mode.
  *   - Fights back on foot: in combat, unmounted, with no current target, trigger "tofu dailies follow defend" targets the nearest living attacker of the bot (Unit::getAttackers) with action "tofu dailies follow defend", an AttackAction; from then on its class strategies (heals included) run as usual. When combat ends it mounts again on the next check.
  *
  * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): Engine::DoNextAction applies every multiplier of every strategy in the engine to each action, after isUseful and before isPossible, and skips an action whose relevance becomes 0; stock CheckMountStateAction::isUseful has no side effects, but CastSpellAction::isUseful for the stock "mount" action dismounts a bot in combat (no stock strategy pushes that action); LootAction::Execute removes the bot's mount aura before it loots.
@@ -46,6 +47,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotDailiesCommon.h"
 #include "BotFollowCommon.h"
 #include "BotMountPick.h"
 
@@ -57,6 +59,7 @@
 namespace
 {
     using TofuBots::DailiesFollow::STRATEGY;
+    using TofuBots::Dailies::InBigBossFight;
     using TofuBots::FollowCommon::MountNow;
     using TofuBots::FollowCommon::MountToCast;
     using TofuBots::FollowCommon::NearestAttacker;
@@ -144,7 +147,7 @@ namespace
     public:
         TofuFollowMountTrigger(PlayerbotAI* botAI) : Trigger(botAI, T_MOUNT, MOUNT_CHECK_INTERVAL_MS) {}
 
-        bool IsActive() override { return bot && MountToCast(bot, botAI, WAIT_FOR_LOOT, nullptr) != 0; }
+        bool IsActive() override { return bot && MountToCast(bot, botAI, WAIT_FOR_LOOT, nullptr) != 0 && !InBigBossFight(bot); }
     };
 
     class TofuFollowFlyTrigger : public Trigger
@@ -178,7 +181,7 @@ namespace
     public:
         TofuFollowMountAction(PlayerbotAI* botAI) : Action(botAI, A_MOUNT) {}
 
-        bool isUseful() override { return MountToCast(bot, botAI, WAIT_FOR_LOOT, nullptr) != 0; }
+        bool isUseful() override { return MountToCast(bot, botAI, WAIT_FOR_LOOT, nullptr) != 0 && !InBigBossFight(bot); }
 
         bool Execute(Event /*event*/) override
         {
@@ -249,6 +252,9 @@ namespace
 
             std::string const name = action->getName();
             if (name == A_MOUNT || name == A_DEFEND || name == A_FLY)
+                return 1.0f;
+            // Against a big boss the bot fights with its normal strategies.
+            if (InBigBossFight(bot))
                 return 1.0f;
             if (NEVER.count(name))
                 return 0.0f;
