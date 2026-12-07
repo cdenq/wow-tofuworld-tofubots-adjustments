@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments, dailies (Tofu Worldview): helpers BotDailies.cpp shares with the dailies follow and dailies healer strategies (defined in BotDailies.cpp, which reads the TofuBotsAdjustments.Dailies.* keys).
+ * mod-tofubots-adjustments, dailies (Tofu Worldview): helpers BotDailies.cpp shares with the passive follow strategy (defined in BotDailies.cpp, which reads the TofuBotsAdjustments.Dailies.* keys).
  */
 
 #ifndef TOFUBOTS_DAILIES_COMMON_H

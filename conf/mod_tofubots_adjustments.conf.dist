@@ -232,8 +232,8 @@ TofuBotsAdjustments.Questing.Enable = 0
 ################################################################################
 # Dailies
 #
-# Daily-quest strategies for a player's own bots of every class (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The bot's master whispers "dailies" to toggle it; the toggle is kept per character and re-applied every 2 seconds after playerbots resets its strategies.
-# By class and the talent tree with the most points: a death knight with a variant for its tree runs it ("dailies frost", "dailies unholy"); a healer spec (Discipline or Holy priest, Restoration druid, Restoration shaman, Holy paladin) runs "passive follow" plus "dailies healer": it tags along the same way, but heals the tank (the group's Main Tank, else the first group member with a tank spec) at or below HealerTankHealthPct while the tank is within HealerRange yards of you, and itself at or below the same percent, up to HealerStopHealthPct, dismounting to cast and walking into range if needed, and never heals anyone else; every other bot (Blood death knights included) runs "passive follow": it stays on its fastest mount (a flyer where it can fly), follows, never starts a fight, and fights back with its class strategies only when attacked on foot, then mounts again (druids use their flight forms or Travel Form like mounts, and both kinds take off and land with you). Against a big boss (elite above BigBossLevel) fighting the bot, you, or a group member nearby, "passive follow" and "dailies healer" bots fight and heal with their normal class and spec strategies until it is over.
+# Daily-quest strategies for a player's own bots of every class (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The bot's master whispers "dailies" to toggle it, or "passive follow" for passive follow; the toggles are kept per character and re-applied every 2 seconds after playerbots resets its strategies. Dailies, passive follow, and gathering are exclusive: turning one on turns the others off.
+# By class and the talent tree with the most points: a death knight with a variant for its tree runs it ("dailies frost", "dailies unholy"); every other bot (healer specs and Blood death knights included) keeps its stock class and spec strategies (it assists, attacks, heals the group at the stock thresholds, and mounts and dismounts with you as usual) and gets "dailies assist": in grind mode (the stock "grind" strategy you set) it attacks the nearest quest target out of combat and opens once on a quest target out of melee range with a ranged class spell (Heroic Throw or its ranged weapon, Avenger's Shield, Exorcism, Shadow Word: Pain, Flame Shock, Frostbolt, Shadow Bolt, Faerie Fire (Feral) or Moonfire, Arcane Shot, Death Grip, and the like), and it takes off and lands with you. "passive follow" (any class): stays on its fastest mount (a flyer where it can fly), follows, never starts a fight, and fights back with its class strategies only when it is on foot in combat, then mounts again (druids use their flight forms or Travel Form like mounts); against a big boss (elite above BigBossLevel) fighting the bot, you, or a group member nearby, it fights with its normal class and spec strategies until it is over.
 # Every death knight variant: Unholy Presence always, Mind Freeze, Anti-Magic Shell or Icebound Fortitude at DefensiveHealthPct, Raise Dead and Death Pact at DeathPactHealthPct, Horn of Winter, Blood Tap only when a rune spell lacks its rune, Deathchill before Icy Touch, Howling Blast, and Frost Strike, and in grind mode (the stock "grind" strategy you set) Death Grip, Dark Command, or Icy Touch on quest targets out of melee range.
 # Modes by the current target: big boss (elite above BigBossLevel), boss (elite at or below it), aoe (3 or more enemies within 8 yards of a non-elite target), single target. "dailies unholy" spreads diseases with Pestilence in aoe and, while its master is dead, one Unholy dailies bot of the group tanks in Frost Presence.
 # Dailies bots of one group do not stack Mind Freeze, Death Grip, or Dark Command on the same target.
@@ -250,7 +250,7 @@ TofuBotsAdjustments.Dailies.Enable = 0
 
 #
 #    TofuBotsAdjustments.Dailies.BigBossLevel
-#        Description: An elite target above this level is a big boss; an elite at or below it is a boss. "passive follow" and "dailies healer" bots fight big bosses with their normal strategies and stay passive against bosses.
+#        Description: An elite target above this level is a big boss; an elite at or below it is a boss. "passive follow" bots fight big bosses with their normal strategies and stay passive against bosses.
 #        Default:     78
 
 TofuBotsAdjustments.Dailies.BigBossLevel = 78
@@ -276,32 +276,11 @@ TofuBotsAdjustments.Dailies.DefensiveHealthPct = 50
 
 TofuBotsAdjustments.Dailies.DeathPactHealthPct = 20
 
-#
-#    TofuBotsAdjustments.Dailies.HealerTankHealthPct
-#        Description: Health percent at or below which a "dailies healer" bot starts healing the tank (and itself).
-#        Default:     55
-
-TofuBotsAdjustments.Dailies.HealerTankHealthPct = 55
-
-#
-#    TofuBotsAdjustments.Dailies.HealerStopHealthPct
-#        Description: Health percent at or above which a "dailies healer" bot stops healing the tank (or itself) and goes back to following. Never below HealerTankHealthPct.
-#        Default:     80
-
-TofuBotsAdjustments.Dailies.HealerStopHealthPct = 80
-
-#
-#    TofuBotsAdjustments.Dailies.HealerRange
-#        Description: Yards from the master within which a "dailies healer" bot heals the tank (the master himself always counts).
-#        Default:     40
-
-TofuBotsAdjustments.Dailies.HealerRange = 40
-
 
 ################################################################################
 # Gathering
 #
-# Strategies for a player's own paladin bots on gathering trips (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The master whispers "gathering defensive", "gathering aggressive", or "gathering off" ("gathering" alone reports); the choice is kept per character and re-applied every 2 seconds after playerbots resets its strategies. Gathering and dailies are exclusive: turning one on turns the other off.
+# Strategies for a player's own paladin bots on gathering trips (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The master whispers "gathering defensive", "gathering aggressive", or "gathering off" ("gathering" alone reports); the choice is kept per character and re-applied every 2 seconds after playerbots resets its strategies. Gathering, dailies, and passive follow are exclusive: turning one on turns the others off.
 # Both: the bot mounts at once out of combat (instant, a flyer where it can fly), stays mounted when you dismount, never loots (you skin), keeps Crusader Aura up while riding, and fights with its stock spec strategy.
 # "gathering defensive": stays mounted and follows, in combat too. It gets off only when it is knocked off in a fight, or when you are in combat and not mounted (a mount, Flight Form, or Swift Flight Form count as mounted); then it takes the mobs off you and your group like a tank (Righteous Fury, tank assist, Hand of Reckoning, Righteous Defense) in Devotion Aura. It never eats or drinks.
 # "gathering aggressive": while it has the stock "follow" strategy (and not "passive"), it looks for skinnable non-elite mobs within SearchRange yards of itself, rides to the first, and tags as many as it can (Exorcism first, then Hand of Reckoning, Avenger's Shield, Holy Shock, a Judgement, else one melee swing) without taking any of them past its leash (the core's CreatureLeashRadius in worldserver.conf, minus LeashMargin); then it fights them all together in Retribution Aura. Otherwise it mounts and follows.
