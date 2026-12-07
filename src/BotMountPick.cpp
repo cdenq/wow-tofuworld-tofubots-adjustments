@@ -6,6 +6,7 @@
 
 #include "BattlefieldMgr.h"
 #include "DBCStores.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotSpellRepository.h"
 #include "SpellInfo.h"
@@ -23,6 +24,8 @@ namespace
     constexpr uint32 SCALING_FLYER_BASES[] = { 47977, 48025, 54729, 71342, 72286, 74856, 75614, 75973 };
     // Of those, the ones with no ground variant.
     constexpr uint32 SCALING_FLYING_ONLY_BASES[] = { 54729, 74856, 75973 };
+    // mod-retail-pets' script on retail flyers (its own Whoofle, Dark Phoenix, and shop mounts, and mod-retail-collection's 693 flyers): the summon spell is a +100% ground mount, and while it is up the script gives the rider server-only flight aura 90230 (+150%, riding 225) or 90231 (+280%, riding 300) where a stock flyer could be summoned, so the spell itself carries no flight-speed effect.
+    constexpr char const* RETAIL_FLYER_SCRIPT = "spell_retail_pets_flyer";
     constexpr uint32 RIDING_EXPERT = 225;
     constexpr uint32 RIDING_ARTISAN = 300;
     constexpr uint32 RIDING_JOURNEYMAN = 150;
@@ -42,6 +45,16 @@ namespace
             if (info->Effects[i].Effect == SPELL_EFFECT_APPLY_AURA && info->Effects[i].ApplyAuraName == type)
                 speed = std::max(speed, info->Effects[i].BasePoints + 1);
         return speed;
+    }
+
+    // Whether spell_script_names gives this spell the retail flyer script.
+    bool IsRetailFlyer(uint32 spellId)
+    {
+        SpellScriptsBounds const bounds = sObjectMgr->GetSpellScriptsBounds(spellId);
+        for (auto itr = bounds.first; itr != bounds.second; ++itr)
+            if (sObjectMgr->GetScriptName(itr->second) == RETAIL_FLYER_SCRIPT)
+                return true;
+        return false;
     }
 
     void Consider(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer)
@@ -112,8 +125,18 @@ namespace TofuBots::MountPick
                 continue;
             }
 
-            int32 const flightSpeed = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED);
             int32 const groundSpeed = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED);
+
+            // A retail flyer flies with riding 225 or more (rank as its flight aura: 280 at 300, else 150) and walks at its ground speed.
+            if (IsRetailFlyer(spellId))
+            {
+                if (ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info))
+                    Consider(flyer, spellId, ridingSkill >= RIDING_ARTISAN ? 280 : 150, true);
+                Consider(ground, spellId, groundSpeed, true);
+                continue;
+            }
+
+            int32 const flightSpeed = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED);
             if (flightSpeed > 0)
             {
                 if (CanFlyHere(bot, info))
