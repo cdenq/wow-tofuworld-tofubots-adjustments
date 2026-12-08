@@ -10,6 +10,8 @@ void AddSC_tofubots_questing();
 void AddSC_tofubots_dailies();
 void AddSC_tofubots_gathering();
 void AddSC_tofubots_toggles();
+void AddSC_tofubots_channel();
+void AddSC_tofubots_quest_tally();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -21,4 +23,6 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_dailies();
     AddSC_tofubots_gathering();
     AddSC_tofubots_toggles();
+    AddSC_tofubots_channel();
+    AddSC_tofubots_quest_tally();
 }

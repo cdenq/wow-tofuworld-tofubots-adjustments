@@ -61,11 +61,24 @@ Questing commands for a player's own bots, whispered by the bot's master. Random
 - `ride`: the bot walks to your target and clicks it, which seats it in a vehicle or triggers a quest NPC's click (summoned vehicles included). When you target a player (the bot itself, another bot, or anyone) or nothing, each bot takes the nearest non-hostile creature to itself, within 40 yards, that it could get on (a click-to-ride NPC with spell click data, or a vehicle with a free seat, which can be your own vehicle). So whispering `ride` to one targeted bot seats that bot on the vehicle nearest to it, and `ride` in party chat with no target seats every bot on its nearest one. Stock `enter vehicle` works only within 5 yards and only on creatures that are vehicles; stock `leave vehicle` stays the way out.
 - `vcast <spell name | 1-6 | spell ID or link>`: the bot casts a spell of the vehicle it sits in, by name, by bar slot, or by spell ID, on your target (ground spells at the target's position). Stock `cast` searches only the bot's own spellbook. `vcast ?` whispers the vehicle's spells as links: `Vehicle spells (<vehicle>): 1 <link> 2 <link> ...`. A bot also whispers that line on its own once when it takes a vehicle seat that can cast (again after it changes vehicle).
 - `qitem [item]`: the bot takes your target without attacking it, walks into range and line of sight, stops, and uses the quest item on it. With no item named it picks the quest item that fits the target best: first by data that names the target (the spell's `conditions` rows, source type 17 with the target as condition target 1, or source type 13 for nearby-entry targets, and the spell focus), then by the target being an unfinished objective of the item's own quest, then by the item belonging to a quest in its log; items whose quests are all finished are skipped. With nothing targeted, or a player targeted, the bot looks within 8 yards of you for a creature or object that data or an unfinished objective ties to one of its quest items (the best tie first, then the nearest to you), else uses an item whose spell is limited to an area you stand in where you stand; your other bots that give the same command within 3 seconds use the same target when one of their items fits it. Ground-targeted items land at the target's position; items that target an object use the best-fitting object within 15 yards of the target. Stock `use` checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail without a message. A walk that does not finish in 30 seconds is given up. `qitem ?` whispers one line per usable quest item kind in its bags, `Quest item: <link>x<count>`: the items `qitem` picks from.
-- `qsync`: the bot accepts every quest in your log that the core says it could take normally (`CanTakeQuest`, `CanAddQuest`; auto-complete quests are left out), through `Player::AddQuest`, which gives the quest's starting item as an NPC accept does. It then raises its kill, object, and exploration counts toward yours, holding back one step where a copy would make the quest complete. It never completes or turns in a quest and creates no quest items.
+- `qsync`: the quest check (needs the quest tally): compares every bot of yours in your group with your quest log and posts, per quest you have that a bot lacks, what that bot must do to catch up: turn in or finish the earlier quest of the chain it holds, pick up the first quest of the chain it can take (with the giver and the quest's zone), reach the quest's level, or make room in its log. Quests a bot has that you do not are listed as extra, then `Quest check: x/y bots match your quest log.` It changes nothing, and runs once however many bots hear it.
+- `qnpc`: target a quest giver; the bot walks to it, turns in every quest it has complete there, then accepts there the quests you have in your log or have turned in (any quest it can take when you are not on its map), through the same packets a player's client sends, so the giver's scripts run. Each bot says what it did (`At <giver>: turned in ...; accepted ...`); with the quest tally on, a summary counts the bots that got it done within 45 seconds.
 - Vehicle follow (automatic): a bot driving a vehicle drives the vehicle after you, or after your vehicle (`MoveFollow` on the vehicle). Stock follow moves the bot's body, not the vehicle.
 - Vehicle spell mirror (automatic, `AllSpellScript::OnSpellCast`): when you cast a spell from a vehicle you drive, each of your bots in another vehicle with the same spell ID casts it on the same target or position on its next tick. Bots in your own vehicle and bots whose vehicle lacks the spell are skipped.
 - No playerbots edit: the strategy `tofu questing`, its triggers, and its actions are registered into the ten class registries at the first world tick (when the key is 1 at start) and `+tofu questing` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
-- Startup log line: `TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync, vehicle follow, vehicle spell mirror, vehicle spell list).`
+- Startup log line: `TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync quest check, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).`
+
+### Playerbots channel (`src/BotChannel.cpp`, keys `TofuBotsAdjustments.Channel.*`)
+
+A player's own bots report to him in a chat channel (`Playerbots` by default) instead of whispering. The playerbots fork (Tofu Worldview) offers every message a bot would whisper to its master, and its grouped error lines, to `TofuBotChannel`'s handlers, which this feature sets; lines are sent to their master alone, so another player in the channel sees only his own bots. With `WhisperReplies = 1` a bot answering a whisper command of the last 2 seconds still whispers, because Unbot reads those answers. The master is put in the channel the first time one of his bots has something to say (at least 5 seconds after login, after the client's own rejoin); his client's join and leave packets for the channel are watched, so after `/leave` the bots whisper again until his next login.
+
+- Startup log line: `TofuBotsAdjustments: Playerbots channel enabled (channel 'Playerbots', whisper replies 1).`
+
+### Quest tally (`src/BotQuestTally.cpp`, keys `TofuBotsAdjustments.QuestTally.*`)
+
+When you accept, turn in, or abandon a quest while grouped, a round starts for every bot of yours in your party or raid. Each bot that does the same says so; then one summary line (`Accepted <quest>: 17/20.`, `Turned in ...`, `Abandoned ...`) and a `Failed:` line with the names of the rest. Bots whose class or race can never take the quest are left out of the count. With `MirrorAccept = 1`, 1.5 seconds after your accept every bot still without the quest gets it from the server as a share would give it. Turn-ins and abandons are done by mod-autonomous-altbots multibox; the tally counts them. `qsync` and `qnpc` report here too.
+
+- Startup log line: `TofuBotsAdjustments: quest tally enabled (mirror accept 1, wait 5 s).`
 
 ### Dailies (`src/BotDailies.cpp`, keys `TofuBotsAdjustments.Dailies.*`)
 
@@ -153,6 +166,22 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 |---|---|---|
 | `TofuBotsAdjustments.Questing.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 stops it at once |
 
+### Playerbots channel
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Channel.Enable` | 0 | Bots report in the channel instead of whispering |
+| `TofuBotsAdjustments.Channel.Name` | Playerbots | The channel's name |
+| `TofuBotsAdjustments.Channel.WhisperReplies` | 1 | Answers to whisper commands stay whispers (Unbot reads them) |
+
+### Quest tally
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.QuestTally.Enable` | 0 | Quest rounds, the `qsync` quest check, and `qnpc` summaries |
+| `TofuBotsAdjustments.QuestTally.MirrorAccept` | 0 | Give bots your accepted quest from the server 1.5 seconds after you accept it |
+| `TofuBotsAdjustments.QuestTally.WaitSeconds` | 5 | Seconds a round waits before it names the bots that did not follow |
+
 ### Dailies
 
 | Key | Default | Meaning |
@@ -190,6 +219,7 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type, own-bot test).
 - `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotPassiveFollow.cpp` holds the `passive follow` strategy and the take-off and landing step `dailies assist` also uses, `src/BotDailiesCommon.h` the big boss test it shares with `src/BotDailies.cpp`, `src/BotMountPick.cpp` the mount choice and cast shared by bot mount, `passive follow`, and gathering, `src/BotFollowCommon.cpp` the mount and attacker helpers shared by `passive follow` and gathering, and `src/BotGathering.cpp` the gathering strategies.
+- `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.

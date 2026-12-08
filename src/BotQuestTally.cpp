@@ -1,0 +1,846 @@
+/*
+ * mod-tofubots-adjustments, quest tally (Tofu Worldview): bookkeeping of a real player's quests against his own bots (altbots, class bots, and autonomous alts grouped with him; never random bots or selfbots), posted in the Playerbots channel (BotChannel.cpp).
+ *
+ * Rounds: when the master accepts, turns in, or abandons a quest, a round starts for every own bot of his in his party or raid (any map). Each bot that does the same says so (its own line), and when the round closes one summary line with the count of bots that did it out of the bots that could, plus a "Failed:" line naming the rest.
+ *   accept    with QuestTally.MirrorAccept = 1, 1.5 s after the master's accept every bot still without the quest gets it from the server as a share would give it (AddQuestAndCheckCompletion with the master as giver, the starter item of an item-started quest, the quest's source spell). Bots that already got it (stock playerbots copying his accept at the NPC, Jamba sharing) count as done. Without MirrorAccept the round only watches for QuestTally.WaitSeconds.
+ *   turn in   done when the bot no longer has the quest in its log (mod-autonomous-altbots multibox turns it in and says "Turned in ..."); failed when it never had it or still has it after WaitSeconds.
+ *   abandon   counts only bots that had the quest; done when it is gone from the log (multibox abandons it).
+ *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, failed when it gives up or after GiverTimeoutMs.
+ * Bots whose class or race can never take the quest are left out of the count and named in the summary as such.
+ *
+ * Quest check (qsync): compares each own bot's quest log with the master's and posts, per quest he has that a bot lacks, what that bot must do to catch up: turn in or finish the earlier quest of the chain it holds, pick up the first quest of the chain it can take (with the giver's name and the quest's zone), reach the quest's level, or make room in its log. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
+ *
+ * Hooks run on the master's map thread and only queue; rounds and checks run on the world thread at the top of every world update, when no map is updating.
+ */
+
+#include "BotQuestTally.h"
+
+#include "Chat.h"
+#include "Config.h"
+#include "Creature.h"
+#include "DBCStores.h"
+#include "GameObject.h"
+#include "Group.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "QuestDef.h"
+#include "ScriptMgr.h"
+#include "Timer.h"
+
+#include "ChatHelper.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
+
+#include "BotChannel.h"
+#include "TofuBotsCommon.h"
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    constexpr uint32 MIRROR_DELAY_MS = 1500;      // stock playerbots and Jamba get the first go, so giver scripts run for bots at the NPC
+    constexpr uint32 CHECK_REPEAT_MS = 3000;      // one qsync check per master in this time, however many bots heard the command
+    constexpr uint32 GIVER_TIMEOUT_MS = 45000;
+    constexpr int MAX_CHAIN_DEPTH = 8;
+
+    struct Settings
+    {
+        bool enable = false;
+        bool mirrorAccept = false;
+        uint32 waitMs = 5000;
+    };
+
+    Settings settings;
+
+    void LoadSettings()
+    {
+        Settings s;
+        s.enable = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.QuestTally.Enable", false);
+        s.mirrorAccept = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.QuestTally.MirrorAccept", false);
+        s.waitMs = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("TofuBotsAdjustments.QuestTally.WaitSeconds", 5), 1, 60) * IN_MILLISECONDS;
+        settings = s;
+    }
+
+    enum class Kind
+    {
+        Accept,
+        TurnIn,
+        Abandon,
+        Giver
+    };
+
+    enum class BotResult
+    {
+        Pending,
+        Done,
+        Failed,
+        Excluded // class or race can never take the quest; not counted
+    };
+
+    struct BotEntry
+    {
+        ObjectGuid guid;
+        std::string name;
+        bool hadKnown = false; // turn in and abandon: whether "had" was read when the master's hook ran
+        bool had = false;
+        BotResult result = BotResult::Pending;
+    };
+
+    struct Round
+    {
+        Kind kind = Kind::Accept;
+        ObjectGuid master;
+        uint32 questId = 0;
+        uint32 startMs = 0;
+        bool rosterFilled = false;
+        bool mirrored = false;
+        std::vector<BotEntry> bots;
+        // qnpc
+        ObjectGuid giver;
+        std::string giverName;
+    };
+
+    std::mutex lock;
+    std::vector<Round> rounds;
+    // qnpc: the master's open giver round (giver, start) and his bots' reports, kept apart from the rounds so a report never waits on the world thread.
+    std::unordered_map<ObjectGuid, std::pair<ObjectGuid, uint32>> activeGivers;
+    std::unordered_map<ObjectGuid, std::unordered_map<ObjectGuid, bool>> giverReports;
+    std::vector<ObjectGuid> checkRequests;
+    std::unordered_map<ObjectGuid, uint32> lastCheckMs;
+
+    // ---------------------------------------------------------------- helpers
+
+    // Every own bot of the master in his party or raid, on any map.
+    std::vector<Player*> OwnBotsOf(Player* master)
+    {
+        std::vector<Player*> bots;
+        Group* group = master ? master->GetGroup() : nullptr;
+        if (!group)
+            return bots;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == master || !member->IsInWorld() || !TofuBots::IsOwnBot(member))
+                continue;
+            PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+            if (memberAI && memberAI->GetMaster() == master)
+                bots.push_back(member);
+        }
+        return bots;
+    }
+
+    bool InLog(Player* player, uint32 questId)
+    {
+        return player->FindQuestSlot(questId) < MAX_QUEST_LOG_SIZE;
+    }
+
+    bool ClassOrRaceBlocks(Player* bot, Quest const* quest)
+    {
+        return !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false);
+    }
+
+    std::string QuestLink(Quest const* quest)
+    {
+        return ChatHelper::FormatQuest(quest);
+    }
+
+    std::string QuestLink(uint32 questId)
+    {
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        return quest ? QuestLink(quest) : "quest " + std::to_string(questId);
+    }
+
+    std::string ZoneOf(Quest const* quest)
+    {
+        if (quest->GetZoneOrSort() <= 0)
+            return "";
+        AreaTableEntry const* area = sAreaTableStore.LookupEntry(static_cast<uint32>(quest->GetZoneOrSort()));
+        return (area && area->area_name[0] && *area->area_name[0]) ? std::string(area->area_name[0]) : "";
+    }
+
+    // Quest givers and enders by quest, built once on the world thread from the core's relation maps (creature first, then object).
+    struct Givers
+    {
+        std::unordered_map<uint32, uint32> startCreature, endCreature, startObject, endObject, startItem;
+    };
+
+    Givers const& GiverIndex()
+    {
+        static Givers index;
+        static bool built = false;
+        if (built)
+            return index;
+        built = true;
+        for (auto const& [entry, questId] : *sObjectMgr->GetCreatureQuestRelationMap())
+            index.startCreature.emplace(questId, entry);
+        for (auto const& [entry, questId] : *sObjectMgr->GetCreatureQuestInvolvedRelationMap())
+            index.endCreature.emplace(questId, entry);
+        for (auto const& [entry, questId] : *sObjectMgr->GetGOQuestRelationMap())
+            index.startObject.emplace(questId, entry);
+        for (auto const& [entry, questId] : *sObjectMgr->GetGOQuestInvolvedRelationMap())
+            index.endObject.emplace(questId, entry);
+        for (auto const& [itemId, proto] : *sObjectMgr->GetItemTemplateStore())
+            if (proto.StartQuest)
+                index.startItem.emplace(proto.StartQuest, itemId);
+        return index;
+    }
+
+    // " from <giver> (<zone>)" or " to <giver> (<zone>)"; empty when the quest has no known giver.
+    std::string GiverText(Quest const* quest, bool starter)
+    {
+        Givers const& index = GiverIndex();
+        uint32 const questId = quest->GetQuestId();
+        std::string who;
+        auto const& creatures = starter ? index.startCreature : index.endCreature;
+        auto const& objects = starter ? index.startObject : index.endObject;
+        if (auto it = creatures.find(questId); it != creatures.end())
+        {
+            if (CreatureTemplate const* proto = sObjectMgr->GetCreatureTemplate(it->second))
+                who = proto->Name;
+        }
+        else if (auto it2 = objects.find(questId); it2 != objects.end())
+        {
+            if (GameObjectTemplate const* proto = sObjectMgr->GetGameObjectTemplate(it2->second))
+                who = proto->name;
+        }
+        else if (starter)
+        {
+            if (auto it3 = index.startItem.find(questId); it3 != index.startItem.end())
+                if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(it3->second))
+                    return " (starts from " + ChatHelper::FormatItem(proto) + ")";
+        }
+        if (who.empty())
+            return "";
+        std::string const zone = ZoneOf(quest);
+        return std::string(starter ? " from " : " to ") + who + (zone.empty() ? "" : " (" + zone + ")");
+    }
+
+    // Why the bot cannot take the quest now, as a few words.
+    std::string BlockReason(Player* bot, Quest const* quest)
+    {
+        if (ClassOrRaceBlocks(bot, quest))
+            return "wrong class or race";
+        if (!bot->SatisfyQuestStatus(quest, false))
+            return "already has it";
+        if (bot->GetQuestRewardStatus(quest->GetQuestId()) && !quest->IsRepeatable())
+            return "already turned it in";
+        if (!bot->SatisfyQuestLevel(quest, false))
+            return "needs level " + std::to_string(quest->GetMinLevel());
+        if (!bot->SatisfyQuestPreviousQuest(quest, false))
+            return "needs an earlier quest of the chain (whisper qsync)";
+        if (!bot->SatisfyQuestExclusiveGroup(quest, false))
+            return "did another quest of its group";
+        if (!bot->SatisfyQuestNextChain(quest, false) || !bot->SatisfyQuestPrevChain(quest, false) || !bot->SatisfyQuestBreadcrumb(quest, false))
+            return "past this part of the chain";
+        if (!bot->SatisfyQuestSkill(quest, false))
+            return "lacks the profession skill";
+        if (!bot->SatisfyQuestReputation(quest, false))
+            return "lacks the reputation";
+        if (!bot->SatisfyQuestConditions(quest, false))
+            return "does not meet its conditions";
+        if (!bot->SatisfyQuestDay(quest, false) || !bot->SatisfyQuestWeek(quest, false) || !bot->SatisfyQuestMonth(quest, false) || !bot->SatisfyQuestSeasonal(quest, false))
+            return "done for today";
+        if (!bot->SatisfyQuestLog(false))
+            return "quest log full";
+        if (!bot->CanAddQuest(quest, false))
+            return "no bag room for its item";
+        return "cannot take it";
+    }
+
+    // ---------------------------------------------------------------- accept mirror
+
+    void GiveStarterItem(Player* bot, Quest const* quest)
+    {
+        Givers const& index = GiverIndex();
+        auto it = index.startItem.find(quest->GetQuestId());
+        if (it == index.startItem.end() || bot->HasItemCount(it->second, 1, true))
+            return;
+        for (uint32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+            if (quest->RequiredItemId[i] == it->second)
+            {
+                bot->StoreNewItemInBestSlots(it->second, std::max<uint32>(quest->RequiredItemCount[i], 1));
+                return;
+            }
+    }
+
+    // Gives the bot the quest as a share from the master would. World thread.
+    bool MirrorAccept(Player* bot, Player* master, Quest const* quest)
+    {
+        uint32 const questId = quest->GetQuestId();
+        if (bot->GetQuestStatus(questId) != QUEST_STATUS_NONE || quest->IsAutoComplete())
+            return false;
+        if (!bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
+            return false;
+        bot->AddQuestAndCheckCompletion(quest, master);
+        if (bot->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+            return false;
+        GiveStarterItem(bot, quest);
+        if (quest->GetSrcSpell() > 0)
+            bot->CastSpell(bot, quest->GetSrcSpell(), true);
+        return true;
+    }
+
+    // ---------------------------------------------------------------- rounds
+
+    BotEntry EntryFor(Player* bot)
+    {
+        BotEntry entry;
+        entry.guid = bot->GetGUID();
+        entry.name = bot->GetName();
+        return entry;
+    }
+
+    void FillRoster(Round& round, Player* master)
+    {
+        if (round.rosterFilled)
+            return;
+        round.rosterFilled = true;
+        for (Player* bot : OwnBotsOf(master))
+            round.bots.push_back(EntryFor(bot));
+    }
+
+    void QueueRound(Round round)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        rounds.push_back(std::move(round));
+    }
+
+    // The master's hook (his map thread): reads "had" now for bots on his map, so a turn-in or abandon that multibox runs first does not hide it.
+    void StartRound(Kind kind, Player* master, uint32 questId)
+    {
+        Round round;
+        round.kind = kind;
+        round.master = master->GetGUID();
+        round.questId = questId;
+        round.startMs = getMSTime();
+        if (kind == Kind::TurnIn || kind == Kind::Abandon)
+        {
+            round.rosterFilled = true;
+            for (Player* bot : OwnBotsOf(master))
+            {
+                BotEntry entry = EntryFor(bot);
+                if (bot->IsInMap(master))
+                {
+                    entry.hadKnown = true;
+                    entry.had = InLog(bot, questId);
+                }
+                round.bots.push_back(entry);
+            }
+            if (round.bots.empty())
+                return;
+        }
+        QueueRound(std::move(round));
+    }
+
+    // Updates one bot of a quest round; returns its line to say, if any. World thread.
+    std::string Evaluate(Round& round, BotEntry& entry, Player* bot, Player* master, Quest const* quest, bool timeUp)
+    {
+        uint32 const questId = round.questId;
+        if (!entry.hadKnown)
+        {
+            entry.hadKnown = true;
+            entry.had = InLog(bot, questId);
+        }
+        switch (round.kind)
+        {
+            case Kind::Accept:
+            {
+                if (InLog(bot, questId) || (bot->GetQuestRewardStatus(questId) && !quest->IsRepeatable()))
+                {
+                    entry.result = BotResult::Done;
+                    return "";
+                }
+                if (ClassOrRaceBlocks(bot, quest))
+                {
+                    entry.result = BotResult::Excluded;
+                    return "";
+                }
+                if (settings.mirrorAccept && round.mirrored && MirrorAccept(bot, master, quest))
+                {
+                    entry.result = BotResult::Done;
+                    return "Accepted " + QuestLink(quest) + " (synced with you).";
+                }
+                if ((settings.mirrorAccept && round.mirrored) || timeUp)
+                {
+                    entry.result = BotResult::Failed;
+                    return "Could not accept " + QuestLink(quest) + ": " + BlockReason(bot, quest) + ".";
+                }
+                return "";
+            }
+            case Kind::TurnIn:
+            {
+                if (!entry.had)
+                {
+                    if (ClassOrRaceBlocks(bot, quest))
+                    {
+                        entry.result = BotResult::Excluded;
+                        return "";
+                    }
+                    entry.result = BotResult::Failed;
+                    return "I did not have " + QuestLink(quest) + " to turn in.";
+                }
+                if (!InLog(bot, questId))
+                {
+                    entry.result = BotResult::Done;
+                    return "";
+                }
+                if (timeUp)
+                {
+                    entry.result = BotResult::Failed;
+                    return "I still have " + QuestLink(quest) + " after your turn-in.";
+                }
+                return "";
+            }
+            case Kind::Abandon:
+            {
+                if (!entry.had)
+                {
+                    entry.result = BotResult::Excluded;
+                    return "";
+                }
+                if (!InLog(bot, questId))
+                {
+                    entry.result = BotResult::Done;
+                    return "Abandoned " + QuestLink(quest) + ".";
+                }
+                if (timeUp)
+                {
+                    entry.result = BotResult::Failed;
+                    return "I could not abandon " + QuestLink(quest) + ".";
+                }
+                return "";
+            }
+            default:
+                return "";
+        }
+    }
+
+    void PostSummary(Round const& round, Player* master)
+    {
+        uint32 done = 0, counted = 0, excluded = 0;
+        std::vector<std::string> failed;
+        for (BotEntry const& entry : round.bots)
+        {
+            if (entry.result == BotResult::Excluded)
+            {
+                ++excluded;
+                continue;
+            }
+            ++counted;
+            if (entry.result == BotResult::Done)
+                ++done;
+            else
+                failed.push_back(entry.name);
+        }
+
+        std::string verb;
+        std::string what;
+        switch (round.kind)
+        {
+            case Kind::Accept: verb = "Accepted "; break;
+            case Kind::TurnIn: verb = "Turned in "; break;
+            case Kind::Abandon: verb = "Abandoned "; break;
+            case Kind::Giver: verb = "Quest giver "; break;
+        }
+        what = round.kind == Kind::Giver ? round.giverName : QuestLink(round.questId);
+
+        std::string line;
+        if (round.kind == Kind::Abandon && counted == 0)
+            line = verb + what + ": none of your bots had it.";
+        else
+        {
+            line = verb + what + ": " + std::to_string(done) + "/" + std::to_string(counted) + (round.kind == Kind::Giver ? " bots done." : ".");
+            if (excluded && round.kind != Kind::Abandon)
+                line += " " + std::to_string(excluded) + " cannot take it (class or race).";
+        }
+        TofuBots::Channel::MasterLine(master, line);
+        if (!failed.empty())
+            for (std::string const& text : TofuBots::Channel::ListLines("Failed:", failed))
+                TofuBots::Channel::MasterLine(master, text);
+    }
+
+    // Returns true when the round is over. World thread.
+    bool ProcessRound(Round& round, uint32 now)
+    {
+        Player* master = ObjectAccessor::FindPlayer(round.master);
+        if (!master || !master->IsInWorld())
+            return true;
+        FillRoster(round, master);
+        if (round.bots.empty())
+            return true;
+
+        uint32 const elapsed = getMSTimeDiff(round.startMs, now);
+
+        if (round.kind == Kind::Giver)
+        {
+            bool const timeUp = elapsed >= GIVER_TIMEOUT_MS;
+            std::unordered_map<ObjectGuid, bool> reports;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                reports = giverReports[round.master];
+            }
+            bool open = false;
+            for (BotEntry& entry : round.bots)
+            {
+                if (entry.result != BotResult::Pending)
+                    continue;
+                auto it = reports.find(entry.guid);
+                if (it != reports.end())
+                    entry.result = it->second ? BotResult::Done : BotResult::Failed;
+                else if (timeUp)
+                    entry.result = BotResult::Failed;
+                else
+                    open = true;
+            }
+            if (open)
+                return false;
+            PostSummary(round, master);
+            return true;
+        }
+
+        Quest const* quest = sObjectMgr->GetQuestTemplate(round.questId);
+        if (!quest)
+            return true;
+
+        if (round.kind == Kind::Accept && settings.mirrorAccept && !round.mirrored)
+        {
+            if (elapsed < MIRROR_DELAY_MS)
+                return false;
+            round.mirrored = true;
+        }
+
+        bool const timeUp = elapsed >= settings.waitMs + (round.kind == Kind::Accept && settings.mirrorAccept ? MIRROR_DELAY_MS : 0);
+        bool open = false;
+        for (BotEntry& entry : round.bots)
+        {
+            if (entry.result != BotResult::Pending)
+                continue;
+            Player* bot = ObjectAccessor::FindPlayer(entry.guid);
+            if (!bot || !bot->IsInWorld())
+            {
+                entry.result = BotResult::Failed;
+                continue;
+            }
+            std::string const line = Evaluate(round, entry, bot, master, quest, timeUp);
+            if (!line.empty())
+                TofuBots::Channel::BotLine(bot, master, line);
+            if (entry.result == BotResult::Pending)
+                open = true;
+        }
+        if (open)
+            return false;
+        PostSummary(round, master);
+        return true;
+    }
+
+    // ---------------------------------------------------------------- quest check (qsync)
+
+    // The earlier quest of the chain the bot should work on: one he turned in or holds first, else the first one listed.
+    Quest const* PickPrevious(Player* bot, Player* master, Quest const* quest)
+    {
+        Quest const* fallback = nullptr;
+        for (int32 id : quest->prevQuests)
+        {
+            uint32 const prevId = static_cast<uint32>(std::abs(id));
+            Quest const* prev = sObjectMgr->GetQuestTemplate(prevId);
+            if (!prev)
+                continue;
+            if (id > 0 && bot->IsQuestRewarded(prevId))
+                continue;
+            if (InLog(bot, prevId))
+                return prev;
+            if (master->GetQuestRewardStatus(prevId) || InLog(master, prevId))
+                return prev;
+            if (!fallback)
+                fallback = prev;
+        }
+        return fallback;
+    }
+
+    std::string Remedy(Player* bot, Player* master, Quest const* quest, int depth)
+    {
+        if (!bot->SatisfyQuestPreviousQuest(quest, false))
+        {
+            Quest const* prev = PickPrevious(bot, master, quest);
+            if (!prev)
+                return "needs an earlier quest of the chain";
+            uint32 const prevId = prev->GetQuestId();
+            if (InLog(bot, prevId))
+            {
+                if (bot->GetQuestStatus(prevId) == QUEST_STATUS_COMPLETE)
+                    return "turn in " + QuestLink(prev) + GiverText(prev, false);
+                return "finish " + QuestLink(prev) + " (in its log)";
+            }
+            if (depth < MAX_CHAIN_DEPTH)
+                return Remedy(bot, master, prev, depth + 1);
+            return "needs " + QuestLink(prev) + " first";
+        }
+        if (!bot->SatisfyQuestLevel(quest, false))
+            return "reach level " + std::to_string(quest->GetMinLevel()) + " for " + QuestLink(quest);
+        if (!bot->SatisfyQuestLog(false))
+            return "make room in its quest log";
+        if (bot->CanTakeQuest(quest, false))
+            return "pick up " + QuestLink(quest) + GiverText(quest, true);
+        return "cannot take " + QuestLink(quest) + ": " + BlockReason(bot, quest);
+    }
+
+    void RunCheck(Player* master)
+    {
+        std::vector<Player*> const bots = OwnBotsOf(master);
+        if (bots.empty())
+        {
+            TofuBots::Channel::MasterLine(master, "Quest check: none of your bots is in your group.");
+            return;
+        }
+
+        std::vector<Quest const*> mine;
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            if (uint32 const questId = master->GetQuestSlotQuestId(slot))
+                if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+                    mine.push_back(quest);
+
+        // (quest the bot lacks, what to do) -> bots, in the order found
+        std::vector<std::pair<std::pair<uint32, std::string>, std::vector<std::string>>> gaps;
+        auto addGap = [&gaps](uint32 questId, std::string const& remedy, std::string const& botName)
+        {
+            for (auto& [key, names] : gaps)
+                if (key.first == questId && key.second == remedy)
+                {
+                    names.push_back(botName);
+                    return;
+                }
+            gaps.push_back({ { questId, remedy }, { botName } });
+        };
+
+        uint32 matching = 0;
+        std::vector<std::pair<std::string, std::vector<std::string>>> extras;
+        for (Player* bot : bots)
+        {
+            bool match = true;
+            for (Quest const* quest : mine)
+            {
+                uint32 const questId = quest->GetQuestId();
+                if (InLog(bot, questId) || (bot->GetQuestRewardStatus(questId) && !quest->IsRepeatable()))
+                    continue;
+                if (ClassOrRaceBlocks(bot, quest))
+                    continue;
+                match = false;
+                addGap(questId, Remedy(bot, master, quest, 0), bot->GetName());
+            }
+            std::vector<std::string> extra;
+            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            {
+                uint32 const questId = bot->GetQuestSlotQuestId(slot);
+                if (!questId || InLog(master, questId))
+                    continue;
+                Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+                if (!quest)
+                    continue;
+                std::string text = QuestLink(quest);
+                if (master->GetQuestRewardStatus(questId))
+                    text += bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE ? " (you turned it in; turn in" + GiverText(quest, false) + ")" : " (you turned it in)";
+                extra.push_back(text);
+            }
+            if (!extra.empty())
+            {
+                match = false;
+                extras.push_back({ bot->GetName(), extra });
+            }
+            if (match)
+                ++matching;
+        }
+
+        for (auto const& [key, names] : gaps)
+        {
+            std::string const prefix = QuestLink(key.first) + " - " + key.second + " -";
+            for (std::string const& text : TofuBots::Channel::ListLines(prefix, names))
+                TofuBots::Channel::MasterLine(master, text);
+        }
+        for (auto const& [botName, quests] : extras)
+            for (std::string const& text : TofuBots::Channel::ListLines(botName + " has quests you do not:", quests))
+                TofuBots::Channel::MasterLine(master, text);
+
+        TofuBots::Channel::MasterLine(master, "Quest check: " + std::to_string(matching) + "/" + std::to_string(bots.size()) + " bots match your quest log.");
+    }
+
+    void ProcessChecks(uint32 now)
+    {
+        std::vector<ObjectGuid> requests;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            requests.swap(checkRequests);
+        }
+        for (ObjectGuid guid : requests)
+        {
+            auto it = lastCheckMs.find(guid);
+            if (it != lastCheckMs.end() && getMSTimeDiff(it->second, now) < CHECK_REPEAT_MS)
+                continue;
+            lastCheckMs[guid] = now;
+            Player* master = ObjectAccessor::FindPlayer(guid);
+            if (master && master->IsInWorld())
+                RunCheck(master);
+        }
+        if (lastCheckMs.size() > 256)
+            for (auto it = lastCheckMs.begin(); it != lastCheckMs.end();)
+                it = getMSTimeDiff(it->second, now) >= CHECK_REPEAT_MS ? lastCheckMs.erase(it) : std::next(it);
+    }
+
+    // A real player playing through a client, in a group: his quest events start rounds.
+    bool IsTalliedMaster(Player* player)
+    {
+        return settings.enable && TofuBots::IsClientPlayer(player) && player->GetGroup();
+    }
+}
+
+namespace TofuBots::QuestTally
+{
+    bool Enabled()
+    {
+        return settings.enable;
+    }
+
+    void RequestCheck(Player* master)
+    {
+        if (!settings.enable || !master)
+            return;
+        std::lock_guard<std::mutex> guard(lock);
+        checkRequests.push_back(master->GetGUID());
+    }
+
+    void StartGiverRound(Player* master, ObjectGuid giver, std::string const& giverName)
+    {
+        if (!settings.enable || !master)
+            return;
+        ObjectGuid const guid = master->GetGUID();
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(lock);
+        auto it = activeGivers.find(guid);
+        if (it != activeGivers.end() && it->second.first == giver && getMSTimeDiff(it->second.second, now) < GIVER_TIMEOUT_MS)
+            return;
+        activeGivers[guid] = { giver, now };
+        giverReports[guid].clear();
+        Round round;
+        round.kind = Kind::Giver;
+        round.master = guid;
+        round.startMs = now;
+        round.giver = giver;
+        round.giverName = giverName;
+        rounds.push_back(std::move(round));
+    }
+
+    void ReportGiver(Player* master, Player* bot, bool ok)
+    {
+        if (!settings.enable || !master || !bot)
+            return;
+        std::lock_guard<std::mutex> guard(lock);
+        giverReports[master->GetGUID()].emplace(bot->GetGUID(), ok);
+    }
+
+    uint32 GiverTimeoutMs()
+    {
+        return GIVER_TIMEOUT_MS;
+    }
+
+    bool MasterWants(Player* master, uint32 questId)
+    {
+        return master && (InLog(master, questId) || master->GetQuestRewardStatus(questId));
+    }
+}
+
+class TofuBotQuestTally_WorldScript : public WorldScript
+{
+public:
+    TofuBotQuestTally_WorldScript() : WorldScript("TofuBotQuestTally_WorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD, WORLDHOOK_ON_STARTUP, WORLDHOOK_ON_UPDATE }) {}
+
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        LoadSettings();
+    }
+
+    void OnStartup() override
+    {
+        LOG_INFO("module", "TofuBotsAdjustments: quest tally {} (mirror accept {}, wait {} s).", settings.enable ? "enabled" : "disabled", settings.mirrorAccept ? 1 : 0, settings.waitMs / IN_MILLISECONDS);
+    }
+
+    // World thread, no map updating: rounds may read and change bots on any map.
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        uint32 const now = getMSTime();
+        ProcessChecks(now);
+
+        std::vector<Round> work;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (rounds.empty())
+                return;
+            work.swap(rounds);
+        }
+        std::vector<Round> keep;
+        std::vector<ObjectGuid> closedGivers;
+        for (Round& round : work)
+        {
+            if (!ProcessRound(round, now))
+                keep.push_back(std::move(round));
+            else if (round.kind == Kind::Giver)
+                closedGivers.push_back(round.master);
+        }
+        std::lock_guard<std::mutex> guard(lock);
+        for (ObjectGuid master : closedGivers)
+        {
+            // A newer round for the same master (another giver) keeps its entry.
+            auto it = activeGivers.find(master);
+            bool newer = false;
+            for (Round const& queued : rounds)
+                if (queued.kind == Kind::Giver && queued.master == master)
+                    newer = true;
+            if (!newer && it != activeGivers.end())
+            {
+                activeGivers.erase(it);
+                giverReports.erase(master);
+            }
+        }
+        // Rounds queued while this tick ran come after the ones still open.
+        for (Round& round : rounds)
+            keep.push_back(std::move(round));
+        rounds.swap(keep);
+    }
+};
+
+class TofuBotQuestTally_PlayerScript : public PlayerScript
+{
+public:
+    TofuBotQuestTally_PlayerScript() : PlayerScript("TofuBotQuestTally_PlayerScript", { PLAYERHOOK_ON_PLAYER_QUEST_ACCEPT, PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_ABANDON }) {}
+
+    // Map thread of the master. Also fires for bots (shares, the mirror, NPCs); those are not tallied masters.
+    void OnPlayerQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest && IsTalliedMaster(player))
+            StartRound(Kind::Accept, player, quest->GetQuestId());
+    }
+
+    void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
+    {
+        if (quest && IsTalliedMaster(player))
+            StartRound(Kind::TurnIn, player, quest->GetQuestId());
+    }
+
+    void OnPlayerQuestAbandon(Player* player, uint32 questId) override
+    {
+        if (IsTalliedMaster(player))
+            StartRound(Kind::Abandon, player, questId);
+    }
+};
+
+void AddSC_tofubots_quest_tally()
+{
+    new TofuBotQuestTally_WorldScript();
+    new TofuBotQuestTally_PlayerScript();
+}

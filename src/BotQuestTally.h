@@ -1,0 +1,37 @@
+/*
+ * mod-tofubots-adjustments (Tofu Worldview): the quest tally. Shared by bot questing (qsync, qnpc) and BotQuestTally.cpp.
+ */
+
+#ifndef TOFUBOTS_QUEST_TALLY_H
+#define TOFUBOTS_QUEST_TALLY_H
+
+#include "ObjectGuid.h"
+
+#include <string>
+#include <vector>
+
+class Player;
+class Quest;
+
+namespace TofuBots::QuestTally
+{
+    // QuestTally.Enable is 1.
+    bool Enabled();
+
+    // qsync: compare every own bot of the master in his group with his quest log and post what each is missing and how to catch up. Any thread; runs on the world thread, at most once per master in 3 seconds.
+    void RequestCheck(Player* master);
+
+    // qnpc: a bot of the master starts or joins the round for this quest giver (the first bot to get the command starts it). Any thread.
+    void StartGiverRound(Player* master, ObjectGuid giver, std::string const& giverName);
+
+    // qnpc: a bot is done at the giver (ok) or gave up (not ok). Any thread.
+    void ReportGiver(Player* master, Player* bot, bool ok);
+
+    // Seconds a qnpc bot may take to reach the giver before it counts as failed.
+    uint32 GiverTimeoutMs();
+
+    // Quests the master wants his bots to have from a giver: in his log or turned in by him. Read on the bot's map thread when the master is on that map.
+    bool MasterWants(Player* master, uint32 questId);
+}
+
+#endif

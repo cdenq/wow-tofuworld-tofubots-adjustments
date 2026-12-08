@@ -215,7 +215,8 @@ TofuBotsAdjustments.Mount.Range = 100
 #     ride            walk to your target (or your own vehicle when you have no target and sit in one) and click it: vehicles and quest NPCs that seat or summon on click
 #     vcast <spell>   cast a spell of the bot's vehicle by name or bar slot 1 to 6 on your target
 #     qitem [item]    take your target without attacking it, walk into range, and use the quest item on it; with no item named, the quest item that fits the target best; with nothing targeted, the creature or object within 8 yards of you that one of the bot's quest items is for (all your bots use the same one)
-#     qsync           accept every quest in your log the bot could take normally and copy your kill, object, and exploration counts, never so far that a quest becomes complete; nothing is turned in
+#     qsync           quest check (needs QuestTally.Enable): compares every bot of yours in your group with your quest log and posts what each lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that you do not; changes nothing
+#     qnpc            target a quest giver: the bot walks to it, turns in every quest it has complete there, then accepts there the quests you have in your log or have turned in, as a player at the NPC would (the giver's scripts run); with QuestTally.Enable a summary counts the bots that got it done
 # Automatic: a bot driving a vehicle drives it after you (or your vehicle), and when you cast a spell from a vehicle you drive, each of your bots in another vehicle with the same spell casts it on the same target.
 # The strategy "tofu questing" is registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. Turning it off with .reload config stops every command and behavior at once.
 ################################################################################
@@ -227,6 +228,70 @@ TofuBotsAdjustments.Mount.Range = 100
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.Questing.Enable = 0
+
+
+################################################################################
+# Playerbots channel
+#
+# A player's own bots (altbots, class bots, and autonomous alts grouped with him; never random bots) report to him in a chat channel instead of whispering: everything playerbots would whisper to its master, its grouped error lines, and the quest tally. Lines are sent to their master only, so another player in the channel sees only his own bots.
+# He is put in the channel (as /join does) the first time one of his bots has something to say, at least 5 seconds after login. Until then, and after he leaves it with /leave (until his next login), the bots whisper as before.
+# Needs the playerbots fork with TofuBotChannel (Tofu Worldview). All keys reload with .reload config.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Channel.Enable
+#        Description: Bots report in the channel instead of whispering.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Channel.Enable = 0
+
+#
+#    TofuBotsAdjustments.Channel.Name
+#        Description: The channel's name. Give it its own chat tab in the client.
+#        Default:     "Playerbots"
+
+TofuBotsAdjustments.Channel.Name = "Playerbots"
+
+#
+#    TofuBotsAdjustments.Channel.WhisperReplies
+#        Description: A bot answering a whisper command of the last 2 seconds still whispers (Unbot reads those answers: co ?, nc ?, vcast ?, qitem ?). Commands sent in party chat are answered in the channel.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled: every answer goes to the channel; breaks Unbot's windows)
+
+TofuBotsAdjustments.Channel.WhisperReplies = 1
+
+
+################################################################################
+# Quest tally
+#
+# When you accept, turn in, or abandon a quest while grouped, a round starts for every bot of yours in your party or raid (any map). Each bot that does the same says so, then one summary line gives how many bots did it out of the bots that could, and a "Failed:" line names the rest. Bots whose class or race can never take the quest are left out of the count.
+# Turn-ins and abandons are done by mod-autonomous-altbots multibox (AutonomousAltBots.Multibox.Quests); this feature counts them. "qsync" and "qnpc" (Bot questing) report here too.
+# Lines go to the Playerbots channel (Channel.Enable), else bot lines are whispers and summaries are system messages. All keys reload with .reload config.
+################################################################################
+
+#
+#    TofuBotsAdjustments.QuestTally.Enable
+#        Description: Quest rounds, the qsync quest check, and qnpc summaries.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.QuestTally.Enable = 0
+
+#
+#    TofuBotsAdjustments.QuestTally.MirrorAccept
+#        Description: 1.5 seconds after you accept a quest, every bot of yours still without it gets it from the server, as a share would give it (with the starter item of an item-started quest). A quest giver's own accept scripts (escort starts, items it hands over) do not run for those bots; use qnpc at the giver for such quests.
+#        Default:     0 - (Disabled: the round only watches for WaitSeconds while stock playerbots and party shares give bots the quest)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.QuestTally.MirrorAccept = 0
+
+#
+#    TofuBotsAdjustments.QuestTally.WaitSeconds
+#        Description: Seconds a round waits for bots to accept, turn in, or abandon before it names the ones that did not (1 to 60).
+#        Default:     5
+
+TofuBotsAdjustments.QuestTally.WaitSeconds = 5
 
 
 ################################################################################

@@ -5,7 +5,8 @@
  *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit.
  *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispers the vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ...".
  *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
- *   qsync          the bot accepts every quest in the master's log that it could take normally, and raises its kill, object, and exploration counts toward the master's, but never leaves a quest complete and never turns in.
+ *   qsync          the quest check (BotQuestTally.cpp): compares every own bot of the master in his group with his quest log and posts, in the Playerbots channel, what each bot lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that he does not. It changes nothing. However many bots hear it, the check runs once.
+ *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle. Stock follow moves the bot's body, not the vehicle.
  *   spell mirror   when the master casts a spell from a vehicle he drives, each bot of his in another vehicle that has the same spell casts it on the same target or position.
@@ -42,6 +43,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "MovementActions.h"
+#include "NewRpgBaseAction.h"
 #include "NamedObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -60,6 +62,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotQuestTally.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -81,11 +84,14 @@ namespace
     std::string const CMD_VCAST = "vcast";
     std::string const CMD_QITEM = "qitem";
     std::string const CMD_QSYNC = "qsync";
+    std::string const CMD_QNPC = "qnpc";
 
     std::string const ACT_RIDE = "tofu ride";
     std::string const ACT_VCAST = "tofu vcast";
     std::string const ACT_QITEM = "tofu qitem";
     std::string const ACT_QSYNC = "tofu qsync";
+    std::string const ACT_QNPC = "tofu qnpc";
+    std::string const QNPC_JOB = "tofu qnpc job";
     std::string const JOB = "tofu quest job";
     std::string const VEHICLE_FOLLOW = "tofu vehicle follow";
     std::string const VEHICLE_MIRROR = "tofu vehicle mirror";
@@ -151,6 +157,16 @@ namespace
     std::unordered_map<ObjectGuid, ObjectGuid> vehicleLeaders;
     std::unordered_map<ObjectGuid, ObjectGuid> announcedVehicles; // bot -> the vehicle whose spells it last whispered
 
+    // qnpc: the quest giver a bot is walking to, for which master, since when.
+    struct GiverJob
+    {
+        ObjectGuid giver;
+        ObjectGuid master;
+        std::string giverName;
+        uint32 startMs = 0;
+    };
+    std::unordered_map<ObjectGuid, GiverJob> giverJobs;
+
     // The target one bot of a master picked for qitem with nothing targeted, so his other bots use the same one. Kept for SHARED_PICK_MS.
     struct SharedPick
     {
@@ -167,6 +183,34 @@ namespace
         vehicleLeaders.erase(guid);
         announcedVehicles.erase(guid);
         sharedPicks.erase(guid);
+        giverJobs.erase(guid);
+    }
+
+    void SetGiverJob(ObjectGuid guid, GiverJob const& job)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        giverJobs[guid] = job;
+    }
+
+    std::optional<GiverJob> GetGiverJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = giverJobs.find(guid);
+        if (it == giverJobs.end())
+            return std::nullopt;
+        return it->second;
+    }
+
+    void DropGiverJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        giverJobs.erase(guid);
+    }
+
+    bool HasGiverJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return giverJobs.count(guid) != 0;
     }
 
     void SetJob(ObjectGuid guid, Job const& job)
@@ -815,133 +859,6 @@ namespace
         bot->GetSession()->HandleUseItemOpcode(packet);
     }
 
-    // ---------------------------------------------------------------- quest sync
-
-    struct SyncResult
-    {
-        uint32 accepted = 0;
-        uint32 updated = 0;
-        uint32 held = 0;
-    };
-
-    // Raises the bot's objective counts toward the master's for one quest, never so far that the quest would be complete.
-    bool SyncProgress(Player* bot, Player* master, Quest const* quest, SyncResult& result)
-    {
-        uint32 const questId = quest->GetQuestId();
-        if (bot->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE || bot->FindQuestSlot(questId) >= MAX_QUEST_LOG_SIZE)
-            return false;
-        QuestStatusMap& masterMap = master->getQuestStatusMap();
-        auto masterIt = masterMap.find(questId);
-        if (masterIt == masterMap.end())
-            return false;
-        QuestStatusData const& from = masterIt->second;
-        QuestStatusMap& botMap = bot->getQuestStatusMap();
-        auto botIt = botMap.find(questId);
-        if (botIt == botMap.end())
-            return false;
-        QuestStatusData const before = botIt->second;
-        QuestStatusData planned = before;
-
-        std::vector<uint8> raised;
-        for (uint8 j = 0; j < QUEST_OBJECTIVES_COUNT; ++j)
-        {
-            if (quest->RequiredNpcOrGo[j] == 0 || quest->RequiredNpcOrGoCount[j] == 0)
-                continue;
-            uint16 const target = std::min<uint16>(from.CreatureOrGOCount[j], static_cast<uint16>(quest->RequiredNpcOrGoCount[j]));
-            if (target > planned.CreatureOrGOCount[j])
-            {
-                planned.CreatureOrGOCount[j] = target;
-                raised.push_back(j);
-            }
-        }
-        bool exploreRaised = false;
-        if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) && from.Explored && !planned.Explored)
-        {
-            planned.Explored = true;
-            exploreRaised = true;
-        }
-        if (raised.empty() && !exploreRaised)
-            return false;
-
-        // Hold back so the copy never completes the quest: first the exploration flag, then one count at a time from the last raised objective.
-        bool held = false;
-        if (bot->CanCompleteQuest(questId, &planned) && exploreRaised)
-        {
-            planned.Explored = false;
-            exploreRaised = false;
-            held = true;
-        }
-        while (bot->CanCompleteQuest(questId, &planned) && !raised.empty())
-        {
-            uint8 const j = raised.back();
-            planned.CreatureOrGOCount[j] = static_cast<uint16>(planned.CreatureOrGOCount[j] - 1);
-            held = true;
-            if (planned.CreatureOrGOCount[j] <= before.CreatureOrGOCount[j])
-                raised.pop_back();
-        }
-        if (bot->CanCompleteQuest(questId, &planned))
-            return false; // complete for reasons of its own (items in bags); the copy adds nothing
-        if (held)
-            ++result.held;
-
-        bool changed = false;
-        QuestStatusData& live = botIt->second;
-        for (uint8 j : raised)
-        {
-            uint16 const oldCount = live.CreatureOrGOCount[j];
-            uint16 const newCount = planned.CreatureOrGOCount[j];
-            if (newCount <= oldCount)
-                continue;
-            live.CreatureOrGOCount[j] = newCount;
-            bot->SendQuestUpdateAddCreatureOrGo(quest, ObjectGuid::Empty, j, oldCount, static_cast<uint16>(newCount - oldCount));
-            changed = true;
-        }
-        if (exploreRaised)
-        {
-            live.Explored = true;
-            changed = true;
-        }
-        if (changed)
-        {
-            bot->GetQuestStatusSaveMap()[questId] = true;
-            bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_QUEST_STATUS);
-            ++result.updated;
-        }
-        return changed;
-    }
-
-    SyncResult SyncQuests(Player* bot, Player* master)
-    {
-        SyncResult result;
-        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-        {
-            uint32 const questId = master->GetQuestSlotQuestId(slot);
-            Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-            if (!quest)
-                continue;
-            QuestStatus const masterStatus = master->GetQuestStatus(questId);
-            if (masterStatus != QUEST_STATUS_INCOMPLETE && masterStatus != QUEST_STATUS_COMPLETE)
-                continue;
-
-            if (bot->GetQuestStatus(questId) == QUEST_STATUS_NONE)
-            {
-                // Auto-complete quests would be complete at once; they are left out.
-                if (quest->IsAutoComplete())
-                    continue;
-                if (!bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
-                    continue;
-                // AddQuest, not AddQuestAndCheckCompletion: the quest is never completed here. It gives the quest's source item and counts quest items already in bags, as accepting at an NPC does.
-                bot->AddQuest(quest, master);
-                sScriptMgr->OnPlayerQuestAccept(bot, quest);
-                if (bot->GetQuestStatus(questId) == QUEST_STATUS_NONE)
-                    continue;
-                ++result.accepted;
-            }
-            SyncProgress(bot, master, quest, result);
-        }
-        return result;
-    }
-
     // ---------------------------------------------------------------- triggers
 
     class TofuQuestJobTrigger : public Trigger
@@ -949,6 +866,13 @@ namespace
     public:
         TofuQuestJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, JOB) {}
         bool IsActive() override { return bot && IsPlayersBot(bot, botAI) && HasJob(bot->GetGUID()); }
+    };
+
+    class TofuQNpcJobTrigger : public Trigger
+    {
+    public:
+        TofuQNpcJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, QNPC_JOB) {}
+        bool IsActive() override { return bot && HasGiverJob(bot->GetGUID()) && !bot->IsInCombat(); }
     };
 
     class TofuVehicleFollowTrigger : public Trigger
@@ -1234,6 +1158,7 @@ namespace
         }
     };
 
+    // qsync: asks the quest tally to compare the master's bots with his quest log (it runs once however many bots heard it).
     class TofuQSyncAction : public Action
     {
     public:
@@ -1244,18 +1169,137 @@ namespace
             Player* master = CommandingMaster(bot, botAI, event);
             if (!master)
                 return false;
-            // Same map only: the master's quest data is read on the bot's map thread.
-            if (!master->IsInWorld() || !bot->IsInMap(master))
+            if (!TofuBots::QuestTally::Enabled())
             {
-                botAI->TellMaster("I must be on the same map as you to sync quests.");
+                botAI->TellMaster("The quest check is off (TofuBotsAdjustments.QuestTally.Enable).");
                 return false;
             }
-            SyncResult const result = SyncQuests(bot, master);
-            std::string text = "Quest sync: accepted " + std::to_string(result.accepted) + ", progress copied on " + std::to_string(result.updated) + ".";
-            if (result.held)
-                text += " Held " + std::to_string(result.held) + " one step short of complete.";
-            botAI->TellMaster(text);
+            TofuBots::QuestTally::RequestCheck(master);
             return true;
+        }
+    };
+
+    // qnpc: takes the quest giver the master targets as this bot's errand.
+    class TofuQNpcAction : public Action
+    {
+    public:
+        TofuQNpcAction(PlayerbotAI* botAI) : Action(botAI, ACT_QNPC) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = CommandingMaster(bot, botAI, event);
+            if (!master)
+                return false;
+            Unit* target = master->GetSelectedUnit();
+            Creature* giver = target ? target->ToCreature() : nullptr;
+            if (!giver || !giver->IsInWorld() || giver->GetMapId() != bot->GetMapId() || !giver->IsQuestGiver())
+            {
+                botAI->TellMaster("Target a quest giver first.");
+                return false;
+            }
+            if (bot->GetVehicle())
+            {
+                botAI->TellMaster("I am in a vehicle. Whisper 'leave vehicle' first.");
+                return false;
+            }
+            TofuBots::QuestTally::StartGiverRound(master, giver->GetGUID(), giver->GetName());
+            GiverJob job;
+            job.giver = giver->GetGUID();
+            job.master = master->GetGUID();
+            job.giverName = giver->GetName();
+            job.startMs = getMSTime();
+            SetGiverJob(bot->GetGUID(), job);
+            return true;
+        }
+    };
+
+    // qnpc errand: walks to the giver, turns in what is complete there, then accepts what the master wants, as a player at the NPC would.
+    class TofuQNpcJobAction : public NewRpgBaseAction
+    {
+    public:
+        TofuQNpcJobAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, QNPC_JOB) {}
+
+        bool isUseful() override { return true; }
+
+        bool Execute(Event /*event*/) override
+        {
+            std::optional<GiverJob> job = GetGiverJob(bot->GetGUID());
+            if (!job)
+                return false;
+            Player* master = ObjectAccessor::FindPlayer(job->master);
+            if (!master || !IsPlayersBot(bot, botAI) || botAI->GetMaster() != master || !bot->IsAlive())
+                return Finish(master, false, "");
+            if (getMSTimeDiff(job->startMs, getMSTime()) > TofuBots::QuestTally::GiverTimeoutMs())
+                return Finish(master, false, "I could not reach " + job->giverName + " in time.");
+            WorldObject* giver = ObjectAccessor::GetWorldObject(*bot, job->giver);
+            if (!giver || !giver->IsInWorld() || giver->GetMapId() != bot->GetMapId())
+                return Finish(master, false, "I cannot find " + job->giverName + ".");
+            if (!IsWithinInteractionDist(giver))
+                return MoveWorldObjectTo(job->giver);
+            if (!bot->CanInteractWithQuestGiver(giver))
+                return Finish(master, false, "I cannot talk to " + job->giverName + ".");
+
+            std::vector<std::string> turnedIn;
+            for (uint32 questId : MenuQuests(job->giver))
+            {
+                Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+                if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_COMPLETE || !bot->CanRewardQuest(quest, false))
+                    continue;
+                TurnInQuest(quest, job->giver);
+                if (bot->FindQuestSlot(questId) >= MAX_QUEST_LOG_SIZE)
+                    turnedIn.push_back(ChatHelper::FormatQuest(quest));
+            }
+
+            bool const masterHere = master->IsInWorld() && master->IsInMap(bot);
+            std::vector<std::string> accepted;
+            for (uint32 questId : MenuQuests(job->giver))
+            {
+                Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+                if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_NONE || !bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
+                    continue;
+                if (masterHere && !TofuBots::QuestTally::MasterWants(master, questId))
+                    continue;
+                AcceptQuest(quest, job->giver);
+                if (bot->GetQuestStatus(questId) != QUEST_STATUS_NONE)
+                    accepted.push_back(ChatHelper::FormatQuest(quest));
+            }
+
+            std::string text = "At " + job->giverName + ":";
+            if (turnedIn.empty() && accepted.empty())
+                text += " nothing for me to do.";
+            if (!turnedIn.empty())
+                text += " turned in " + JoinTexts(turnedIn) + (accepted.empty() ? "." : ";");
+            if (!accepted.empty())
+                text += " accepted " + JoinTexts(accepted) + ".";
+            return Finish(master, true, text);
+        }
+
+    private:
+        std::vector<uint32> MenuQuests(ObjectGuid giver)
+        {
+            std::vector<uint32> ids;
+            bot->PrepareQuestMenu(giver);
+            QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
+            for (uint8 i = 0; i < menu.GetMenuItemCount(); ++i)
+                ids.push_back(menu.GetItem(i).QuestId);
+            return ids;
+        }
+
+        static std::string JoinTexts(std::vector<std::string> const& texts)
+        {
+            std::string out;
+            for (std::string const& text : texts)
+                out += (out.empty() ? "" : ", ") + text;
+            return out;
+        }
+
+        bool Finish(Player* master, bool ok, std::string const& text)
+        {
+            DropGiverJob(bot->GetGUID());
+            if (!text.empty())
+                botAI->TellMaster(text);
+            TofuBots::QuestTally::ReportGiver(master, bot, ok);
+            return ok;
         }
     };
 
@@ -1497,6 +1541,8 @@ namespace
             triggers.push_back(new TriggerNode(CMD_VCAST, { NextAction(ACT_VCAST, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_QITEM, { NextAction(ACT_QITEM, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_QSYNC, { NextAction(ACT_QSYNC, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_QNPC, { NextAction(ACT_QNPC, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(QNPC_JOB, { NextAction(QNPC_JOB, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(VEHICLE_MIRROR, { NextAction(VEHICLE_MIRROR, ACTION_EMERGENCY + 6.0f) }));
             triggers.push_back(new TriggerNode(JOB, { NextAction(JOB, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(VEHICLE_FOLLOW, { NextAction(VEHICLE_FOLLOW, ACTION_MOVE + 8.0f) }));
@@ -1522,6 +1568,8 @@ namespace
             creators[CMD_VCAST] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_VCAST); };
             creators[CMD_QITEM] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QITEM); };
             creators[CMD_QSYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QSYNC); };
+            creators[CMD_QNPC] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QNPC); };
+            creators[QNPC_JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuQNpcJobTrigger(botAI); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuQuestJobTrigger(botAI); };
             creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleFollowTrigger(botAI); };
             creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleMirrorTrigger(botAI); };
@@ -1538,6 +1586,8 @@ namespace
             creators[ACT_VCAST] = [](PlayerbotAI* botAI) -> Action* { return new TofuVCastAction(botAI); };
             creators[ACT_QITEM] = [](PlayerbotAI* botAI) -> Action* { return new TofuQItemAction(botAI); };
             creators[ACT_QSYNC] = [](PlayerbotAI* botAI) -> Action* { return new TofuQSyncAction(botAI); };
+            creators[ACT_QNPC] = [](PlayerbotAI* botAI) -> Action* { return new TofuQNpcAction(botAI); };
+            creators[QNPC_JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuQNpcJobAction(botAI); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuQuestJobAction(botAI); };
             creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleFollowAction(botAI); };
             creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleMirrorAction(botAI); };
@@ -1597,7 +1647,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync, vehicle follow, vehicle spell mirror, vehicle spell list).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync quest check, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
     }
 
 private:
