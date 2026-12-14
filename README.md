@@ -113,6 +113,12 @@ Two strategies for your own paladin bots on gathering trips. Whisper `gathering 
 - No playerbots edit: the strategies, triggers, and actions are registered into the paladin registry and the command into all ten at the first world tick when `Enable` is 1 at start, and `+tofu gathering toggle` is appended to `Playerbots.CombatStrategies` and `NonCombatStrategies`.
 - Startup log line: `TofuBotsAdjustments: gathering enabled (paladins; search 40 yards, leash margin 5 yards, at most 6 mobs, stop pulling at 55% health, start at 70% health and 30% mana).`
 
+### Stuck trades (`src/BotTrades.cpp`, keys `TofuBotsAdjustments.Trades.*`)
+
+For every player and bot. The core leaves a trade half open when the other side never answers the request (the window opens only on that answer), and when it tells a client "trade canceled" for an item that cannot be traded while keeping the trade on the server; until a logout or a flight path every later trade of that character then fails without an answer and the client says "You are already trading". With `Enable = 1`: a new trade request from a character that still holds a trade cancels the old one first, then the new trade starts; a request whose window has not opened after `OpenTimeoutSeconds` is cancelled ("Trade canceled" for both); a trade a client was told is cancelled but the server still holds is cancelled within a second. No playerbots edit (packet hooks on `CMSG_INITIATE_TRADE` and `SMSG_TRADE_STATUS`; cancels run on the world thread with the core's `Player::TradeCancel`).
+
+- Startup log line: `TofuBotsAdjustments: stuck trade fix enabled (unanswered trade requests cancelled after 10 s, log 0).`
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -205,6 +211,14 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Gathering.StartPullManaPct` | 30 | Mana percent needed to start a pull |
 | `TofuBotsAdjustments.Gathering.MaxLevelAbove` | 2 | Most levels above the bot a pulled mob may be |
 
+### Stuck trades
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Trades.Enable` | 0 | Clear stuck trades |
+| `TofuBotsAdjustments.Trades.OpenTimeoutSeconds` | 10 | Seconds before an unanswered trade request is cancelled (3 to 300) |
+| `TofuBotsAdjustments.Trades.Log` | 0 | Log each cancelled trade |
+
 All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 ## Install
@@ -220,6 +234,7 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type, own-bot test).
 - `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotPassiveFollow.cpp` holds the `passive follow` strategy and the take-off and landing step `dailies assist` also uses, `src/BotDailiesCommon.h` the big boss test it shares with `src/BotDailies.cpp`, `src/BotMountPick.cpp` the mount choice and cast shared by bot mount, `passive follow`, and gathering, `src/BotFollowCommon.cpp` the mount and attacker helpers shared by `passive follow` and gathering, and `src/BotGathering.cpp` the gathering strategies.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
+- `src/BotTrades.cpp`: stuck trades.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
