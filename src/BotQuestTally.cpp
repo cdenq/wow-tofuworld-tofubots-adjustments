@@ -3,7 +3,7 @@
  *
  * Rounds: when the master accepts, turns in, or abandons a quest, a round starts for every own bot of his in his party or raid (any map). Each bot that does the same says so (its own line), and when the round closes one summary line with the count of bots that did it out of the bots that could, plus a "Failed:" line naming the rest.
  *   accept    with QuestTally.MirrorAccept = 1, 1.5 s after the master's accept every bot still without the quest gets it from the server as a share would give it (AddQuestAndCheckCompletion with the master as giver, the starter item of an item-started quest, the quest's source spell). Bots that already got it (stock playerbots copying his accept at the NPC, Jamba sharing) count as done. Without MirrorAccept the round only watches for QuestTally.WaitSeconds.
- *   turn in   done when the bot no longer has the quest in its log (mod-autonomous-altbots multibox turns it in and says "Turned in ..."); failed when it never had it or still has it after WaitSeconds.
+ *   turn in   done when the bot no longer has the quest in its log (mod-autonomous-altbots multibox turns it in and says "Turned in ..."); failed when it never had it or still has it after WaitSeconds. The summary waits at least 2 s after the turn-in, so it comes after the bots' own lines.
  *   abandon   counts only bots that had the quest; done when it is gone from the log (multibox abandons it).
  *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, failed when it gives up or after GiverTimeoutMs.
  * Bots whose class or race can never take the quest are left out of the count and named in the summary as such.
@@ -47,6 +47,7 @@
 namespace
 {
     constexpr uint32 MIRROR_DELAY_MS = 1500;      // stock playerbots and Jamba get the first go, so giver scripts run for bots at the NPC
+    constexpr uint32 TURNIN_SUMMARY_DELAY_MS = 2000; // the turn-in summary waits this long, so the bots' own lines (multibox, stock talk to quest giver) come first
     constexpr uint32 CHECK_REPEAT_MS = 3000;      // one qsync check per master in this time, however many bots heard the command
     constexpr uint32 GIVER_TIMEOUT_MS = 45000;
     constexpr int MAX_CHAIN_DEPTH = 8;
@@ -536,6 +537,8 @@ namespace
                 open = true;
         }
         if (open)
+            return false;
+        if (round.kind == Kind::TurnIn && elapsed < TURNIN_SUMMARY_DELAY_MS)
             return false;
         PostSummary(round, master);
         return true;
