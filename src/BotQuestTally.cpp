@@ -8,7 +8,7 @@
  *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, failed when it gives up or after GiverTimeoutMs.
  * Bots whose class or race can never take the quest are left out of the count and named in the summary as such.
  *
- * Quest check (qsync): compares each own bot's quest log with the master's and posts, per quest he has that a bot lacks, what that bot must do to catch up: turn in or finish the earlier quest of the chain it holds, pick up the first quest of the chain it can take (with the giver's name and the quest's zone), reach the quest's level, or make room in its log. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
+ * Quest check (qsync): compares each own bot's quest log with the master's. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
  *
  * Hooks run on the master's map thread and only queue; rounds and checks run on the world thread at the top of every world update, when no map is updating.
  */
@@ -568,31 +568,97 @@ namespace
         return fallback;
     }
 
-    std::string Remedy(Player* bot, Player* master, Quest const* quest, int depth)
+    // One line of the quest check: a quest of a bot's chain and what it needs, or what the bot can do with it.
+    enum class LinkKind
     {
-        if (!bot->SatisfyQuestPreviousQuest(quest, false))
+        NotAvailable, // needs: "Requires <quest>." or "Requires level 20." and the like
+        PickUp,       // the bot can take it now
+        TurnIn,       // the bot holds it complete
+        Finish        // the bot holds it, not complete
+    };
+
+    struct Link
+    {
+        LinkKind kind = LinkKind::NotAvailable;
+        uint32 questId = 0;
+        std::string needs;
+    };
+
+    // The bot's chain from a quest of the master's log it lacks, backwards through the quests it requires, until a quest the bot holds or can act on (at most MAX_CHAIN_DEPTH steps back).
+    std::vector<Link> ChainFor(Player* bot, Player* master, Quest const* quest)
+    {
+        std::vector<Link> links;
+        Quest const* current = quest;
+        for (int depth = 0; current && depth <= MAX_CHAIN_DEPTH; ++depth)
         {
-            Quest const* prev = PickPrevious(bot, master, quest);
-            if (!prev)
-                return "needs an earlier quest of the chain";
-            uint32 const prevId = prev->GetQuestId();
-            if (InLog(bot, prevId))
+            uint32 const questId = current->GetQuestId();
+            if (depth > 0 && InLog(bot, questId))
             {
-                if (bot->GetQuestStatus(prevId) == QUEST_STATUS_COMPLETE)
-                    return "turn in " + QuestLink(prev) + GiverText(prev, false);
-                return "finish " + QuestLink(prev) + " (in its log)";
+                links.push_back({ bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE ? LinkKind::TurnIn : LinkKind::Finish, questId, "" });
+                break;
             }
-            if (depth < MAX_CHAIN_DEPTH)
-                return Remedy(bot, master, prev, depth + 1);
-            return "needs " + QuestLink(prev) + " first";
+            if (!bot->SatisfyQuestPreviousQuest(current, false))
+            {
+                Quest const* prev = PickPrevious(bot, master, current);
+                links.push_back({ LinkKind::NotAvailable, questId, prev ? "Requires " + QuestLink(prev) + "." : "Requires an earlier quest of its chain." });
+                current = prev;
+                continue;
+            }
+            if (!bot->SatisfyQuestLevel(current, false))
+                links.push_back({ LinkKind::NotAvailable, questId, "Requires level " + std::to_string(current->GetMinLevel()) + "." });
+            else if (!bot->SatisfyQuestLog(false))
+                links.push_back({ LinkKind::NotAvailable, questId, "Requires room in the quest log." });
+            else if (bot->CanTakeQuest(current, false))
+                links.push_back({ LinkKind::PickUp, questId, "" });
+            else
+                links.push_back({ LinkKind::NotAvailable, questId, "Cannot take it: " + BlockReason(bot, current) + "." });
+            break;
         }
-        if (!bot->SatisfyQuestLevel(quest, false))
-            return "reach level " + std::to_string(quest->GetMinLevel()) + " for " + QuestLink(quest);
-        if (!bot->SatisfyQuestLog(false))
-            return "make room in its quest log";
-        if (bot->CanTakeQuest(quest, false))
-            return "pick up " + QuestLink(quest) + GiverText(quest, true);
-        return "cannot take " + QuestLink(quest) + ": " + BlockReason(bot, quest);
+        return links;
+    }
+
+    // "<quest> not available for A, B. Requires <quest>." and the like, the names split over lines that fit in one chat message.
+    std::vector<std::string> LinkLines(Link const& link, std::vector<std::string> const& names)
+    {
+        Quest const* quest = sObjectMgr->GetQuestTemplate(link.questId);
+        std::string const questText = quest ? QuestLink(quest) : QuestLink(link.questId);
+        std::string head;
+        std::string tail;
+        switch (link.kind)
+        {
+            case LinkKind::NotAvailable:
+                head = questText + " not available for ";
+                tail = ". " + link.needs;
+                break;
+            case LinkKind::PickUp:
+                head = questText + " available for ";
+                tail = ": pick it up" + (quest ? GiverText(quest, true) : std::string()) + ".";
+                break;
+            case LinkKind::TurnIn:
+                head = questText + " complete for ";
+                tail = ": turn it in" + (quest ? GiverText(quest, false) : std::string()) + ".";
+                break;
+            case LinkKind::Finish:
+                head = questText + " in progress for ";
+                tail = ": finish it.";
+                break;
+        }
+        std::vector<std::string> lines;
+        std::string list;
+        for (std::string const& name : names)
+        {
+            std::string const piece = list.empty() ? name : ", " + name;
+            if (!list.empty() && head.size() + list.size() + piece.size() + tail.size() > 240)
+            {
+                lines.push_back(head + list + tail);
+                list = name;
+                continue;
+            }
+            list += piece;
+        }
+        if (!list.empty())
+            lines.push_back(head + list + tail);
+        return lines;
     }
 
     void RunCheck(Player* master)
@@ -610,17 +676,18 @@ namespace
                 if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
                     mine.push_back(quest);
 
-        // (quest the bot lacks, what to do) -> bots, in the order found
-        std::vector<std::pair<std::pair<uint32, std::string>, std::vector<std::string>>> gaps;
-        auto addGap = [&gaps](uint32 questId, std::string const& remedy, std::string const& botName)
+        // Each line of the chains (kind, quest, needs) -> bots, in the order found, so a link several bots or quests share is printed once.
+        std::vector<std::pair<Link, std::vector<std::string>>> gaps;
+        auto addLink = [&gaps](Link const& link, std::string const& botName)
         {
             for (auto& [key, names] : gaps)
-                if (key.first == questId && key.second == remedy)
+                if (key.kind == link.kind && key.questId == link.questId && key.needs == link.needs)
                 {
-                    names.push_back(botName);
+                    if (std::find(names.begin(), names.end(), botName) == names.end())
+                        names.push_back(botName);
                     return;
                 }
-            gaps.push_back({ { questId, remedy }, { botName } });
+            gaps.push_back({ link, { botName } });
         };
 
         uint32 matching = 0;
@@ -636,7 +703,8 @@ namespace
                 if (ClassOrRaceBlocks(bot, quest))
                     continue;
                 match = false;
-                addGap(questId, Remedy(bot, master, quest, 0), bot->GetName());
+                for (Link const& link : ChainFor(bot, master, quest))
+                    addLink(link, bot->GetName());
             }
             std::vector<std::string> extra;
             for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
@@ -661,12 +729,9 @@ namespace
                 ++matching;
         }
 
-        for (auto const& [key, names] : gaps)
-        {
-            std::string const prefix = QuestLink(key.first) + " - " + key.second + " -";
-            for (std::string const& text : TofuBots::Channel::ListLines(prefix, names))
+        for (auto const& [link, names] : gaps)
+            for (std::string const& text : LinkLines(link, names))
                 TofuBots::Channel::MasterLine(master, text);
-        }
         for (auto const& [botName, quests] : extras)
             for (std::string const& text : TofuBots::Channel::ListLines(botName + " has quests you do not:", quests))
                 TofuBots::Channel::MasterLine(master, text);
