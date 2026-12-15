@@ -13,6 +13,7 @@ void AddSC_tofubots_toggles();
 void AddSC_tofubots_channel();
 void AddSC_tofubots_quest_tally();
 void AddSC_tofubots_trades();
+void AddSC_tofubots_battlefield();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -27,4 +28,5 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_channel();
     AddSC_tofubots_quest_tally();
     AddSC_tofubots_trades();
+    AddSC_tofubots_battlefield();
 }

@@ -119,6 +119,12 @@ For every player and bot. The core leaves a trade half open when the other side 
 
 - Startup log line: `TofuBotsAdjustments: stuck trade fix enabled (unanswered trade requests cancelled after 10 s, log 0).`
 
+### Battlefield (`src/BotBattlefield.cpp`, keys `TofuBotsAdjustments.Battlefield.*`)
+
+While the Wintergrasp battle runs, every character that enters the zone gets a war invite that only the client's Accept button answers; playerbots never answers it, so the core teleports bots out about 20 seconds later. With `Enable = 1`, every second a player's own bots (altbots, class bots, autonomous alts grouped with him) that hold an invite accept it once their master is in the battle, with the core's own `Battlefield::PlayerAcceptInviteToWar`, and join the first Wintergrasp raid of their side with room. Random bots are not changed. No playerbots edit.
+
+- Startup log line: `TofuBotsAdjustments: battlefield invites enabled (own bots accept the Wintergrasp war invite once their master is in the battle, log 0).`
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -219,6 +225,13 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Trades.OpenTimeoutSeconds` | 10 | Seconds before an unanswered trade request is cancelled (3 to 300) |
 | `TofuBotsAdjustments.Trades.Log` | 0 | Log each cancelled trade |
 
+### Battlefield
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Battlefield.Enable` | 0 | Own bots accept the Wintergrasp war invite once their master is in the battle |
+| `TofuBotsAdjustments.Battlefield.Log` | 0 | Log each war invite a bot accepts |
+
 All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 ## Install
@@ -235,6 +248,7 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 - `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotPassiveFollow.cpp` holds the `passive follow` strategy and the take-off and landing step `dailies assist` also uses, `src/BotDailiesCommon.h` the big boss test it shares with `src/BotDailies.cpp`, `src/BotMountPick.cpp` the mount choice and cast shared by bot mount, `passive follow`, and gathering, `src/BotFollowCommon.cpp` the mount and attacker helpers shared by `passive follow` and gathering, and `src/BotGathering.cpp` the gathering strategies.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
+- `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.

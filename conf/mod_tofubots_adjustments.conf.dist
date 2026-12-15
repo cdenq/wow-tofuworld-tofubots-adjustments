@@ -442,3 +442,26 @@ TofuBotsAdjustments.Trades.OpenTimeoutSeconds = 10
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.Trades.Log = 0
+
+
+################################################################################
+# Battlefield
+#
+# While the Wintergrasp battle runs, every character entering the zone gets a war invite that only the client's Accept button answers; bots never answer it, so the core teleports them out about 20 seconds later. With Enable = 1, a player's own bots (altbots, class bots, autonomous alts grouped with him) accept their invite once their master is in the battle, and join a Wintergrasp raid of their side. Random bots are not changed. The core's own checks stay (minimum level, free slots on the side). All keys reload with .reload config.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Battlefield.Enable
+#        Description: Own bots accept the Wintergrasp war invite once their master is in the battle.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Battlefield.Enable = 0
+
+#
+#    TofuBotsAdjustments.Battlefield.Log
+#        Description: Log each war invite a bot accepts (category module).
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Battlefield.Log = 0
