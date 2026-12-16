@@ -2,7 +2,7 @@
  * mod-tofubots-adjustments, bot questing (Tofu Worldview): questing commands for a player's own bots.
  *
  * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
- *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit.
+ *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit. A mount that needs a lance (Argent Tournament and Trial of the Champion mounts: the core refuses them without aura 62853 Lance Equipped) makes the bot equip a lance from its bags as soon as it gets the command; when it does not end up on the mount, or once it leaves it, it puts its own weapons back on.
  *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispers the vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ...".
  *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          the quest check (BotQuestTally.cpp): compares every own bot of the master in his group with his quest log and posts, in the Playerbots channel, what each bot lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that he does not. It changes nothing. However many bots hear it, the check runs once.
@@ -37,9 +37,11 @@
 #include "Vehicle.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include "ItemPackets.h"
 
 #include "Action.h"
 #include "ChatCommandTrigger.h"
+#include "Multiplier.h"
 #include "ChatHelper.h"
 #include "Event.h"
 #include "MovementActions.h"
@@ -96,6 +98,15 @@ namespace
     std::string const VEHICLE_FOLLOW = "tofu vehicle follow";
     std::string const VEHICLE_MIRROR = "tofu vehicle mirror";
     std::string const VEHICLE_ANNOUNCE = "tofu vehicle announce";
+    std::string const LANCE_RESTORE = "tofu lance restore";
+    std::string const LANCE_MULTIPLIER = "tofu lance";
+    std::string const EQUIP_UPGRADES_ACTION = "equip upgrades packet action"; // stock: swaps in "better" gear now and then, which would take the lance off
+
+    // Lance-gated mounts (core 020e207): the spell script below refuses the click spells of the stabled Argent Tournament mounts, and the creature AI below refuses the Trial of the Champion mounts, without the aura that a lance gives on equip.
+    constexpr uint32 SPELL_LANCE_EQUIPPED = 62853;
+    std::string const TOURNAMENT_MOUNT_SCRIPT = "spell_gen_summon_tournament_mount";
+    std::string const TOC5_VEHICLE_SCRIPT = "npc_toc5_player_vehicle";
+    constexpr uint32 SEAT_GRACE_MS = 3 * IN_MILLISECONDS; // a click that summons the mount seats the bot a moment later
 
     constexpr uint32 JOB_TIMEOUT_MS = 30 * IN_MILLISECONDS;
     constexpr float RIDE_DISTANCE = 3.0f;
@@ -141,6 +152,17 @@ namespace
         ObjectGuid item;
         uint32 spellId = 0;
         uint32 startMs = 0;
+        bool needsLance = false;    // Ride: the target refuses riders without SPELL_LANCE_EQUIPPED
+    };
+
+    // A lance the ride command equipped, and the weapons it replaced, put back once the bot is not on the mount.
+    struct LanceSwap
+    {
+        ObjectGuid lance;
+        ObjectGuid mainHand;
+        ObjectGuid offHand;
+        bool seated = false;        // the bot has sat in a vehicle since the swap
+        uint32 clickMs = 0;         // when the bot clicked the mount; 0 = not yet
     };
 
     struct MirrorCast
@@ -156,6 +178,7 @@ namespace
     std::unordered_map<ObjectGuid, std::vector<MirrorCast>> mirrors;
     std::unordered_map<ObjectGuid, ObjectGuid> vehicleLeaders;
     std::unordered_map<ObjectGuid, ObjectGuid> announcedVehicles; // bot -> the vehicle whose spells it last whispered
+    std::unordered_map<ObjectGuid, LanceSwap> lanceSwaps;
 
     // qnpc: the quest giver a bot is walking to, for which master, since when.
     struct GiverJob
@@ -182,6 +205,7 @@ namespace
         mirrors.erase(guid);
         vehicleLeaders.erase(guid);
         announcedVehicles.erase(guid);
+        lanceSwaps.erase(guid);
         sharedPicks.erase(guid);
         giverJobs.erase(guid);
     }
@@ -238,6 +262,49 @@ namespace
     {
         std::lock_guard<std::mutex> guard(stateLock);
         return jobs.count(guid) != 0;
+    }
+
+    void SetLanceSwap(ObjectGuid guid, LanceSwap const& swap)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        lanceSwaps[guid] = swap;
+    }
+
+    std::optional<LanceSwap> GetLanceSwap(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = lanceSwaps.find(guid);
+        if (it == lanceSwaps.end())
+            return std::nullopt;
+        return it->second;
+    }
+
+    bool HasLanceSwap(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return lanceSwaps.count(guid) != 0;
+    }
+
+    void DropLanceSwap(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        lanceSwaps.erase(guid);
+    }
+
+    void NoteLanceClick(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = lanceSwaps.find(guid);
+        if (it != lanceSwaps.end())
+            it->second.clickMs = std::max<uint32>(1, getMSTime());
+    }
+
+    void NoteLanceSeated(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = lanceSwaps.find(guid);
+        if (it != lanceSwaps.end())
+            it->second.seated = true;
     }
 
     // A bot whose master is a real player playing through a client, and which is not a random bot or a selfbot. An autonomous alt counts only while it is grouped with that player.
@@ -402,6 +469,154 @@ namespace
             }
         }
         return best;
+    }
+
+    // ---------------------------------------------------------------- lances
+
+    std::vector<Item*> BagItems(Player* bot);
+
+    // True when the core refuses to seat a rider on this creature without SPELL_LANCE_EQUIPPED: its AI is the Trial of the Champion player mount, or one of its click spells has the tournament mount script or needs the aura as a caster aura.
+    bool NeedsLance(Unit* target)
+    {
+        Creature* creature = target ? target->ToCreature() : nullptr;
+        if (!creature)
+            return false;
+        if (creature->GetScriptName() == TOC5_VEHICLE_SCRIPT)
+            return true;
+        uint32 const entry = target->GetVehicleKit() ? target->GetVehicleKit()->GetCreatureEntry() : target->GetEntry();
+        SpellClickInfoMapBounds const clicks = sObjectMgr->GetSpellClickInfoMapBounds(entry);
+        for (auto itr = clicks.first; itr != clicks.second; ++itr)
+        {
+            uint32 const spellId = itr->second.spellId;
+            if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
+                if (info->CasterAuraSpell == SPELL_LANCE_EQUIPPED)
+                    return true;
+            SpellScriptsBounds const scripts = sObjectMgr->GetSpellScriptsBounds(spellId);
+            for (auto script = scripts.first; script != scripts.second; ++script)
+                if (sObjectMgr->GetScriptName(script->second) == TOURNAMENT_MOUNT_SCRIPT)
+                    return true;
+        }
+        return false;
+    }
+
+    // An item that gives SPELL_LANCE_EQUIPPED when equipped (Argent Lance 46106, Alliance Lance 46069, Horde Lance 46070 in stock data).
+    bool IsLance(ItemTemplate const* proto)
+    {
+        if (!proto)
+            return false;
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            if (proto->Spells[i].SpellId == static_cast<int32>(SPELL_LANCE_EQUIPPED) && proto->Spells[i].SpellTrigger == ITEM_SPELLTRIGGER_ON_EQUIP)
+                return true;
+        return false;
+    }
+
+    std::string EquipErrorText(InventoryResult result)
+    {
+        switch (result)
+        {
+            case EQUIP_ERR_CANT_EQUIP_LEVEL_I:
+                return "my level is too low";
+            case EQUIP_ERR_CANT_EQUIP_SKILL:
+            case EQUIP_ERR_NO_REQUIRED_PROFICIENCY:
+            case EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM:
+            case EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM2:
+                return "I cannot use it";
+            case EQUIP_ERR_INVENTORY_FULL:
+            case EQUIP_ERR_BAG_FULL:
+                return "my bags are full";
+            case EQUIP_ERR_YOU_ARE_DEAD:
+                return "I am dead";
+            case EQUIP_ERR_NOT_IN_COMBAT:
+            case EQUIP_ERR_NOT_DURING_ARENA_MATCH:
+                return "not right now";
+            default:
+                return "equip error " + std::to_string(static_cast<uint32>(result));
+        }
+    }
+
+    // Equips an item from the bags through the client's auto-equip handler, so the core's checks and the OnPlayerCanEquipItem hooks run as for a player.
+    void AutoEquip(Player* bot, Item* item)
+    {
+        WorldPacket packet(CMSG_AUTOEQUIP_ITEM, 2);
+        packet << item->GetBagSlot() << item->GetSlot();
+        WorldPackets::Item::AutoEquipItem autoEquip(std::move(packet));
+        autoEquip.Read();
+        bot->GetSession()->HandleAutoEquipItemOpcode(autoEquip);
+    }
+
+    // Puts an item into one equipment slot through the client's handler (Player::SwapItem); what was there goes to the item's old place.
+    void EquipToSlot(Player* bot, Item* item, uint8 slot)
+    {
+        WorldPacket packet(CMSG_AUTOEQUIP_ITEM_SLOT, 9);
+        packet << item->GetGUID() << slot;
+        WorldPackets::Item::AutoEquipItemSlot autoEquip(std::move(packet));
+        autoEquip.Read();
+        bot->GetSession()->HandleAutoEquipItemSlotOpcode(autoEquip);
+    }
+
+    // Equips a lance from the bot's bags and records the weapons it replaced. Returns false with the text to say.
+    bool EquipLance(Player* bot, std::string const& mountName, std::string& text)
+    {
+        Item* lance = nullptr;
+        InventoryResult result = EQUIP_ERR_ITEM_NOT_FOUND;
+        for (Item* item : BagItems(bot))
+        {
+            if (!IsLance(item->GetTemplate()))
+                continue;
+            uint16 dest = 0;
+            InventoryResult const check = bot->CanEquipItem(NULL_SLOT, dest, item, true);
+            if (check == EQUIP_ERR_OK)
+            {
+                lance = item;
+                result = check;
+                break;
+            }
+            if (!lance)
+            {
+                lance = item;
+                result = check;
+            }
+        }
+        if (!lance)
+        {
+            text = "I need a lance to ride " + mountName + ", and I have none (Argent Lance, Alliance Lance, or Horde Lance).";
+            return false;
+        }
+        std::string const lanceText = ChatHelper::FormatItem(lance->GetTemplate());
+        if (result != EQUIP_ERR_OK)
+        {
+            text = "I could not equip " + lanceText + ": " + EquipErrorText(result) + ".";
+            return false;
+        }
+
+        Item* mainHand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+        Item* offHand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+        // A two-hander or polearm pushes the off hand into the bags; with no room the core mails it away (Player::AutoUnequipOffhandIfNeed).
+        ItemTemplate const* proto = lance->GetTemplate();
+        bool const dropsOffHand = proto->InventoryType == INVTYPE_2HWEAPON || proto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM || proto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF;
+        if (offHand && dropsOffHand)
+        {
+            ItemPosCountVec room;
+            if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, room, offHand, false) != EQUIP_ERR_OK)
+            {
+                text = "I could not equip " + lanceText + ": my bags have no room for my off hand.";
+                return false;
+            }
+        }
+
+        LanceSwap swap;
+        swap.lance = lance->GetGUID();
+        swap.mainHand = mainHand ? mainHand->GetGUID() : ObjectGuid::Empty;
+        swap.offHand = offHand ? offHand->GetGUID() : ObjectGuid::Empty;
+        AutoEquip(bot, lance);
+        if (!lance->IsEquipped())
+        {
+            text = "I could not equip " + lanceText + ".";
+            return false;
+        }
+        SetLanceSwap(bot->GetGUID(), swap);
+        text = "Equipping " + lanceText + " to ride " + mountName + ".";
+        return true;
     }
 
     // Casts a spell of the bot's vehicle on a unit, at a position, or with no target, as the vehicle's driver or gunner would. Returns false with a reason.
@@ -892,6 +1107,31 @@ namespace
         }
     };
 
+    // Active while the bot has a lance the ride command equipped and is not on a mount: no ride job, not in a vehicle, and either it has sat in one since (it left), it never clicked (the job failed or timed out), or the click is SEAT_GRACE_MS old without a seat.
+    class TofuLanceRestoreTrigger : public Trigger
+    {
+    public:
+        TofuLanceRestoreTrigger(PlayerbotAI* botAI) : Trigger(botAI, LANCE_RESTORE) {}
+
+        bool IsActive() override
+        {
+            if (!bot || !bot->IsAlive())
+                return false;
+            std::optional<LanceSwap> swap = GetLanceSwap(bot->GetGUID());
+            if (!swap)
+                return false;
+            if (bot->GetVehicle())
+            {
+                if (!swap->seated)
+                    NoteLanceSeated(bot->GetGUID());
+                return false;
+            }
+            if (HasJob(bot->GetGUID()))
+                return false;
+            return swap->seated || !swap->clickMs || getMSTimeDiff(swap->clickMs, getMSTime()) > SEAT_GRACE_MS;
+        }
+    };
+
     class TofuVehicleMirrorTrigger : public Trigger
     {
     public:
@@ -969,6 +1209,15 @@ namespace
             job.type = JobType::Ride;
             job.unitTarget = target->GetGUID();
             job.startMs = getMSTime();
+            job.needsLance = NeedsLance(target);
+            if (job.needsLance && !bot->HasAura(SPELL_LANCE_EQUIPPED))
+            {
+                std::string text;
+                bool const equipped = EquipLance(bot, target->GetName(), text);
+                botAI->TellMaster(text);
+                if (!equipped)
+                    return false;
+            }
             SetJob(bot->GetGUID(), job);
             return true;
         }
@@ -1357,9 +1606,12 @@ namespace
             }
 
             bot->StopMoving();
+            if (job.needsLance && !bot->HasAura(SPELL_LANCE_EQUIPPED))
+                return Fail("I need a lance equipped to ride " + target->GetName() + ".");
             // Mounted players cannot click vehicles.
             if (bot->IsMounted())
                 bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            NoteLanceClick(bot->GetGUID());
             target->HandleSpellClick(bot);
             if (!bot->GetVehicle())
             {
@@ -1526,6 +1778,58 @@ namespace
         }
     };
 
+    // Puts back the weapons the lance replaced: the main hand into its slot (the lance goes to the main hand's place in the bags), then the off hand.
+    class TofuLanceRestoreAction : public Action
+    {
+    public:
+        TofuLanceRestoreAction(PlayerbotAI* botAI) : Action(botAI, LANCE_RESTORE) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            std::optional<LanceSwap> swap = GetLanceSwap(bot->GetGUID());
+            DropLanceSwap(bot->GetGUID());
+            if (!swap)
+                return false;
+            Item* mainHand = swap->mainHand ? bot->GetItemByGuid(swap->mainHand) : nullptr;
+            Item* offHand = swap->offHand ? bot->GetItemByGuid(swap->offHand) : nullptr;
+            std::vector<std::string> back;
+            if (mainHand && !mainHand->IsEquipped())
+            {
+                EquipToSlot(bot, mainHand, EQUIPMENT_SLOT_MAINHAND);
+                if (mainHand->IsEquipped())
+                    back.push_back(ChatHelper::FormatItem(mainHand->GetTemplate()));
+            }
+            if (offHand && !offHand->IsEquipped())
+            {
+                EquipToSlot(bot, offHand, EQUIPMENT_SLOT_OFFHAND);
+                if (offHand->IsEquipped())
+                    back.push_back(ChatHelper::FormatItem(offHand->GetTemplate()));
+            }
+            if (back.empty())
+            {
+                if ((swap->mainHand && !mainHand) || (swap->offHand && !offHand))
+                    botAI->TellMaster("I could not find my weapons to put back on.");
+                return false;
+            }
+            botAI->TellMaster("Put my " + (back.size() == 1 ? back[0] : back[0] + " and " + back[1]) + " back on.");
+            return true;
+        }
+    };
+
+    // While the ride command's lance is on, stock equip upgrades must not swap it for the bot's usual weapon.
+    class TofuLanceMultiplier : public Multiplier
+    {
+    public:
+        TofuLanceMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, LANCE_MULTIPLIER) {}
+
+        float GetValue(Action* action) override
+        {
+            if (!action || !bot || action->getName() != EQUIP_UPGRADES_ACTION)
+                return 1.0f;
+            return HasLanceSwap(bot->GetGUID()) ? 0.0f : 1.0f;
+        }
+    };
+
     // ---------------------------------------------------------------- strategy and registration
 
     class TofuQuestingStrategy : public Strategy
@@ -1547,6 +1851,12 @@ namespace
             triggers.push_back(new TriggerNode(JOB, { NextAction(JOB, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(VEHICLE_FOLLOW, { NextAction(VEHICLE_FOLLOW, ACTION_MOVE + 8.0f) }));
             triggers.push_back(new TriggerNode(VEHICLE_ANNOUNCE, { NextAction(VEHICLE_ANNOUNCE, ACTION_MOVE + 10.0f) }));
+            triggers.push_back(new TriggerNode(LANCE_RESTORE, { NextAction(LANCE_RESTORE, ACTION_MOVE + 10.0f) }));
+        }
+
+        void InitMultipliers(std::vector<Multiplier*>& multipliers) override
+        {
+            multipliers.push_back(new TofuLanceMultiplier(botAI));
         }
     };
 
@@ -1574,6 +1884,7 @@ namespace
             creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleFollowTrigger(botAI); };
             creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleMirrorTrigger(botAI); };
             creators[VEHICLE_ANNOUNCE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuVehicleAnnounceTrigger(botAI); };
+            creators[LANCE_RESTORE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuLanceRestoreTrigger(botAI); };
         }
     };
 
@@ -1592,6 +1903,7 @@ namespace
             creators[VEHICLE_FOLLOW] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleFollowAction(botAI); };
             creators[VEHICLE_MIRROR] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleMirrorAction(botAI); };
             creators[VEHICLE_ANNOUNCE] = [](PlayerbotAI* botAI) -> Action* { return new TofuVehicleAnnounceAction(botAI); };
+            creators[LANCE_RESTORE] = [](PlayerbotAI* botAI) -> Action* { return new TofuLanceRestoreAction(botAI); };
         }
     };
 
@@ -1647,7 +1959,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride, vcast, qitem, qsync quest check, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride with lances, vcast, qitem, qsync quest check, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
     }
 
 private:
