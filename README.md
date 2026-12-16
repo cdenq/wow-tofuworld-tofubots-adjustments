@@ -76,7 +76,7 @@ A player's own bots report to him in a chat channel (`Playerbots` by default) in
 
 ### Quest tally (`src/BotQuestTally.cpp`, keys `TofuBotsAdjustments.QuestTally.*`)
 
-When you accept, turn in, or abandon a quest while grouped, a round starts for every bot of yours in your party or raid. Each bot that does the same says so; then one summary line (`Accepted <quest>: 17/20.`, `Turned in ...`, `Abandoned ...`) and a `Failed:` line with the names of the rest. Bots whose class or race can never take the quest are left out of the count. With `MirrorAccept = 1`, 1.5 seconds after your accept every bot still without the quest gets it from the server as a share would give it. Turn-ins and abandons are done by mod-autonomous-altbots multibox; the tally counts them. `qsync` and `qnpc` report here too.
+When you accept, turn in, or abandon a quest while grouped, a round starts for the bots mod-autonomous-altbots multibox acts on for you (your own bots in your party or raid). Each bot that does the same says so; then one summary line (`Accepted <quest>: 17/20.`, `Turned in ...`, `Abandoned ...`) and a `Failed:` line with the names of the rest. Bots whose class or race can never take the quest are left out of the count. The tally only reports: accepts (shares, then multibox's `AcceptFallback`), turn-ins, and abandons are done by mod-autonomous-altbots multibox. `qsync` and `qnpc` report here too.
 
 - Startup log line: `TofuBotsAdjustments: quest tally enabled (mirror accept 1, wait 5 s).`
 
@@ -191,7 +191,6 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | Key | Default | Meaning |
 |---|---|---|
 | `TofuBotsAdjustments.QuestTally.Enable` | 0 | Quest rounds, the `qsync` quest check, and `qnpc` summaries |
-| `TofuBotsAdjustments.QuestTally.MirrorAccept` | 0 | Give bots your accepted quest from the server 1.5 seconds after you accept it |
 | `TofuBotsAdjustments.QuestTally.WaitSeconds` | 5 | Seconds a round waits before it names the bots that did not follow |
 
 ### Dailies

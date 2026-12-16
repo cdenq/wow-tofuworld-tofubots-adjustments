@@ -1,12 +1,14 @@
 /*
  * mod-tofubots-adjustments, quest tally (Tofu Worldview): bookkeeping of a real player's quests against his own bots (altbots, class bots, and autonomous alts grouped with him; never random bots or selfbots), posted in the Playerbots channel (BotChannel.cpp).
  *
- * Rounds: when the master accepts, turns in, or abandons a quest, a round starts for every own bot of his in his party or raid (any map). Each bot that does the same says so (its own line), and when the round closes one summary line with the count of bots that did it out of the bots that could, plus a "Failed:" line naming the rest.
- *   accept    with QuestTally.MirrorAccept = 1, 1.5 s after the master's accept every bot still without the quest gets it from the server as a share would give it (AddQuestAndCheckCompletion with the master as giver, the starter item of an item-started quest, the quest's source spell). Bots that already got it (stock playerbots copying his accept at the NPC, Jamba sharing) count as done. Without MirrorAccept the round only watches for QuestTally.WaitSeconds.
- *   turn in   done when the bot no longer has the quest in its log (mod-autonomous-altbots multibox turns it in and says "Turned in ..."); failed when it never had it or still has it after WaitSeconds. The summary waits at least 2 s after the turn-in, so it comes after the bots' own lines.
+ * Rounds: when the master accepts, turns in, or abandons a quest, a round starts for the bots mod-autonomous-altbots' multibox acts on for him (TofuAutonomousAlt::MultiboxAltsOf: his own bots in his party or raid, any map). The tally only reports: multibox does every accept (after shares), turn-in, and abandon. Each bot that does the same says so (its own line), and when the round closes one summary line with the count of bots that did it out of the bots that could, plus a "Failed:" line naming the rest.
+ *   accept    done when the bot has the quest (a share such as Jamba's, or multibox's accept fallback after Multibox.AcceptFallbackSeconds); failed with the reason when it still lacks it WaitSeconds after the fallback time.
+ *   turn in   done when the bot no longer has the quest in its log (multibox turns it in and says "Turned in ..."); failed when it never had it or still has it after WaitSeconds. The summary waits at least 2 s after the turn-in, so it comes after the bots' own lines.
  *   abandon   counts only bots that had the quest; done when it is gone from the log (multibox abandons it).
  *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, failed when it gives up or after GiverTimeoutMs.
  * Bots whose class or race can never take the quest are left out of the count and named in the summary as such.
+ *
+ * qnpc rounds and the quest check use every own bot of his (TofuBots::IsOwnBot), as the qnpc and qsync commands do.
  *
  * Quest check (qsync): compares each own bot's quest log with the master's. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
  *
@@ -46,7 +48,6 @@
 
 namespace
 {
-    constexpr uint32 MIRROR_DELAY_MS = 1500;      // stock playerbots and Jamba get the first go, so giver scripts run for bots at the NPC
     constexpr uint32 TURNIN_SUMMARY_DELAY_MS = 2000; // the turn-in summary waits this long, so the bots' own lines (multibox, stock talk to quest giver) come first
     constexpr uint32 CHECK_REPEAT_MS = 3000;      // one qsync check per master in this time, however many bots heard the command
     constexpr uint32 GIVER_TIMEOUT_MS = 45000;
@@ -55,7 +56,6 @@ namespace
     struct Settings
     {
         bool enable = false;
-        bool mirrorAccept = false;
         uint32 waitMs = 5000;
     };
 
@@ -65,7 +65,6 @@ namespace
     {
         Settings s;
         s.enable = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.QuestTally.Enable", false);
-        s.mirrorAccept = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.QuestTally.MirrorAccept", false);
         s.waitMs = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("TofuBotsAdjustments.QuestTally.WaitSeconds", 5), 1, 60) * IN_MILLISECONDS;
         settings = s;
     }
@@ -102,7 +101,6 @@ namespace
         uint32 questId = 0;
         uint32 startMs = 0;
         bool rosterFilled = false;
-        bool mirrored = false;
         std::vector<BotEntry> bots;
         // qnpc
         ObjectGuid giver;
@@ -119,7 +117,7 @@ namespace
 
     // ---------------------------------------------------------------- helpers
 
-    // Every own bot of the master in his party or raid, on any map.
+    // Every own bot of the master in his party or raid, on any map (qnpc and the quest check).
     std::vector<Player*> OwnBotsOf(Player* master)
     {
         std::vector<Player*> bots;
@@ -136,6 +134,14 @@ namespace
                 bots.push_back(member);
         }
         return bots;
+    }
+
+    // The bots a quest round counts: exactly those multibox accepts, turns in, and abandons for (any map).
+    std::vector<Player*> RoundBotsOf(Player* master, Kind kind)
+    {
+        if (kind == Kind::Giver)
+            return OwnBotsOf(master);
+        return TofuAutonomousAlt::MultiboxAltsOf(master);
     }
 
     bool InLog(Player* player, uint32 questId)
@@ -256,39 +262,6 @@ namespace
         return "cannot take it";
     }
 
-    // ---------------------------------------------------------------- accept mirror
-
-    void GiveStarterItem(Player* bot, Quest const* quest)
-    {
-        Givers const& index = GiverIndex();
-        auto it = index.startItem.find(quest->GetQuestId());
-        if (it == index.startItem.end() || bot->HasItemCount(it->second, 1, true))
-            return;
-        for (uint32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
-            if (quest->RequiredItemId[i] == it->second)
-            {
-                bot->StoreNewItemInBestSlots(it->second, std::max<uint32>(quest->RequiredItemCount[i], 1));
-                return;
-            }
-    }
-
-    // Gives the bot the quest as a share from the master would. World thread.
-    bool MirrorAccept(Player* bot, Player* master, Quest const* quest)
-    {
-        uint32 const questId = quest->GetQuestId();
-        if (bot->GetQuestStatus(questId) != QUEST_STATUS_NONE || quest->IsAutoComplete())
-            return false;
-        if (!bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
-            return false;
-        bot->AddQuestAndCheckCompletion(quest, master);
-        if (bot->GetQuestStatus(questId) == QUEST_STATUS_NONE)
-            return false;
-        GiveStarterItem(bot, quest);
-        if (quest->GetSrcSpell() > 0)
-            bot->CastSpell(bot, quest->GetSrcSpell(), true);
-        return true;
-    }
-
     // ---------------------------------------------------------------- rounds
 
     BotEntry EntryFor(Player* bot)
@@ -304,7 +277,7 @@ namespace
         if (round.rosterFilled)
             return;
         round.rosterFilled = true;
-        for (Player* bot : OwnBotsOf(master))
+        for (Player* bot : RoundBotsOf(master, round.kind))
             round.bots.push_back(EntryFor(bot));
     }
 
@@ -325,7 +298,7 @@ namespace
         if (kind == Kind::TurnIn || kind == Kind::Abandon)
         {
             round.rosterFilled = true;
-            for (Player* bot : OwnBotsOf(master))
+            for (Player* bot : RoundBotsOf(master, kind))
             {
                 BotEntry entry = EntryFor(bot);
                 if (bot->IsInMap(master))
@@ -342,7 +315,7 @@ namespace
     }
 
     // Updates one bot of a quest round; returns its line to say, if any. World thread.
-    std::string Evaluate(Round& round, BotEntry& entry, Player* bot, Player* master, Quest const* quest, bool timeUp)
+    std::string Evaluate(Round& round, BotEntry& entry, Player* bot, Quest const* quest, bool timeUp)
     {
         uint32 const questId = round.questId;
         if (!entry.hadKnown)
@@ -364,12 +337,7 @@ namespace
                     entry.result = BotResult::Excluded;
                     return "";
                 }
-                if (settings.mirrorAccept && round.mirrored && MirrorAccept(bot, master, quest))
-                {
-                    entry.result = BotResult::Done;
-                    return "Accepted " + QuestLink(quest) + " (synced with you).";
-                }
-                if ((settings.mirrorAccept && round.mirrored) || timeUp)
+                if (timeUp)
                 {
                     entry.result = BotResult::Failed;
                     return "Could not accept " + QuestLink(quest) + ": " + BlockReason(bot, quest) + ".";
@@ -511,14 +479,8 @@ namespace
         if (!quest)
             return true;
 
-        if (round.kind == Kind::Accept && settings.mirrorAccept && !round.mirrored)
-        {
-            if (elapsed < MIRROR_DELAY_MS)
-                return false;
-            round.mirrored = true;
-        }
-
-        bool const timeUp = elapsed >= settings.waitMs + (round.kind == Kind::Accept && settings.mirrorAccept ? MIRROR_DELAY_MS : 0);
+        // An accept waits for multibox's accept fallback too (0 when that is off).
+        bool const timeUp = elapsed >= settings.waitMs + (round.kind == Kind::Accept ? TofuAutonomousAlt::MultiboxAcceptFallbackMs() : 0);
         bool open = false;
         for (BotEntry& entry : round.bots)
         {
@@ -530,7 +492,7 @@ namespace
                 entry.result = BotResult::Failed;
                 continue;
             }
-            std::string const line = Evaluate(round, entry, bot, master, quest, timeUp);
+            std::string const line = Evaluate(round, entry, bot, quest, timeUp);
             if (!line.empty())
                 TofuBots::Channel::BotLine(bot, master, line);
             if (entry.result == BotResult::Pending)
@@ -835,7 +797,7 @@ public:
 
     void OnStartup() override
     {
-        LOG_INFO("module", "TofuBotsAdjustments: quest tally {} (mirror accept {}, wait {} s).", settings.enable ? "enabled" : "disabled", settings.mirrorAccept ? 1 : 0, settings.waitMs / IN_MILLISECONDS);
+        LOG_INFO("module", "TofuBotsAdjustments: quest tally {} (wait {} s; accepts, turn-ins, and abandons by mod-autonomous-altbots multibox).", settings.enable ? "enabled" : "disabled", settings.waitMs / IN_MILLISECONDS);
     }
 
     // World thread, no map updating: rounds may read and change bots on any map.
@@ -887,7 +849,7 @@ class TofuBotQuestTally_PlayerScript : public PlayerScript
 public:
     TofuBotQuestTally_PlayerScript() : PlayerScript("TofuBotQuestTally_PlayerScript", { PLAYERHOOK_ON_PLAYER_QUEST_ACCEPT, PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_ABANDON }) {}
 
-    // Map thread of the master. Also fires for bots (shares, the mirror, NPCs); those are not tallied masters.
+    // Map thread of the master. Also fires for bots (shares, the multibox accept fallback); those are not tallied masters.
     void OnPlayerQuestAccept(Player* player, Quest const* quest) override
     {
         if (quest && IsTalliedMaster(player))

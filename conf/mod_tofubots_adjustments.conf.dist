@@ -272,23 +272,15 @@ TofuBotsAdjustments.Channel.WhisperReplies = 1
 
 #
 #    TofuBotsAdjustments.QuestTally.Enable
-#        Description: Quest rounds, the qsync quest check, and qnpc summaries.
+#        Description: Quest rounds, the qsync quest check, and qnpc summaries. The rounds only report: accepts (after shares), turn-ins, and abandons are done by mod-autonomous-altbots (AutonomousAltBots.Multibox.Quests and Multibox.AcceptFallback), and a round counts the bots it acts on.
 #        Default:     0 - (Disabled)
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.QuestTally.Enable = 0
 
 #
-#    TofuBotsAdjustments.QuestTally.MirrorAccept
-#        Description: 1.5 seconds after you accept a quest, every bot of yours still without it gets it from the server, as a share would give it (with the starter item of an item-started quest). A quest giver's own accept scripts (escort starts, items it hands over) do not run for those bots; use qnpc at the giver for such quests.
-#        Default:     0 - (Disabled: the round only watches for WaitSeconds while stock playerbots and party shares give bots the quest)
-#                     1 - (Enabled)
-
-TofuBotsAdjustments.QuestTally.MirrorAccept = 0
-
-#
 #    TofuBotsAdjustments.QuestTally.WaitSeconds
-#        Description: Seconds a round waits for bots to accept, turn in, or abandon before it names the ones that did not (1 to 60).
+#        Description: Seconds a round waits for bots to accept, turn in, or abandon before it names the ones that did not (1 to 60). An accept round also waits AutonomousAltBots.Multibox.AcceptFallbackSeconds when that fallback is on.
 #        Default:     5
 
 TofuBotsAdjustments.QuestTally.WaitSeconds = 5
