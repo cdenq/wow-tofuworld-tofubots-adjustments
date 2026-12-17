@@ -105,7 +105,7 @@ namespace
         std::vector<uint32> bonus; // trainer spells taught once the target is reached (stock trainer_spell at core 020e207)
     };
 
-    // Targets (Chris, 2026-12-17): the minimum the profession bonus needs, the dailies for Cooking (350) and Jewelcrafting (375), Alchemy 435 for the Northrend flasks Mixology boosts, First Aid 400 (Heavy Frostweave Bandage, taught only by Manual 39152, which must be in the bags or guild bank tabs).
+    // Targets (Chris, 2026-12-17): the minimum the profession bonus needs, the dailies for Cooking (350) and Jewelcrafting (375), Alchemy 435 for the Northrend flasks Mixology boosts, First Aid 400 (past 350 only Frostweave Bandage 45545 comes from a trainer; Heavy Frostweave Bandage needs Manual 39152, which bots never use, so the bot stops where Frostweave turns gray if that is below 400).
     std::vector<Profession> const PROFESSIONS = {
         { "alchemy", SKILL_ALCHEMY, 435, { 53042, 53901, 53902, 53903, 54213 } },
         { "blacksmithing", SKILL_BLACKSMITHING, 400, { 55628, 55641 } },
