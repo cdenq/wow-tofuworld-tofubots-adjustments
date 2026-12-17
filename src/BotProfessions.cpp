@@ -2,7 +2,7 @@
  * mod-tofubots-adjustments (Tofu Worldview): "train <profession>" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
  * At the GM Island guild hub (the hub point and radius of mod-autonomous-altbots' AutonomousAltBots.Hub.* keys), the bot levels one crafting profession from its skill to that profession's target (TARGETS: the skill its profession bonus needs, and the Cooking and Jewelcrafting dailies), as a player would:
- *  1. It reads its bags and the guild bank tabs in Professions.GuildBankTabs (1 and 2) and plans the cheapest path: at each skill it picks the recipe with the lowest gold cost per expected skill point, counting reagents in its bags or those tabs as free (ties go to the recipe that uses the most of them), vendor reagents at the hub vendors' price, intermediates as recipes of their own, and dust, essences, shards, gems, and pigments from disenchanting, prospecting, or milling items in those tabs (expected yields from the loot tables). It trains only the ranks and recipes the path uses, plus the profession's bonus recipes (BONUS), and uses recipe items (manuals, patterns) it finds in its bags or those tabs. Skill gain: the live SkillGain.Crafting points per skill-up, and the SkillChance bands as the four-band core patch 0002 uses them (Orange and Yellow below the yellow-gray midpoint, Green from it to gray, Grey at gray).
+ *  1. It reads its bags and the guild bank tabs in Professions.GuildBankTabs (1 and 2) and plans the cheapest path: at each skill it picks the recipe with the lowest gold cost per expected skill point, counting reagents in its bags or those tabs as free (ties go to fewer casts, then to the recipe whose scarcest reagent is most plentiful there), vendor reagents at the hub vendors' price, intermediates as recipes of their own, and dust, essences, shards, gems, and pigments from disenchanting, prospecting, or milling items in those tabs (expected yields from the loot tables). It trains only the ranks and recipes the path uses, plus the profession's bonus recipes (BONUS). It learns recipes only from hub trainers and never uses recipe items (manuals, patterns, plans). Skill gain: the live SkillGain.Crafting points per skill-up, and the SkillChance bands as the four-band core patch 0002 uses them (Orange and Yellow below the yellow-gray midpoint, Green from it to gray, Grey at gray).
  *  2. It walks to a guild vault and takes exactly the planned items and the gold the plan costs beyond what it carries, then to the vendors, trainers, and crafting stations of the hub (forge, anvil, and the other spell focus objects), and crafts. Enchanting enchants its own equipped gear (overwriting enchants).
  *  3. When the plan ends below the target it plans again (at most MAX_PLANS times). At the end it deposits back into those tabs everything it crafted, what is left of what it withdrew, and the unused part of the gold it withdrew; it keeps its own gold and its tools.
  * It says why it stops when it cannot go on (level, no recipe, gold, guild bank rights).
@@ -246,8 +246,6 @@ namespace
         std::vector<uint32> totemCategories;
         uint32 focus = 0;
         std::optional<TrainerOffer> trainer; // cheapest hub trainer that teaches it
-        std::vector<uint32> recipeItems;     // items that teach it
-        uint32 recipeItemSkill = 0;          // skill a recipe item needs
     };
 
     struct Yield
@@ -270,7 +268,6 @@ namespace
         std::unordered_map<uint32, Recipe> recipes;                        // recipe spell -> recipe
         std::unordered_map<uint32, std::vector<uint32>> producers;         // item -> recipe spells creating it
         std::unordered_map<uint32, std::vector<std::pair<uint32, Yield>>> sources; // result item -> (source item, yield)
-        std::unordered_map<uint32, uint32> recipeItemSpell;                // recipe item -> recipe spell it teaches
     };
 
     std::once_flag indexOnce;
@@ -516,21 +513,6 @@ namespace
                 idx.foci[goInfo->spellFocus.focusId].push_back(spot);
         }
 
-        // Every recipe item: the recipe it teaches (Spells[1] of a recipe class item, as the core's learning spell 483 uses it).
-        for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
-        {
-            if (proto.Class != ITEM_CLASS_RECIPE)
-                continue;
-            for (auto const& spell : proto.Spells)
-                if (spell.SpellId > 0 && spell.SpellId != 483 && spell.SpellId != 55884)
-                    if (Recipe* recipe = RecipeFor(static_cast<uint32>(spell.SpellId)))
-                    {
-                        recipe->recipeItems.push_back(entry);
-                        recipe->recipeItemSkill = proto.RequiredSkillRank;
-                        idx.recipeItemSpell[entry] = recipe->spell;
-                    }
-        }
-
         // Disenchanting, prospecting, and milling: expected results per cast.
         std::unordered_map<uint32, LootRows> const references = LoadLoot("reference_loot_template");
         std::unordered_map<uint32, LootRows> const disenchant = LoadLoot("disenchant_loot_template");
@@ -607,7 +589,6 @@ namespace
         Rank,    // train a rank at a trainer
         Learn,   // train a recipe at a trainer
         Bonus,   // train a bonus recipe at a trainer
-        UseBook, // learn a recipe from a recipe item
         Process, // disenchant, prospect, or mill
         Craft,   // craft (or enchant) a recipe
     };
@@ -616,7 +597,7 @@ namespace
     {
         StepKind kind;
         uint32 spell = 0;      // recipe, rank, or processing spell
-        uint32 item = 0;       // recipe item, or source item
+        uint32 item = 0;       // Process: source item
         uint32 times = 0;      // casts
         uint32 untilSkill = 0; // Craft: stop once the skill reaches this (0: intermediate, cast `times`)
         TrainerOffer offer{};  // Rank, Learn, Bonus
@@ -776,7 +757,7 @@ namespace
                         std::vector<Step> trialSteps = steps;
                         auto trialWithdraw = withdraw;
                         auto trialBuy = buy;
-                        double cost = LearnCost(*recipe, trialSteps, trialWithdraw);
+                        double cost = LearnCost(*recipe, trialSteps);
                         for (auto const& [reagent, perCast] : recipe->reagents)
                             if (cost < INF)
                                 cost += Resolve(reagent, perCast * casts, depth + 1, trialSteps, trialWithdraw, trialBuy);
@@ -864,8 +845,8 @@ namespace
             return cost;
         }
 
-        // Gold to learn the recipe now (0 when known or from a recipe item), INF when it cannot be learned at this skill and level.
-        double LearnCost(Recipe const& recipe, std::vector<Step>& steps, std::map<uint32, uint32>& withdraw)
+        // Gold to learn the recipe now at a hub trainer (0 when known), INF when no hub trainer teaches it at this skill and level.
+        double LearnCost(Recipe const& recipe, std::vector<Step>& steps)
         {
             if (Knows(recipe.spell))
                 return 0.0;
@@ -882,23 +863,6 @@ namespace
                     return recipe.trainer->cost;
                 }
             }
-            if (recipe.recipeItemSkill <= skill)
-                for (uint32 book : recipe.recipeItems)
-                {
-                    if (Take(inv.bags, book, 1))
-                    {
-                        known.insert(recipe.spell);
-                        steps.push_back({ StepKind::UseBook, recipe.spell, book, 1, 0, {} });
-                        return 0.0;
-                    }
-                    if (Take(inv.bank, book, 1))
-                    {
-                        withdraw[book] += 1;
-                        known.insert(recipe.spell);
-                        steps.push_back({ StepKind::UseBook, recipe.spell, book, 1, 0, {} });
-                        return 0.0;
-                    }
-                }
             return INF;
         }
 
@@ -976,7 +940,7 @@ namespace
                     continue;
                 }
 
-                // The cheapest recipe per expected skill point; ties to the one that uses the most bank and bag items.
+                // The cheapest recipe per expected skill point; ties to fewer casts, then to the most plentiful scarcest reagent in the bags and tabs.
                 struct Choice
                 {
                     double perPoint = INF;
@@ -1018,7 +982,7 @@ namespace
                         std::unordered_set<uint32> const savedTools = toolCategories;
                         std::vector<Step> steps;
                         std::map<uint32, uint32> withdraw, buy;
-                        double gold = LearnCost(recipe, steps, withdraw);
+                        double gold = LearnCost(recipe, steps);
                         uint32 free = 0;
                         for (auto const& [reagent, perCast] : recipe.reagents)
                         {
@@ -1070,8 +1034,6 @@ namespace
                 for (Step const& step : best.steps)
                 {
                     if (step.kind == StepKind::Learn)
-                        known.insert(step.spell);
-                    if (step.kind == StepKind::UseBook)
                         known.insert(step.spell);
                     plan.steps.push_back(step);
                 }
@@ -1702,7 +1664,7 @@ namespace
                             if (uint32 const count = bot->GetItemCount(item, false))
                                 request.items[item] += count;
                     for (auto const& [item, count] : job.withdrawn)
-                        if (!IsTool(item) && !idx.recipeItemSpell.count(item))
+                        if (!IsTool(item))
                             if (uint32 const have = bot->GetItemCount(item, false))
                                 request.items[item] = std::max(request.items[item], std::min(have, count));
                     request.gold = std::min<uint64>(job.goldWithdrawn, bot->GetMoney());
@@ -1854,17 +1816,6 @@ namespace
                     trainer->TeachSpell(npc, bot, spell->SpellId);
                     if (!bot->HasSpell(step.offer.learned) && !bot->HasSpell(spell->SpellId))
                         return Stop(job, "I could not train " + SpellText(step.offer.learned));
-                    return Next(job);
-                }
-                case StepKind::UseBook:
-                {
-                    if (!bot->HasSpell(step.spell))
-                    {
-                        if (!bot->HasItemCount(step.item, 1, false))
-                            return Stop(job, "I do not have " + ItemText(step.item));
-                        bot->learnSpell(step.spell);
-                        bot->DestroyItemCount(step.item, 1, true);
-                    }
                     return Next(job);
                 }
                 case StepKind::Process:
