@@ -2,8 +2,9 @@
  * mod-tofubots-adjustments (Tofu Worldview): fishing for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
  * Whisper or party chat commands from the bot's master:
- * - "fish": when the bot is not fishing yet, it puts its weapons away and equips a fishing pole from its bags (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"), takes the stock Hold stance ("stay chat shortcut"), turns to the nearest water, and casts mod-autofish's Auto-Fishing (900020). Repeating it while the buff Fishing the Day Away... (900021) is on does nothing.
- * - "stop fishing": ends the buff and puts the stored weapons back. The stance is left as it is. Then, with a friendly vendor or a guild bank within Fishing.ServiceRange, it walks there, sells its junk and deposits its items by mod-autonomous-altbots' multibox rules (TofuAutonomousAlt::SellJunk and DepositToGuildBank), and the stay strategy brings it back.
+ * - "fish": when the bot is not fishing yet, it puts its weapons away and equips a fishing pole from its bags (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"; a bot already holding a pole stores "0:0", put its best weapons back), takes the stock Hold stance ("stay chat shortcut"), turns to the nearest water, and casts mod-autofish's Auto-Fishing (900020). Repeating it while the buff Fishing the Day Away... (900021) is on does nothing.
+ * - "fish train" (playerbots splits the whisper at its last space, so this is "fish" with the parameter "train"): the same, and training Fishing (toggle "fishing training"): whenever the next Fishing rank can be learned, the bot walks to the nearest fishing trainer within Fishing.TrainRange, first to a guild vault there for the gold it lacks (Guild::HandleMemberWithdrawMoney on the world thread, so the rank's gold rights and daily limit apply), learns the rank (Trainer::TeachSpell), and walks back to its spot and fishes again (Chris, 2026-12-17). Plain "fish" turns training off.
+ * - "stop fishing": ends the buff and puts the stored weapons back; a bot still holding a pole afterwards (no record, weapons gone, or the pole was on before "fish") puts on its best weapons from its bags with the stock gear pick (EquipUpgradeAction). The stance is left as it is. Then, with a friendly vendor or a guild bank within Fishing.ServiceRange, it walks there, sells its junk and deposits its items by mod-autonomous-altbots' multibox rules (TofuAutonomousAlt::SellJunk and DepositToGuildBank), and the stay strategy brings it back.
  * - Bags full while it holds its spot with the pole (mod-autofish ended the buff): the same trip with the pole on, then back to its spot and fishing again (Chris, 2026-12-17).
  * Trigger "tofu fishing restore" puts the stored weapons back by itself when the bot is in combat, or when the buff is gone and the bot no longer holds the stay strategy (stock "follow", or Unbot's Follow "nc +follow,-stay", replaced it). Multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon while weapons are stored, and, while the bot is out of combat with weapons stored, keeps it out of fights and in place: no assist, attack, or spell cast (heals and buffs included) and no walking off to loot, eat, drink, or reach a target, while every chat command still runs (a commanded "attack" too). Before 2026-12-17 the bot went stock "passive" instead, which also dropped every chat command but follow and stay ones, "stop fishing" included.
  *
@@ -16,6 +17,8 @@
 #include "GameObject.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "Guild.h"
+#include "GuildMgr.h"
 #include "Item.h"
 #include "ItemPackets.h"
 #include "Log.h"
@@ -24,7 +27,10 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
+#include "Trainer.h"
 #include "Spell.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -33,6 +39,7 @@
 #include "AttackAction.h"
 #include "ChatCommandTrigger.h"
 #include "ChatHelper.h"
+#include "EquipAction.h"
 #include "Event.h"
 #include "FishingAction.h"
 #include "GenericSpellActions.h"
@@ -85,6 +92,9 @@ namespace
     std::string const SERVICE = "tofu fishing service";                       // walk to a vendor and a guild bank after fishing
     std::string const RESUME = "tofu fishing resume";                         // fish again at its spot after a bags-full trip
     std::string const BAGS_FULL = "tofu fishing bags full";                   // the catch no longer fits while it holds its spot
+    std::string const TRAIN = "tofu fishing train";                           // fish train: learn the next Fishing rank when it can
+    std::string const PARAM_TRAIN = "train";
+    std::string const TRAIN_TOGGLE = "fishing training";                      // value "1" while fish train is on
     std::string const MULTIPLIER_NAME = "tofu fishing";
     std::string const EQUIP_UPGRADES_ACTION = "equip upgrades packet action"; // stock: swaps in "better" gear now and then, which would take the pole off
     std::string const STAY_SHORTCUT = "stay chat shortcut";                   // stock "stay" whisper: Hold where it stands
@@ -108,11 +118,15 @@ namespace
     constexpr float SERVICE_WALK_SPEED = 7.0f;         // yards per second on foot, for the trip timeout
     constexpr uint32 BANK_RESULT_WAIT_MS = 5 * IN_MILLISECONDS;
     constexpr float RESUME_DISTANCE = 2.0f;            // back within this of its stay point: fish again
+    constexpr int32 TRAIN_CHECK_MS = 5000;             // fish train: is the next rank learnable
+    constexpr uint32 FISHING_MAX_SKILL = 450;          // Grand Master: nothing left to learn
+    constexpr uint32 RANK_LEARN_MARGIN = 25;           // a rank can be learned 25 points below the current rank's cap (trainer list 97: 50, 125, 200, 275, 350)
 
     struct Settings
     {
         bool enable = false;
         float serviceRange = 50.0f; // vendor and guild bank within this many yards of the bot when fishing stops (0 = off)
+        float trainRange = 150.0f;  // fish train: fishing trainer and guild vault within this many yards of the bot
     };
 
     Settings settings;
@@ -122,6 +136,7 @@ namespace
         Settings s;
         s.enable = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Fishing.Enable", false);
         s.serviceRange = std::max(0.0f, sConfigMgr->GetOption<float>("TofuBotsAdjustments.Fishing.ServiceRange", 50.0f));
+        s.trainRange = std::max(10.0f, sConfigMgr->GetOption<float>("TofuBotsAdjustments.Fishing.TrainRange", 150.0f));
         settings = s;
     }
 
@@ -241,11 +256,20 @@ namespace
         return low ? bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(low)) : nullptr;
     }
 
-    // Puts the stored weapons back (the main hand into its slot, the pole goes to the main hand's place in the bags; then the off hand) and forgets them. Returns the text to say, or "" when nothing was stored.
-    std::string RestoreGear(Player* bot)
+    std::string ItemNames(std::vector<std::string> const& names)
+    {
+        if (names.empty())
+            return "";
+        if (names.size() == 1)
+            return names[0];
+        return names[0] + " and " + names[1];
+    }
+
+    // Puts the stored weapons back (the main hand into its slot, the pole goes to the main hand's place in the bags; then the off hand) and forgets them. When a fishing pole is still in the main hand afterwards (nothing was stored for it, a stored weapon is gone, or the pole was on before "fish"), the stock gear pick puts the best weapons from the bags on. With force, this also runs with nothing stored. Returns the text to say, or "" when nothing was stored and force is false.
+    std::string RestoreGear(Player* bot, PlayerbotAI* botAI, bool force)
     {
         StoredGear const gear = GetStoredGear(bot);
-        if (!gear.stored)
+        if (!gear.stored && !force)
             return "";
         TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), GEAR_TOGGLE, false);
 
@@ -264,13 +288,29 @@ namespace
             if (offHand->IsEquipped())
                 back.push_back(ChatHelper::FormatItem(offHand->GetTemplate()));
         }
-        if (back.empty())
+
+        if (botAI && IsFishingPole(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND)))
         {
-            if ((gear.mainHand && !mainHand) || (gear.offHand && !offHand))
-                return "I could not find my weapons to put back on.";
-            return "I had no weapons to put back on.";
+            Item* beforeMain = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+            Item* beforeOff = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+            // Twice: an off hand only fits once the two-handed pole is out of the main hand.
+            EquipUpgradeAction(botAI).Execute(Event());
+            EquipUpgradeAction(botAI).Execute(Event());
+            Item* afterMain = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+            Item* afterOff = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+            if (afterMain && afterMain != beforeMain && back.size() < 2)
+                back.push_back(ChatHelper::FormatItem(afterMain->GetTemplate()));
+            if (afterOff && afterOff != beforeOff && back.size() < 2)
+                back.push_back(ChatHelper::FormatItem(afterOff->GetTemplate()));
         }
-        return "Put my " + (back.size() == 1 ? back[0] : back[0] + " and " + back[1]) + " back on.";
+
+        if (!back.empty())
+            return "Put my " + ItemNames(back) + " back on.";
+        if (IsFishingPole(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND)))
+            return "I have no weapon in my bags to put on.";
+        if ((gear.mainHand && !mainHand) || (gear.offHand && !offHand))
+            return "I could not find my weapons to put back on.";
+        return "My weapons are already on.";
     }
 
     // Equips a fishing pole when none is in the main hand, storing the weapons it replaced. Returns false with the text to say.
@@ -278,7 +318,12 @@ namespace
     {
         Item* mainHand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
         if (IsFishingPole(mainHand))
+        {
+            // Already holding a pole: nothing to take off, but its best weapons go back on when it stops.
+            if (!HasStoredGear(bot))
+                StoreGear(bot, nullptr, nullptr);
             return true;
+        }
 
         Item* pole = nullptr;
         InventoryResult result = EQUIP_ERR_ITEM_NOT_FOUND;
@@ -429,8 +474,11 @@ namespace
             resumePending.erase(guid);
     }
 
+    void ForgetTraining(ObjectGuid guid);
+
     void ForgetService(ObjectGuid guid)
     {
+        ForgetTraining(guid);
         std::lock_guard<std::mutex> guard(serviceLock);
         serviceJobs.erase(guid);
         bankRequests.erase(guid);
@@ -569,6 +617,270 @@ namespace
         return bot->CastSpell(bot, SPELL_AUTO_FISHING, false) == SPELL_CAST_OK;
     }
 
+
+    // ---------------------------------------------------------------- fish train: the next Fishing rank
+
+    bool TrainingOn(Player* bot)
+    {
+        return bot && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TRAIN_TOGGLE);
+    }
+
+    void SetTraining(Player* bot, bool on)
+    {
+        TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TRAIN_TOGGLE, on);
+    }
+
+    // The cap of the bot's Fishing rank (0 without Fishing): the key of the "already said" note, so a new rank asks again.
+    uint32 FishingCap(Player* bot)
+    {
+        return bot->HasSkill(SKILL_FISHING) ? bot->GetPureMaxSkillValue(SKILL_FISHING) : 0;
+    }
+
+    // Cheap test before any search: no Fishing yet, or the skill within RANK_LEARN_MARGIN of its cap below Grand Master.
+    bool RankMayBeReady(Player* bot)
+    {
+        if (!bot->HasSkill(SKILL_FISHING))
+            return true;
+        uint32 const cap = bot->GetPureMaxSkillValue(SKILL_FISHING);
+        return cap < FISHING_MAX_SKILL && bot->GetPureSkillValue(SKILL_FISHING) + RANK_LEARN_MARGIN >= cap;
+    }
+
+    // The spell a trainer spell teaches: the target of its learn effect, else the spell itself.
+    uint32 LearnedSpell(uint32 trainerSpellId)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(trainerSpellId);
+        if (!info)
+            return 0;
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.IsEffect(SPELL_EFFECT_LEARN_SPELL) && effect.TriggerSpell)
+                return effect.TriggerSpell;
+        return trainerSpellId;
+    }
+
+    bool IsFishingRank(uint32 spellId)
+    {
+        SkillLineAbilityMapBounds const bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
+        for (auto itr = bounds.first; itr != bounds.second; ++itr)
+            if (itr->second->SkillLine == SKILL_FISHING)
+                return true;
+        return false;
+    }
+
+    std::string RankText(uint32 learnedSpell)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(learnedSpell);
+        std::string const rank = info && info->Rank[0] ? info->Rank[0] : "";
+        return rank.empty() ? "the next Fishing rank" : rank + " Fishing";
+    }
+
+    struct TrainOffer
+    {
+        Creature* trainer = nullptr;
+        uint32 spellId = 0;   // trainer spell
+        uint32 learned = 0;   // the rank spell it teaches
+        uint32 cost = 0;      // copper, after the reputation discount
+    };
+
+    struct FishingTrainerCheck
+    {
+        Player* bot;
+        float range;
+        bool operator()(Creature* creature) const
+        {
+            return creature->IsAlive() && creature->IsTrainer() && !creature->IsHostileTo(bot) && bot->IsWithinDistInMap(creature, range);
+        }
+    };
+
+    // The nearest trainer within range that can teach the bot a Fishing rank now (Trainer::CanTeachSpell: skill, level, earlier rank).
+    std::optional<TrainOffer> FindRankOffer(Player* bot, float range)
+    {
+        std::list<Creature*> found;
+        FishingTrainerCheck check{ bot, range };
+        Acore::CreatureListSearcher<FishingTrainerCheck> searcher(bot, found, check);
+        Cell::VisitObjects(bot, searcher, range);
+        found.sort([bot](Creature* a, Creature* b) { return bot->GetExactDistSq(a) < bot->GetExactDistSq(b); });
+        for (Creature* creature : found)
+        {
+            Trainer::Trainer* trainer = sObjectMgr->GetTrainer(creature->GetEntry());
+            if (!trainer || !trainer->IsTrainerValidForPlayer(bot))
+                continue;
+            for (Trainer::Spell const& spell : trainer->GetSpells())
+            {
+                uint32 const learned = LearnedSpell(spell.SpellId);
+                if (!learned || !IsFishingRank(learned) || !trainer->CanTeachSpell(bot, &spell))
+                    continue;
+                TrainOffer offer;
+                offer.trainer = creature;
+                offer.spellId = spell.SpellId;
+                offer.learned = learned;
+                offer.cost = static_cast<uint32>(spell.MoneyCost * bot->GetReputationPriceDiscount(creature));
+                return offer;
+            }
+        }
+        return std::nullopt;
+    }
+
+    enum class TrainPhase
+    {
+        Vault,
+        VaultWait,
+        Trainer
+    };
+
+    struct TrainJob
+    {
+        TrainPhase phase = TrainPhase::Trainer;
+        ObjectGuid trainer;
+        ObjectGuid vault;
+        uint32 spellId = 0;
+        uint32 learned = 0;
+        uint32 cost = 0;
+        uint32 need = 0;        // copper to take from the guild bank
+        uint32 startMs = 0;
+        uint32 timeoutMs = 0;
+        uint32 askedMs = 0;
+    };
+
+    std::unordered_map<ObjectGuid, TrainJob> trainJobs;           // under serviceLock
+    std::unordered_map<ObjectGuid, uint32> withdrawRequests;      // bot -> copper, for the world thread
+    std::unordered_map<ObjectGuid, bool> withdrawResults;         // bot -> the guild gave it
+    std::unordered_map<ObjectGuid, uint32> trainSaid;             // bot -> Fishing cap it already said it cannot train past
+
+    std::optional<TrainJob> GetTrainJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        auto itr = trainJobs.find(guid);
+        if (itr == trainJobs.end())
+            return std::nullopt;
+        return itr->second;
+    }
+
+    bool HasTrainJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        return trainJobs.count(guid) != 0;
+    }
+
+    void SetTrainJob(ObjectGuid guid, TrainJob const& job)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        trainJobs[guid] = job;
+    }
+
+    void DropTrainJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        trainJobs.erase(guid);
+        withdrawRequests.erase(guid);
+        withdrawResults.erase(guid);
+    }
+
+    bool TrainSaid(Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        auto itr = trainSaid.find(bot->GetGUID());
+        return itr != trainSaid.end() && itr->second == FishingCap(bot);
+    }
+
+    void SetTrainSaid(Player* bot, bool said)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        if (said)
+            trainSaid[bot->GetGUID()] = FishingCap(bot);
+        else
+            trainSaid.erase(bot->GetGUID());
+    }
+
+    void ForgetTraining(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        trainJobs.erase(guid);
+        withdrawRequests.erase(guid);
+        withdrawResults.erase(guid);
+        trainSaid.erase(guid);
+    }
+
+    void QueueWithdraw(ObjectGuid bot, uint32 copper)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        withdrawRequests[bot] = copper;
+        withdrawResults.erase(bot);
+    }
+
+    std::optional<bool> TakeWithdrawResult(ObjectGuid bot)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        auto itr = withdrawResults.find(bot);
+        if (itr == withdrawResults.end())
+            return std::nullopt;
+        bool const ok = itr->second;
+        withdrawResults.erase(itr);
+        return ok;
+    }
+
+    // World thread: guild bank gold for fish train (Guild::HandleMemberWithdrawMoney refuses past the bank's gold, the rank's rights, or its daily limit).
+    void ProcessWithdrawRequests()
+    {
+        std::unordered_map<ObjectGuid, uint32> requests;
+        {
+            std::lock_guard<std::mutex> guard(serviceLock);
+            requests.swap(withdrawRequests);
+        }
+        for (auto const& [botGuid, copper] : requests)
+        {
+            bool ok = false;
+            Player* bot = ObjectAccessor::FindPlayer(botGuid);
+            if (bot && bot->IsInWorld() && bot->GetSession())
+                if (Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId()))
+                    ok = guild->HandleMemberWithdrawMoney(bot->GetSession(), copper);
+            std::lock_guard<std::mutex> guard(serviceLock);
+            if (trainJobs.count(botGuid))
+                withdrawResults[botGuid] = ok;
+        }
+    }
+
+    // Starts a training trip when a trainer in range can teach the next rank now. Says why once per rank when it cannot.
+    bool StartTraining(Player* bot, PlayerbotAI* botAI)
+    {
+        std::optional<TrainOffer> offer = FindRankOffer(bot, settings.trainRange);
+        if (!offer)
+        {
+            // Only when the rank is learnable by skill (and level) somewhere: below level 10 (5 for Apprentice) stay quiet.
+            if (bot->GetLevel() >= (bot->HasSkill(SKILL_FISHING) ? 10u : 5u))
+                botAI->TellMaster("I can learn the next Fishing rank, but no fishing trainer is within " + std::to_string(static_cast<uint32>(settings.trainRange)) + " yards.");
+            SetTrainSaid(bot, true);
+            return false;
+        }
+        std::string const rank = RankText(offer->learned);
+        TrainJob job;
+        job.trainer = offer->trainer->GetGUID();
+        job.spellId = offer->spellId;
+        job.learned = offer->learned;
+        job.cost = offer->cost;
+        uint32 const money = bot->GetMoney();
+        if (money < offer->cost)
+        {
+            job.need = offer->cost - money;
+            GameObject* vault = bot->GetGuildId() ? NearestGuildBank(bot, settings.trainRange) : nullptr;
+            if (!vault)
+            {
+                botAI->TellMaster("I need " + ChatHelper::formatMoney(job.need) + " more for " + rank + ", and no guild bank is near.");
+                SetTrainSaid(bot, true);
+                return false;
+            }
+            job.vault = vault->GetGUID();
+            job.phase = TrainPhase::Vault;
+        }
+        job.startMs = getMSTime();
+        // To the vault, to the trainer, and back, on foot, plus slack.
+        job.timeoutMs = SERVICE_BASE_MS + static_cast<uint32>(4.0f * settings.trainRange / SERVICE_WALK_SPEED * IN_MILLISECONDS);
+        if (bot->HasAura(SPELL_FISHING_BUFF))
+            bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
+        bot->InterruptNonMeleeSpells(false);
+        SetTrainJob(bot->GetGUID(), job);
+        return true;
+    }
+
     // ---------------------------------------------------------------- triggers and actions
 
     // Active when stored weapons should go back on: in combat, or the buff is gone and the bot no longer holds the stay strategy.
@@ -596,6 +908,22 @@ namespace
         {
             if (!CommandingMaster(bot, botAI, event) || !bot->IsAlive())
                 return false;
+            std::string const param = event.getParam();
+            if (!param.empty() && param != PARAM_TRAIN)
+            {
+                botAI->TellMaster("Use: fish, or fish train.");
+                return false;
+            }
+
+            // "fish train" turns training on, plain "fish" off; said only when it changes.
+            bool const train = param == PARAM_TRAIN;
+            if (train != TrainingOn(bot))
+            {
+                SetTraining(bot, train);
+                SetTrainSaid(bot, false);
+                botAI->TellMaster(train ? "Training Fishing: I will learn each rank as soon as I can." : "Training Fishing off.");
+            }
+
             // Already fishing: nothing to change, so clicking again never takes the pole off.
             if (bot->HasAura(SPELL_FISHING_BUFF))
                 return true;
@@ -614,10 +942,11 @@ namespace
 
             // A trip after an earlier session is over: this one starts here.
             DropServiceJob(bot->GetGUID());
+            DropTrainJob(bot->GetGUID());
             SetResumePending(bot->GetGUID(), false);
             SetFullSaid(bot->GetGUID(), false);
 
-            // With no water in reach or no Auto-Fishing (class bots never learn it), nothing more happens.
+            // With no water in reach or no Auto-Fishing (class bots never learn it), nothing more happens (fish train still trains: a bot without Fishing learns Apprentice, then fishes).
             return CastAutoFishing(bot);
         }
     };
@@ -637,8 +966,13 @@ namespace
             SetResumePending(bot->GetGUID(), false);
             SetFullSaid(bot->GetGUID(), false);
             DropServiceJob(bot->GetGUID());
-            std::string const text = RestoreGear(bot);
-            botAI->TellMaster(text.empty() ? "I have no gear saved to put back on." : text);
+            DropTrainJob(bot->GetGUID());
+            SetTraining(bot, false);
+            SetTrainSaid(bot, false);
+            // With nothing stored, a bot still holding a pole puts on its best weapons all the same.
+            bool const holdingPole = IsFishingPole(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND));
+            std::string const text = RestoreGear(bot, botAI, holdingPole);
+            botAI->TellMaster(text.empty() ? "I am not fishing." : text);
             // Then sell and deposit when a vendor or guild bank is near (it walks back to its spot afterwards while on Hold).
             if (!bot->IsInCombat())
                 StartService(bot, false);
@@ -655,7 +989,10 @@ namespace
         {
             if (bot->HasAura(SPELL_FISHING_BUFF))
                 bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
-            std::string const text = RestoreGear(bot);
+            DropTrainJob(bot->GetGUID());
+            SetTraining(bot, false);
+            SetTrainSaid(bot, false);
+            std::string const text = RestoreGear(bot, botAI, false);
             if (!text.empty())
                 botAI->TellMaster(text);
             return !text.empty();
@@ -676,7 +1013,7 @@ namespace
             if (!botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) || bot->GetFreeInventorySpace() > 0)
                 return false;
             ObjectGuid const guid = bot->GetGUID();
-            return !HasServiceJob(guid) && !IsResumePending(guid) && !FullSaid(guid);
+            return !HasServiceJob(guid) && !HasTrainJob(guid) && !IsResumePending(guid) && !FullSaid(guid);
         }
     };
 
@@ -816,7 +1153,7 @@ namespace
 
         bool IsActive() override
         {
-            return bot && bot->IsAlive() && !bot->IsInCombat() && IsResumePending(bot->GetGUID()) && !HasServiceJob(bot->GetGUID());
+            return bot && bot->IsAlive() && !bot->IsInCombat() && IsResumePending(bot->GetGUID()) && !HasServiceJob(bot->GetGUID()) && !HasTrainJob(bot->GetGUID());
         }
     };
 
@@ -846,6 +1183,150 @@ namespace
                 return true;
             }
             return CastAutoFishing(bot);
+        }
+    };
+
+    // fish train: holding its spot with the pole, out of combat, no trip under way, and the next rank may be learnable (and not already said it cannot be). Checked every TRAIN_CHECK_MS.
+    class TofuFishingTrainTrigger : public Trigger
+    {
+    public:
+        TofuFishingTrainTrigger(PlayerbotAI* botAI) : Trigger(botAI, TRAIN, TRAIN_CHECK_MS) {}
+
+        bool IsActive() override
+        {
+            if (!bot || !bot->IsAlive() || bot->IsInCombat() || !TrainingOn(bot) || !HasStoredGear(bot))
+                return false;
+            ObjectGuid const guid = bot->GetGUID();
+            if (!botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) || HasServiceJob(guid) || HasTrainJob(guid))
+                return false;
+            return RankMayBeReady(bot) && !TrainSaid(bot);
+        }
+    };
+
+    // Walks to the guild vault for the gold it lacks (taken on the world thread), then to the trainer, learns the rank, and fishes again once back at its spot (the resume trigger).
+    class TofuFishingTrainAction : public MovementAction
+    {
+    public:
+        TofuFishingTrainAction(PlayerbotAI* botAI) : MovementAction(botAI, TRAIN) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            if (!IsFishingBot(bot, botAI))
+                return false;
+            std::optional<TrainJob> job = GetTrainJob(bot->GetGUID());
+            if (!job)
+            {
+                // The trigger fired: start a trip, or say once why not.
+                if (!StartTraining(bot, botAI))
+                    return true;
+                job = GetTrainJob(bot->GetGUID());
+                if (!job)
+                    return false;
+            }
+            // Called away (follow replaced stay) or dead: the trip ends without a word.
+            if (!bot->IsAlive() || !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            {
+                DropTrainJob(bot->GetGUID());
+                return false;
+            }
+            std::string const rank = RankText(job->learned);
+            if (getMSTimeDiff(job->startMs, getMSTime()) > job->timeoutMs)
+            {
+                Creature* trainer = botAI->GetCreature(job->trainer);
+                std::string const where = job->phase == TrainPhase::Trainer && trainer ? trainer->GetName() : "the guild bank";
+                return Fail("I could not reach " + where + " in time.");
+            }
+            if (bot->IsNonMeleeSpellCast(false))
+                return true;
+
+            switch (job->phase)
+            {
+                case TrainPhase::Vault:
+                {
+                    GameObject* vault = botAI->GetGameObject(job->vault);
+                    if (!vault)
+                        return Fail("I need " + ChatHelper::formatMoney(job->need) + " more for " + rank + ", and no guild bank is near.");
+                    if (!bot->IsWithinDistInMap(vault, INTERACTION_DISTANCE - 1.0f))
+                        return Walk(vault);
+                    bot->StopMoving();
+                    // What it carries may have changed on the way.
+                    uint32 const money = bot->GetMoney();
+                    job->need = money >= job->cost ? 0 : job->cost - money;
+                    if (job->need)
+                    {
+                        QueueWithdraw(bot->GetGUID(), job->need);
+                        job->phase = TrainPhase::VaultWait;
+                        job->askedMs = getMSTime();
+                    }
+                    else
+                        job->phase = TrainPhase::Trainer;
+                    SetTrainJob(bot->GetGUID(), *job);
+                    return true;
+                }
+                case TrainPhase::VaultWait:
+                {
+                    if (std::optional<bool> ok = TakeWithdrawResult(bot->GetGUID()))
+                    {
+                        if (!*ok)
+                            return Fail("The guild bank would not give me " + ChatHelper::formatMoney(job->need) + " for " + rank + " (no gold, or my rank's daily gold limit).");
+                        job->phase = TrainPhase::Trainer;
+                        SetTrainJob(bot->GetGUID(), *job);
+                        return true;
+                    }
+                    if (getMSTimeDiff(job->askedMs, getMSTime()) > BANK_RESULT_WAIT_MS)
+                        return Fail("The guild bank would not give me " + ChatHelper::formatMoney(job->need) + " for " + rank + " (no gold, or my rank's daily gold limit).");
+                    return true;
+                }
+                case TrainPhase::Trainer:
+                {
+                    Creature* npc = botAI->GetCreature(job->trainer);
+                    if (!npc || !npc->IsAlive())
+                        return Fail("I can learn " + rank + ", but no fishing trainer is within " + std::to_string(static_cast<uint32>(settings.trainRange)) + " yards.");
+                    if (!bot->IsWithinDistInMap(npc, INTERACTION_DISTANCE - 1.0f))
+                        return Walk(npc);
+                    bot->StopMoving();
+                    Trainer::Trainer* trainer = sObjectMgr->GetTrainer(npc->GetEntry());
+                    if (!trainer)
+                        return Fail("I could not learn " + rank + " from " + npc->GetName() + ".");
+                    uint32 const before = bot->GetMoney();
+                    trainer->TeachSpell(npc, bot, job->spellId);
+                    if (!bot->HasSpell(job->learned))
+                    {
+                        if (bot->GetMoney() < job->cost)
+                            return Fail("I need " + ChatHelper::formatMoney(job->cost - bot->GetMoney()) + " more for " + rank + ".");
+                        return Fail("I could not learn " + rank + " from " + npc->GetName() + ".");
+                    }
+                    uint32 const paid = before > bot->GetMoney() ? before - bot->GetMoney() : 0;
+                    botAI->TellMaster("Learned " + rank + " for " + ChatHelper::formatMoney(paid) + ".");
+                    SetTrainSaid(bot, false);
+                    return Done();
+                }
+            }
+            return false;
+        }
+
+    private:
+        bool Walk(WorldObject* target)
+        {
+            // MoveTo also returns false while an earlier move is still running, so only a bot that cannot move at all gives up.
+            if (!MoveTo(target, 2.0f) && !IsMovingAllowed())
+                return Fail("I cannot move right now.");
+            return true;
+        }
+
+        // Back to its spot (the stay strategy walks it) and fishing again (the resume trigger).
+        bool Done()
+        {
+            DropTrainJob(bot->GetGUID());
+            SetResumePending(bot->GetGUID(), true);
+            return true;
+        }
+
+        bool Fail(std::string const& text)
+        {
+            botAI->TellMaster(text);
+            SetTrainSaid(bot, true);
+            return Done();
         }
     };
 
@@ -894,6 +1375,7 @@ namespace
             triggers.push_back(new TriggerNode(BAGS_FULL, { NextAction(BAGS_FULL, ACTION_MOVE + 10.0f) }));
             triggers.push_back(new TriggerNode(SERVICE, { NextAction(SERVICE, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(RESUME, { NextAction(RESUME, ACTION_MOVE + 8.0f) }));
+            triggers.push_back(new TriggerNode(TRAIN, { NextAction(TRAIN, ACTION_MOVE + 9.0f) }));
         }
 
         void InitMultipliers(std::vector<Multiplier*>& multipliers) override
@@ -922,6 +1404,7 @@ namespace
             creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingBagsFullTrigger(botAI); };
             creators[SERVICE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingServiceTrigger(botAI); };
             creators[RESUME] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingResumeTrigger(botAI); };
+            creators[TRAIN] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingTrainTrigger(botAI); };
         }
     };
 
@@ -936,6 +1419,7 @@ namespace
             creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingBagsFullAction(botAI); };
             creators[SERVICE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingServiceAction(botAI); };
             creators[RESUME] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingResumeAction(botAI); };
+            creators[TRAIN] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingTrainAction(botAI); };
         }
     };
 
@@ -969,8 +1453,9 @@ public:
 
     void OnUpdate(uint32 /*diff*/) override
     {
-        // World thread: the guild bank deposits fishing bots asked for.
+        // World thread: the guild bank deposits and fish train withdrawals fishing bots asked for.
         ProcessBankRequests();
+        ProcessWithdrawRequests();
         if (registered)
         {
             if (appended)
@@ -993,7 +1478,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow; vendor and guild bank within {} yards after fishing).", static_cast<uint32>(settings.serviceRange));
+        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, fish train, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow; vendor and guild bank within {} yards after fishing; trainer and guild vault within {} yards for fish train).", static_cast<uint32>(settings.serviceRange), static_cast<uint32>(settings.trainRange));
     }
 
 private:
