@@ -16,6 +16,9 @@ void AddSC_tofubots_trades();
 void AddSC_tofubots_battlefield();
 void AddSC_tofubots_fishing();
 void AddSC_tofubots_tools();
+void AddSC_tofubots_professions();
+void AddSC_tofubots_harvest();
+void AddSC_tofubots_passive();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -33,4 +36,7 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_battlefield();
     AddSC_tofubots_fishing();
     AddSC_tofubots_tools();
+    AddSC_tofubots_professions();
+    AddSC_tofubots_harvest();
+    AddSC_tofubots_passive();
 }

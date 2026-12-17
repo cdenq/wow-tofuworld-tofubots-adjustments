@@ -139,6 +139,22 @@ Whisper or party chat `buy tools` from the bot's master (own bots only). For eac
 
 - Startup log lines: `TofuBotsAdjustments: buy tools found <n> tool vendor spawn(s) on <m> map(s).`, `TofuBotsAdjustments: buy tools enabled (vendors within 1500 yards on the bot's map).`
 
+### Profession training (`src/BotProfessions.cpp`, keys `TofuBotsAdjustments.Professions.*`)
+
+Whisper or party chat `train <profession>` from the bot's master (own bots only): `alchemy`, `blacksmithing`, `enchanting`, `engineering`, `inscription`, `jewelcrafting`, `leatherworking`, `tailoring`, `cooking`, or `first aid`; `train stop` stops it. The bot must be in its master's guild and at the guild hub (mod-autonomous-altbots' `AutonomousAltBots.Hub.*` point and radius). It levels the profession to its target, the skill its profession bonus needs: Alchemy 435 (the Northrend flasks Mixology boosts), Blacksmithing 400, Enchanting 400, Engineering 410, Inscription 400, Jewelcrafting 375 (dailies), Leatherworking 400, Tailoring 420, Cooking 350 (dailies), First Aid 400 (past 350 it needs Manual: Heavy Frostweave Bandage in its bags or the tabs).
+
+- Plan: from its bags and guild bank tabs `GuildBankTabs`, at each skill the recipe with the lowest gold cost per expected skill point (bags and tabs free, ties to the recipe that uses the most of them; hub vendor items at their price; intermediates as recipes; dust, essences, shards, gems, and pigments by disenchanting, prospecting, or milling tab items, from the loot tables' expected yields). Skill gain follows the live `SkillGain.Crafting` and the four `SkillChance` bands (as Tofu core patch 0002 applies them). It trains only the ranks and recipes the plan uses, learns recipe items from the bags or tabs, and after the target the profession's bonus recipes.
+- Run: it walks to a guild vault and takes the planned items and the gold the plan costs beyond what it carries, then to the hub vendors, trainers, and crafting stations, and crafts; Enchanting enchants its own equipped gear (overwriting enchants). Short of reagents after green crafts, it plans again (at most 4 plans). At the end it puts back into the tabs what it crafted, what is left of what it withdrew, and the unused gold it withdrew; it keeps its own gold and its tools.
+- Lines: a plan summary (`Training <profession> from <n> to <m>: about <n> crafts, <gold> for training and supplies ...`), then `<profession> <start> to <end>.` with `I stopped: <reason>.` (level, no recipe, gold, the guild bank's rank rights) and what it put back.
+
+### Harvest (`src/BotHarvest.cpp`, keys `TofuBotsAdjustments.Harvest.*`)
+
+Whisper or party chat `harvest` from the bot's master (own bots only). The bot gathers every herb, ore node, and skinnable corpse within `Range` yards that it has the skill and the tool for (stock playerbots' loot rules), nearest first, with stock playerbots' loot actions, says `Harvesting <n> nodes and corpses.` or `Nothing here I can harvest.`, and `Done harvesting.` at the end.
+
+### Passive that takes commands (`src/BotPassive.cpp`, key `TofuBotsAdjustments.Passive.Enable`)
+
+Stock `passive` ignores every command but a few. With this key the module registers its own strategy under the name `passive` (so Unbot's Passive buttons, `co +passive` and `nc +passive`, keep working): an own bot never starts a fight (no assist, grind, pulls, or attacks and hostile spells of its own), but answers every command (`attack` included, and it fights that target), heals and buffs, and fights back when attacked. Random bots and selfbots keep stock passive.
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -259,7 +275,17 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Tools.Enable` | 0 | The `buy tools` command (read at startup to register) |
 | `TofuBotsAdjustments.Tools.SearchRange` | 1500 | Yards from the bot to the farthest vendor it walks to (at least 50) |
 
-All keys except `TofuBotSpells.*` are re-read on `.reload config`.
+### Profession training, harvest, and passive
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Professions.Enable` | 0 | The `train` command (read at startup to register) |
+| `TofuBotsAdjustments.Professions.GuildBankTabs` | "1,2" | Guild bank tabs it takes from and puts back into |
+| `TofuBotsAdjustments.Harvest.Enable` | 0 | The `harvest` command (read at startup to register) |
+| `TofuBotsAdjustments.Harvest.Range` | 40 | Yards around the bot (5 to 100) |
+| `TofuBotsAdjustments.Passive.Enable` | 0 | Passive that takes commands (startup only) |
+
+All keys except `TofuBotSpells.*` and `Passive.Enable` are re-read on `.reload config`.
 
 ## Install
 
@@ -277,6 +303,7 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite.
 - `src/BotFishing.cpp`: `fish` and `stop fishing`; `src/BotTools.cpp`: `buy tools`.
+- `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: passive that takes commands.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
