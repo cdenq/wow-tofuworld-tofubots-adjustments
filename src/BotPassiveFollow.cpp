@@ -5,7 +5,7 @@
  *   - Mount: out of combat and outdoors, an unmounted bot casts its fastest flyer usable where it stands, else its fastest ground mount (BotFollowCommon.h and BotMountPick.h, instant cast); a bot on a ground mount that can now fly swaps to its flyer. It stays mounted while its master walks. It waits while loot is available to it (stock looting dismounts the bot), then mounts.
  *   - Never starts a fight: multiplier "tofu passive follow" zeroes the stock actions that choose a target (dps assist, dps aoe, tank assist, attack anything, attack enemy player) and the dailies pulls, opener, and engage at all times, and out of combat every other AttackAction but its own defend (attack my target, melee) and every spell cast on another unit that is hostile or in combat (so it never heals or buffs its way into its master's fight).
  *   - Keeps riding when attacked: while mounted (or in a druid travel or flight form, which stock mounting gives druid bots when the master flies), the multiplier also zeroes stock "check mount state" (which dismounts a bot whose master is on foot or that has a target close by), every AttackAction, every spell cast, and the stock reach actions.
- *   - Takes off and lands with its master: trigger and action "tofu follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air. Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off. Other strategies may use the same trigger and action by name (TofuBots::PassiveFollow::FLY).
+ *   - Takes off and lands with its master: trigger and action "tofu follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air, at the bot's formation slot (distance and angle from the master's facing; the stock follow angle spread bots over a full circle with the last one straight in front of the master). Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off. Other strategies may use the same trigger and action by name (TofuBots::PassiveFollow::FLY).
  *   - Big boss mode: while TofuBots::Dailies::InBigBossFight (a living elite above TofuBotsAdjustments.Dailies.BigBossLevel is fighting the bot, its master, or a group member nearby), the multiplier zeroes nothing and the mount trigger is off, so the bot's own class and spec strategies fight as they would without passive follow (stock "check mount state" dismounts it); afterwards it is back to follow mode and mounts once combat ends. Ordinary bosses (elites at or below BigBossLevel) stay in follow mode.
  *   - Fights back on foot: in combat, unmounted, with no current target, trigger "tofu passive follow defend" targets the nearest living attacker of the bot (Unit::getAttackers) with action "tofu passive follow defend", an AttackAction; from then on its class strategies (heals included) run as usual. When combat ends it mounts again on the next check.
  *
@@ -26,6 +26,7 @@
 #include "Action.h"
 #include "AttackAction.h"
 #include "Event.h"
+#include "Formations.h"
 #include "GenericSpellActions.h"
 #include "MovementActions.h"
 #include "Multiplier.h"
@@ -51,6 +52,7 @@
 #include "BotFollowCommon.h"
 #include "BotMountPick.h"
 
+#include <algorithm>
 #include <atomic>
 #include <set>
 #include <string>
@@ -218,7 +220,21 @@ namespace
 
             Player* master = botAI->GetMaster();
             if (change == FlightChange::TakeOff && master && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
-                bot->GetMotionMaster()->MoveFollow(master, sPlayerbotAIConfig.FollowDistance, GetFollowAngle());
+            {
+                // Fly at the bot's formation slot (its distance and its angle from the master's facing), so it flies where it would stand on the ground; queue, melee, and far have no slot here and keep FollowDistance and the stock follow angle.
+                float distance = sPlayerbotAIConfig.FollowDistance;
+                float angle = GetFollowAngle();
+                if (Formation* formation = AI_VALUE(Formation*, "formation"))
+                {
+                    WorldLocation const slot = formation->GetLocation();
+                    if (!Formation::IsNullLocation(slot) && slot.GetMapId() == master->GetMapId())
+                    {
+                        distance = std::max(0.0f, master->GetExactDist2d(slot.GetPositionX(), slot.GetPositionY()) - bot->GetCombatReach());
+                        angle = master->GetRelativeAngle(slot.GetPositionX(), slot.GetPositionY());
+                    }
+                }
+                bot->GetMotionMaster()->MoveFollow(master, distance, angle);
+            }
 
             if (logging.load())
                 LOG_INFO("module", "TofuBotsAdjustments: {} {} with {}.", bot->GetName(), change == FlightChange::TakeOff ? "took off" : "landed", master ? master->GetName() : "?");
