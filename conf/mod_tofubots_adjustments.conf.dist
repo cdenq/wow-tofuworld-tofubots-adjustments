@@ -462,7 +462,7 @@ TofuBotsAdjustments.Battlefield.Log = 0
 ################################################################################
 # Fishing
 #
-# Whisper or party chat "fish" or "stop fishing" to a player's own bots (altbots, class bots, autonomous alts grouped with him). "fish": the bot puts its weapons away, equips a fishing pole from its bags, takes the Hold stance (stock "stay") plus "passive", turns to the nearest water, and casts mod-autofish's Auto-Fishing; repeating it while it fishes does nothing. "stop fishing": ends the buff and puts the weapons back. The weapons also go back in combat, or when the buff is gone and the bot is no longer on Hold. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
+# Whisper or party chat "fish" or "stop fishing" to a player's own bots (altbots, class bots, autonomous alts grouped with him). "fish": the bot puts its weapons away, equips a fishing pole from its bags, takes the Hold stance (stock "stay"), turns to the nearest water, and casts mod-autofish's Auto-Fishing; repeating it while it fishes does nothing; while it fishes it stays out of fights (no assist, attack, heal, or buff) but answers every command. "stop fishing": ends the buff and puts the weapons back. The weapons also go back in combat, or when the buff is gone and the bot is no longer on Hold. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
 ################################################################################
 
 #

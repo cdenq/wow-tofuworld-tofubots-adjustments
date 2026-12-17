@@ -2,9 +2,9 @@
  * mod-tofubots-adjustments (Tofu Worldview): fishing for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
  * Whisper or party chat commands from the bot's master:
- * - "fish": when the bot is not fishing yet, it puts its weapons away and equips a fishing pole from its bags (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"), takes the stock Hold stance ("stay chat shortcut") plus the stock "passive" strategy in both engines, turns to the nearest water, and casts mod-autofish's Auto-Fishing (900020). Repeating it while the buff Fishing the Day Away... (900021) is on does nothing.
+ * - "fish": when the bot is not fishing yet, it puts its weapons away and equips a fishing pole from its bags (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"), takes the stock Hold stance ("stay chat shortcut"), turns to the nearest water, and casts mod-autofish's Auto-Fishing (900020). Repeating it while the buff Fishing the Day Away... (900021) is on does nothing.
  * - "stop fishing": ends the buff and puts the stored weapons back. The stance is left as it is.
- * Trigger "tofu fishing restore" puts the stored weapons back by itself when the bot is in combat, or when the buff is gone and the bot no longer holds the stay strategy (Defensive, "follow", replaced it). Multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon while weapons are stored.
+ * Trigger "tofu fishing restore" puts the stored weapons back by itself when the bot is in combat, or when the buff is gone and the bot no longer holds the stay strategy (stock "follow", or Unbot's Follow "nc +follow,-stay", replaced it). Multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon while weapons are stored, and, while the bot is out of combat with weapons stored, keeps it out of fights and in place: no assist, attack, or spell cast (heals and buffs included) and no walking off to loot, eat, drink, or reach a target, while every chat command still runs (a commanded "attack" too). Before 2026-12-17 the bot went stock "passive" instead, which also dropped every chat command but follow and stay ones, "stop fishing" included.
  *
  * No playerbots file is edited: the strategy "tofu fishing", its triggers, and its actions are registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Fishing.Enable is 1 at startup), and "+tofu fishing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it.
  */
@@ -22,10 +22,12 @@
 #include "WorldSession.h"
 
 #include "Action.h"
+#include "AttackAction.h"
 #include "ChatCommandTrigger.h"
 #include "ChatHelper.h"
 #include "Event.h"
 #include "FishingAction.h"
+#include "GenericSpellActions.h"
 #include "Multiplier.h"
 #include "NamedObjectContext.h"
 #include "PlayerbotAI.h"
@@ -49,6 +51,7 @@
 #include "TofuBotsCommon.h"
 
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -65,7 +68,10 @@ namespace
     std::string const MULTIPLIER_NAME = "tofu fishing";
     std::string const EQUIP_UPGRADES_ACTION = "equip upgrades packet action"; // stock: swaps in "better" gear now and then, which would take the pole off
     std::string const STAY_SHORTCUT = "stay chat shortcut";                   // stock "stay" whisper: Hold where it stands
-    std::string const GEAR_TOGGLE = "fishing gear";                           // value "<main hand item GUID low>:<off hand item GUID low>", 0 for an empty slot
+    std::string const GEAR_TOGGLE = "fishing gear";
+    std::string const COMMANDED_ATTACK = "attack my target";                  // stock action of the chat command "attack" (and "@<role> attack")
+    // Stock and Tofu actions that start or join a fight, or walk the bot off its spot, none of them a chat command; zeroed while it fishes out of combat.
+    std::set<std::string> const WHILE_FISHING = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "reach melee", "reach spell", "reach party member to heal", "reach party member to resurrect", "loot", "move to loot", "open loot", "eat", "drink" };                           // value "<main hand item GUID low>:<off hand item GUID low>", 0 for an empty slot
 
     // Owned by mod-autofish (registry 900020 to 900029).
     constexpr uint32 SPELL_AUTO_FISHING = 900020;
@@ -354,10 +360,8 @@ namespace
                 return false;
             }
 
-            // Hold where it stands (stock "stay"), then passive in both engines (stock "stay" removes passive).
+            // Hold where it stands (stock "stay"). The fishing multiplier keeps it out of fights while its weapons are stored.
             botAI->DoSpecificAction(STAY_SHORTCUT, Event(), true);
-            botAI->ChangeStrategy("+passive", BOT_STATE_NON_COMBAT);
-            botAI->ChangeStrategy("+passive", BOT_STATE_COMBAT);
 
             // With no water in reach or no Auto-Fishing (class bots never learn it), nothing more happens.
             if (!bot->HasSpell(SPELL_AUTO_FISHING) || !FaceWater(bot))
@@ -401,7 +405,7 @@ namespace
         }
     };
 
-    // While weapons are stored, stock equip upgrades must not swap the pole for the bot's usual weapon.
+    // While weapons are stored: stock equip upgrades must not swap the pole for the bot's usual weapon, and, out of combat, the bot stays out of fights and in place while every chat command still runs (Chris, 2026-12-17).
     class TofuFishingMultiplier : public Multiplier
     {
     public:
@@ -409,9 +413,23 @@ namespace
 
         float GetValue(Action* action) override
         {
-            if (!action || !bot || action->getName() != EQUIP_UPGRADES_ACTION)
+            if (!action || !bot || !HasStoredGear(bot))
                 return 1.0f;
-            return HasStoredGear(bot) ? 0.0f : 1.0f;
+
+            std::string const name = action->getName();
+            if (name == EQUIP_UPGRADES_ACTION)
+                return 0.0f;
+            // Attacked itself: the restore trigger puts the weapons back and the bot fights as usual.
+            if (bot->IsInCombat())
+                return 1.0f;
+            if (name == COMMANDED_ATTACK)
+                return 1.0f;
+            if (WHILE_FISHING.count(name))
+                return 0.0f;
+            // Auto attack (MeleeAction) and every other attack, and every spell cast, which would also break the fishing.
+            if (dynamic_cast<AttackAction*>(action) || dynamic_cast<CastSpellAction*>(action))
+                return 0.0f;
+            return 1.0f;
         }
     };
 
@@ -520,7 +538,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold and passive while fishing, weapons back on combat or follow).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow).");
     }
 
 private:
