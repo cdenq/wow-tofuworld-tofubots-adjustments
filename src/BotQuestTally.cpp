@@ -3,7 +3,7 @@
  *
  * Rounds: when the master accepts, turns in, or abandons a quest, a round starts for the bots mod-autonomous-altbots' multibox acts on for him (TofuAutonomousAlt::MultiboxAltsOf: his own bots in his party or raid, any map). The tally only reports: multibox does every accept (after shares), turn-in, and abandon. Each bot that does the same says so (its own line), and when the round closes one summary line with the count of bots that did it out of the bots that could, plus a "Failed:" line naming the rest.
  *   accept    done when the bot has the quest (a share such as Jamba's, or multibox's accept fallback after Multibox.AcceptFallbackSeconds); failed with the reason when it still lacks it WaitSeconds after the fallback time.
- *   turn in   done when the bot no longer has the quest in its log (multibox turns it in and says "Turned in ..."); failed when it never had it or still has it after WaitSeconds. The summary waits at least 2 s after the turn-in, so it comes after the bots' own lines.
+ *   turn in   done when the bot no longer has the quest in its log (multibox turns it in and says "Turned in ..."); a bot that had turned it in before (today for a daily) is left out of the count and named in the summary's "had already turned it in"; failed when it never had it ("I never had ...") or still has it after WaitSeconds (multibox's own line already says why, so the tally adds none). The summary waits at least 2 s after the turn-in, so it comes after the bots' own lines.
  *   abandon   counts only bots that had the quest; done when it is gone from the log (multibox abandons it).
  *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, failed when it gives up or after GiverTimeoutMs.
  * Bots whose class or race can never take the quest are left out of the count and named in the summary as such.
@@ -91,6 +91,8 @@ namespace
         std::string name;
         bool hadKnown = false; // turn in and abandon: whether "had" was read when the master's hook ran
         bool had = false;
+        bool hadAtHook = false; // read at the master's hook (his map), before multibox could act
+        bool alreadyDone = false; // turn in: excluded because it had turned the quest in before his turn-in
         BotResult result = BotResult::Pending;
     };
 
@@ -304,6 +306,7 @@ namespace
                 if (bot->IsInMap(master))
                 {
                     entry.hadKnown = true;
+                    entry.hadAtHook = true;
                     entry.had = InLog(bot, questId);
                 }
                 round.bots.push_back(entry);
@@ -312,6 +315,12 @@ namespace
                 return;
         }
         QueueRound(std::move(round));
+    }
+
+    // Turned in already: for good (not repeatable), or today, this week, or this month for a repeatable quest.
+    bool TurnedInAlready(Player* bot, Quest const* quest)
+    {
+        return bot->GetQuestRewardStatus(quest->GetQuestId()) || (quest->IsDaily() && !bot->SatisfyQuestDay(quest, false)) || (quest->IsWeekly() && !bot->SatisfyQuestWeek(quest, false)) || (quest->IsMonthly() && !bot->SatisfyQuestMonth(quest, false));
     }
 
     // Updates one bot of a quest round; returns its line to say, if any. World thread.
@@ -353,19 +362,31 @@ namespace
                         entry.result = BotResult::Excluded;
                         return "";
                     }
+                    if (TurnedInAlready(bot, quest))
+                    {
+                        // Read at a later tick on another map: multibox may have turned it in already, which counts.
+                        if (!entry.hadAtHook)
+                        {
+                            entry.result = BotResult::Done;
+                            return "";
+                        }
+                        // It was out of the log before his reward: turned in earlier (or by another path, which is a bug).
+                        entry.result = BotResult::Excluded;
+                        entry.alreadyDone = true;
+                        LOG_INFO("module", "TofuBotsAdjustments: quest tally: {} had already turned in quest {} before its master's turn-in ({}).", bot->GetName(), questId, round.master.ToString());
+                        return "";
+                    }
                     entry.result = BotResult::Failed;
-                    return "I did not have " + QuestLink(quest) + " to turn in.";
+                    return "I never had " + QuestLink(quest) + " in my quest log, so I could not turn it in.";
                 }
                 if (!InLog(bot, questId))
                 {
                     entry.result = BotResult::Done;
                     return "";
                 }
+                // Multibox already said why it kept the quest (gold, bags, items, a repeat limit), so no second line.
                 if (timeUp)
-                {
                     entry.result = BotResult::Failed;
-                    return "I still have " + QuestLink(quest) + " after your turn-in.";
-                }
                 return "";
             }
             case Kind::Abandon:
@@ -394,13 +415,13 @@ namespace
 
     void PostSummary(Round const& round, Player* master)
     {
-        uint32 done = 0, counted = 0, excluded = 0;
+        uint32 done = 0, counted = 0, excluded = 0, already = 0;
         std::vector<std::string> failed;
         for (BotEntry const& entry : round.bots)
         {
             if (entry.result == BotResult::Excluded)
             {
-                ++excluded;
+                ++(entry.alreadyDone ? already : excluded);
                 continue;
             }
             ++counted;
@@ -429,6 +450,8 @@ namespace
             line = verb + what + ": " + std::to_string(done) + "/" + std::to_string(counted) + (round.kind == Kind::Giver ? " bots done." : ".");
             if (excluded && round.kind != Kind::Abandon)
                 line += " " + std::to_string(excluded) + " cannot take it (class or race).";
+            if (already)
+                line += " " + std::to_string(already) + " had already turned it in.";
         }
         TofuBots::Channel::MasterLine(master, line);
         if (!failed.empty())
