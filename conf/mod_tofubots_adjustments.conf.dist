@@ -473,6 +473,13 @@ TofuBotsAdjustments.Battlefield.Log = 0
 
 TofuBotsAdjustments.Fishing.Enable = 0
 
+#
+#    TofuBotsAdjustments.Fishing.ServiceRange
+#        Description: Yards. When a bot stops fishing ("stop fishing"), or its bags fill while it holds its spot, it walks to a friendly vendor within this range and sells its junk, then to a guild bank within this range and deposits its items (mod-autonomous-altbots' multibox rules; needs that module and the playerbots fork with TofuAutonomousAlt bot services), then back to its spot; after a full-bags trip it fishes again. 0 turns the trip off.
+#        Default:     50
+
+TofuBotsAdjustments.Fishing.ServiceRange = 50
+
 
 ################################################################################
 # Buy tools

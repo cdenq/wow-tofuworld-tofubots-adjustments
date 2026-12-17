@@ -129,7 +129,9 @@ While the Wintergrasp battle runs, every character that enters the zone gets a w
 
 Whisper or party chat from the bot's master (own bots only: altbots, class bots, autonomous alts grouped with him). `fish`: a bot that is not fishing yet puts its weapons away and equips a fishing pole from its bags ("I don't have a fishing pole in my bags." when it has none; the off hand must fit in the bags), takes the stock Hold stance (`stay`), turns to the nearest water 10 to 20 yards away, and casts mod-autofish's Auto-Fishing (900020). Repeating `fish` while it fishes does nothing. While it fishes (weapons stored, out of combat) it stays out of fights and in place: no assist, attack, or spell cast (heals and buffs included) and no walking off to loot, eat, drink, or reach a target; every chat command still works, `stop fishing` and a commanded `attack` included. `stop fishing`: ends the fishing buff and puts the weapons back; the stance stays as it is. The weapons also go back by themselves when the bot is in combat, or when the buff is gone and the bot is no longer on Hold (stock `follow`, or Unbot's Follow, ended it). The weapons it put away are stored in `tofubots_bot_toggles` (toggle `fishing gear`), so a relog keeps them. Stock `equip upgrades` cannot swap the pole back while they are stored. Class bots never learn Auto-Fishing (mod-autofish), so they only equip the pole and hold.
 
-- Startup log line: `TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow).`
+After fishing (`Fishing.ServiceRange`, 50 yards; 0 = off): after `stop fishing`, a bot with a friendly vendor within the range walks there and sells its junk (`Sold <n> items for <gold>.`), then, with a guild bank within the range and a guild, walks there and deposits its items (`Deposited <n> items in the guild bank.`), by mod-autonomous-altbots' multibox rules (the pole, tools, quest items, soulbound items, gear it would wear, and up to 20 of each usable consumable stay in its bags), and walks back to its spot (stock `stay`). When its bags fill while it holds its spot with the pole (mod-autofish ends the buff), it makes the same trip with the pole on, then fishes again at its spot (`My bags are still full.` when nothing was freed; `My bags are full, and no vendor or guild bank is near.` when there is nowhere to go). Follow (or anything that takes `stay` away) ends the trip. Needs mod-autonomous-altbots 1.0.1-tofu.31 or later and the playerbots fork with `TofuAutonomousAlt::SetBotServices`; without them nothing is sold or deposited.
+
+- Startup log line: `TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow; vendor and guild bank within 50 yards after fishing).`
 
 ### Buy tools (`src/BotTools.cpp`, keys `TofuBotsAdjustments.Tools.*`)
 
@@ -248,6 +250,7 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | Key | Default | Meaning |
 |---|---|---|
 | `TofuBotsAdjustments.Fishing.Enable` | 0 | The `fish` and `stop fishing` commands (read at startup to register) |
+| `TofuBotsAdjustments.Fishing.ServiceRange` | 50 | Yards to a vendor and a guild bank the bot visits after fishing (0 = off) |
 
 ### Buy tools
 

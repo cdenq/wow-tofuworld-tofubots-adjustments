@@ -3,20 +3,28 @@
  *
  * Whisper or party chat commands from the bot's master:
  * - "fish": when the bot is not fishing yet, it puts its weapons away and equips a fishing pole from its bags (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"), takes the stock Hold stance ("stay chat shortcut"), turns to the nearest water, and casts mod-autofish's Auto-Fishing (900020). Repeating it while the buff Fishing the Day Away... (900021) is on does nothing.
- * - "stop fishing": ends the buff and puts the stored weapons back. The stance is left as it is.
+ * - "stop fishing": ends the buff and puts the stored weapons back. The stance is left as it is. Then, with a friendly vendor or a guild bank within Fishing.ServiceRange, it walks there, sells its junk and deposits its items by mod-autonomous-altbots' multibox rules (TofuAutonomousAlt::SellJunk and DepositToGuildBank), and the stay strategy brings it back.
+ * - Bags full while it holds its spot with the pole (mod-autofish ended the buff): the same trip with the pole on, then back to its spot and fishing again (Chris, 2026-12-17).
  * Trigger "tofu fishing restore" puts the stored weapons back by itself when the bot is in combat, or when the buff is gone and the bot no longer holds the stay strategy (stock "follow", or Unbot's Follow "nc +follow,-stay", replaced it). Multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon while weapons are stored, and, while the bot is out of combat with weapons stored, keeps it out of fights and in place: no assist, attack, or spell cast (heals and buffs included) and no walking off to loot, eat, drink, or reach a target, while every chat command still runs (a commanded "attack" too). Before 2026-12-17 the bot went stock "passive" instead, which also dropped every chat command but follow and stay ones, "stop fishing" included.
  *
  * No playerbots file is edited: the strategy "tofu fishing", its triggers, and its actions are registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Fishing.Enable is 1 at startup), and "+tofu fishing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it.
  */
 
+#include "CellImpl.h"
 #include "Config.h"
+#include "Creature.h"
+#include "GameObject.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Item.h"
 #include "ItemPackets.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
+#include "Timer.h"
 #include "Spell.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -28,10 +36,12 @@
 #include "Event.h"
 #include "FishingAction.h"
 #include "GenericSpellActions.h"
+#include "MovementActions.h"
 #include "Multiplier.h"
 #include "NamedObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PositionValue.h"
 #include "Playerbots.h"
 #include "Strategy.h"
 #include "Trigger.h"
@@ -48,11 +58,18 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotToggles.h"
+#include "TofuAutonomousAlt.h"
 #include "TofuBotsCommon.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <list>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace
@@ -65,13 +82,16 @@ namespace
     std::string const ACT_FISH = "tofu fish";
     std::string const ACT_STOP = "tofu stop fishing";
     std::string const RESTORE = "tofu fishing restore";
+    std::string const SERVICE = "tofu fishing service";                       // walk to a vendor and a guild bank after fishing
+    std::string const RESUME = "tofu fishing resume";                         // fish again at its spot after a bags-full trip
+    std::string const BAGS_FULL = "tofu fishing bags full";                   // the catch no longer fits while it holds its spot
     std::string const MULTIPLIER_NAME = "tofu fishing";
     std::string const EQUIP_UPGRADES_ACTION = "equip upgrades packet action"; // stock: swaps in "better" gear now and then, which would take the pole off
     std::string const STAY_SHORTCUT = "stay chat shortcut";                   // stock "stay" whisper: Hold where it stands
-    std::string const GEAR_TOGGLE = "fishing gear";
+    std::string const GEAR_TOGGLE = "fishing gear";                           // value "<main hand item GUID low>:<off hand item GUID low>", 0 for an empty slot
     std::string const COMMANDED_ATTACK = "attack my target";                  // stock action of the chat command "attack" (and "@<role> attack")
     // Stock and Tofu actions that start or join a fight, or walk the bot off its spot, none of them a chat command; zeroed while it fishes out of combat.
-    std::set<std::string> const WHILE_FISHING = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "reach melee", "reach spell", "reach party member to heal", "reach party member to resurrect", "loot", "move to loot", "open loot", "eat", "drink" };                           // value "<main hand item GUID low>:<off hand item GUID low>", 0 for an empty slot
+    std::set<std::string> const WHILE_FISHING = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "reach melee", "reach spell", "reach party member to heal", "reach party member to resurrect", "loot", "move to loot", "open loot", "eat", "drink" };
 
     // Owned by mod-autofish (registry 900020 to 900029).
     constexpr uint32 SPELL_AUTO_FISHING = 900020;
@@ -83,10 +103,16 @@ namespace
     constexpr float WATER_SEARCH_STEP = 2.5f;
     constexpr int WATER_DIRECTIONS = 32;
     constexpr int32 RESTORE_INTERVAL_MS = 1000;
+    constexpr int32 SERVICE_CHECK_MS = 1000;           // bags-full check while holding with the pole
+    constexpr uint32 SERVICE_BASE_MS = 30 * IN_MILLISECONDS;
+    constexpr float SERVICE_WALK_SPEED = 7.0f;         // yards per second on foot, for the trip timeout
+    constexpr uint32 BANK_RESULT_WAIT_MS = 5 * IN_MILLISECONDS;
+    constexpr float RESUME_DISTANCE = 2.0f;            // back within this of its stay point: fish again
 
     struct Settings
     {
         bool enable = false;
+        float serviceRange = 50.0f; // vendor and guild bank within this many yards of the bot when fishing stops (0 = off)
     };
 
     Settings settings;
@@ -95,6 +121,7 @@ namespace
     {
         Settings s;
         s.enable = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Fishing.Enable", false);
+        s.serviceRange = std::max(0.0f, sConfigMgr->GetOption<float>("TofuBotsAdjustments.Fishing.ServiceRange", 50.0f));
         settings = s;
     }
 
@@ -320,6 +347,228 @@ namespace
         return true;
     }
 
+    // ---------------------------------------------------------------- after fishing: vendor and guild bank
+
+    // A trip after fishing (Chris, 2026-12-17): sell junk at the nearest friendly vendor, then deposit at the nearest
+    // guild bank, each only when one is within Fishing.ServiceRange of where the bot stood. With refish (its bags filled
+    // while it held its spot) it goes back to its spot and fishes again.
+    enum class ServicePhase
+    {
+        Vendor,
+        Bank,
+        BankWait
+    };
+
+    struct ServiceJob
+    {
+        ServicePhase phase = ServicePhase::Vendor;
+        ObjectGuid vendor;
+        ObjectGuid bank;
+        uint32 startMs = 0;
+        uint32 timeoutMs = 0;
+        uint32 bankAskedMs = 0;
+        bool refish = false;
+    };
+
+    struct BankResult
+    {
+        bool ran = false;
+        uint32 deposited = 0;
+        uint32 failed = 0;
+    };
+
+    // Bots update on their maps' threads, the deposit runs on the world thread: every access takes the lock.
+    std::mutex serviceLock;
+    std::unordered_map<ObjectGuid, ServiceJob> serviceJobs;
+    std::unordered_map<ObjectGuid, ObjectGuid> bankRequests;      // bot -> guild bank object, for the world thread
+    std::unordered_map<ObjectGuid, BankResult> bankResults;       // bot -> what the deposit did
+    std::unordered_map<ObjectGuid, bool> resumePending;           // bot -> fish again once back at its spot
+    std::unordered_map<ObjectGuid, bool> fullSaid;                // bot -> already said its bags are full (no trip possible)
+
+    std::optional<ServiceJob> GetServiceJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        auto itr = serviceJobs.find(guid);
+        if (itr == serviceJobs.end())
+            return std::nullopt;
+        return itr->second;
+    }
+
+    bool HasServiceJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        return serviceJobs.count(guid) != 0;
+    }
+
+    void SetServiceJob(ObjectGuid guid, ServiceJob const& job)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        serviceJobs[guid] = job;
+    }
+
+    void DropServiceJob(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        serviceJobs.erase(guid);
+        bankRequests.erase(guid);
+        bankResults.erase(guid);
+    }
+
+    bool IsResumePending(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        return resumePending.count(guid) != 0;
+    }
+
+    void SetResumePending(ObjectGuid guid, bool pending)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        if (pending)
+            resumePending[guid] = true;
+        else
+            resumePending.erase(guid);
+    }
+
+    void ForgetService(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        serviceJobs.erase(guid);
+        bankRequests.erase(guid);
+        bankResults.erase(guid);
+        resumePending.erase(guid);
+        fullSaid.erase(guid);
+    }
+
+    bool FullSaid(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        return fullSaid.count(guid) != 0;
+    }
+
+    void SetFullSaid(ObjectGuid guid, bool said)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        if (said)
+            fullSaid[guid] = true;
+        else
+            fullSaid.erase(guid);
+    }
+
+    void QueueBankRequest(ObjectGuid bot, ObjectGuid bank)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        bankRequests[bot] = bank;
+        bankResults.erase(bot);
+    }
+
+    std::optional<BankResult> TakeBankResult(ObjectGuid bot)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        auto itr = bankResults.find(bot);
+        if (itr == bankResults.end())
+            return std::nullopt;
+        BankResult const result = itr->second;
+        bankResults.erase(itr);
+        return result;
+    }
+
+    struct FriendlyVendorCheck
+    {
+        Player* bot;
+        float range;
+        bool operator()(Creature* creature) const
+        {
+            return creature->IsAlive() && creature->IsVendor() && !creature->IsHostileTo(bot) && bot->IsWithinDistInMap(creature, range);
+        }
+    };
+
+    struct GuildBankCheck
+    {
+        Player* bot;
+        float range;
+        bool operator()(GameObject* go) const
+        {
+            return go->GetGoType() == GAMEOBJECT_TYPE_GUILD_BANK && go->isSpawned() && bot->IsWithinDistInMap(go, range);
+        }
+    };
+
+    Creature* NearestVendor(Player* bot, float range)
+    {
+        std::list<Creature*> found;
+        FriendlyVendorCheck check{ bot, range };
+        Acore::CreatureListSearcher<FriendlyVendorCheck> searcher(bot, found, check);
+        Cell::VisitObjects(bot, searcher, range);
+        Creature* best = nullptr;
+        for (Creature* creature : found)
+            if (!best || bot->GetExactDistSq(creature) < bot->GetExactDistSq(best))
+                best = creature;
+        return best;
+    }
+
+    GameObject* NearestGuildBank(Player* bot, float range)
+    {
+        std::list<GameObject*> found;
+        GuildBankCheck check{ bot, range };
+        Acore::GameObjectListSearcher<GuildBankCheck> searcher(bot, found, check);
+        Cell::VisitObjects(bot, searcher, range);
+        GameObject* best = nullptr;
+        for (GameObject* go : found)
+            if (!best || bot->GetExactDistSq(go) < bot->GetExactDistSq(best))
+                best = go;
+        return best;
+    }
+
+    // Starts the trip when a vendor or a guild bank is near. Returns false when neither is (nothing to do).
+    bool StartService(Player* bot, bool refish)
+    {
+        if (settings.serviceRange <= 0.0f || HasServiceJob(bot->GetGUID()))
+            return false;
+        Creature* vendor = NearestVendor(bot, settings.serviceRange);
+        GameObject* bank = bot->GetGuildId() ? NearestGuildBank(bot, settings.serviceRange) : nullptr;
+        if (!vendor && !bank)
+            return false;
+        ServiceJob job;
+        job.phase = vendor ? ServicePhase::Vendor : ServicePhase::Bank;
+        job.vendor = vendor ? vendor->GetGUID() : ObjectGuid::Empty;
+        job.bank = bank ? bank->GetGUID() : ObjectGuid::Empty;
+        job.startMs = getMSTime();
+        // There and back, twice the range on foot, plus slack.
+        job.timeoutMs = SERVICE_BASE_MS + static_cast<uint32>(4.0f * settings.serviceRange / SERVICE_WALK_SPEED * IN_MILLISECONDS);
+        job.refish = refish;
+        SetServiceJob(bot->GetGUID(), job);
+        return true;
+    }
+
+    // World thread: runs the queued guild bank deposits (TofuAutonomousAlt::DepositToGuildBank, mod-autonomous-altbots' rules).
+    void ProcessBankRequests()
+    {
+        std::unordered_map<ObjectGuid, ObjectGuid> requests;
+        {
+            std::lock_guard<std::mutex> guard(serviceLock);
+            requests.swap(bankRequests);
+        }
+        for (auto const& [botGuid, bankGuid] : requests)
+        {
+            BankResult result;
+            Player* bot = ObjectAccessor::FindPlayer(botGuid);
+            GameObject* bank = bot && bot->IsInWorld() ? ObjectAccessor::GetGameObject(*bot, bankGuid) : nullptr;
+            if (bank)
+                result.ran = TofuAutonomousAlt::DepositToGuildBank(bot, bank, result.deposited, result.failed);
+            std::lock_guard<std::mutex> guard(serviceLock);
+            if (serviceJobs.count(botGuid))
+                bankResults[botGuid] = result;
+        }
+    }
+
+    // Faces the water and casts Auto-Fishing. False when it cannot (no water in reach, no Auto-Fishing).
+    bool CastAutoFishing(Player* bot)
+    {
+        if (!bot->HasSpell(SPELL_AUTO_FISHING) || !FaceWater(bot))
+            return false;
+        bot->StopMoving();
+        return bot->CastSpell(bot, SPELL_AUTO_FISHING, false) == SPELL_CAST_OK;
+    }
+
     // ---------------------------------------------------------------- triggers and actions
 
     // Active when stored weapons should go back on: in combat, or the buff is gone and the bot no longer holds the stay strategy.
@@ -363,11 +612,13 @@ namespace
             // Hold where it stands (stock "stay"). The fishing multiplier keeps it out of fights while its weapons are stored.
             botAI->DoSpecificAction(STAY_SHORTCUT, Event(), true);
 
+            // A trip after an earlier session is over: this one starts here.
+            DropServiceJob(bot->GetGUID());
+            SetResumePending(bot->GetGUID(), false);
+            SetFullSaid(bot->GetGUID(), false);
+
             // With no water in reach or no Auto-Fishing (class bots never learn it), nothing more happens.
-            if (!bot->HasSpell(SPELL_AUTO_FISHING) || !FaceWater(bot))
-                return false;
-            bot->StopMoving();
-            return bot->CastSpell(bot, SPELL_AUTO_FISHING, false) == SPELL_CAST_OK;
+            return CastAutoFishing(bot);
         }
     };
 
@@ -383,8 +634,14 @@ namespace
             if (bot->HasAura(SPELL_FISHING_BUFF))
                 bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
             bot->InterruptNonMeleeSpells(false);
+            SetResumePending(bot->GetGUID(), false);
+            SetFullSaid(bot->GetGUID(), false);
+            DropServiceJob(bot->GetGUID());
             std::string const text = RestoreGear(bot);
             botAI->TellMaster(text.empty() ? "I have no gear saved to put back on." : text);
+            // Then sell and deposit when a vendor or guild bank is near (it walks back to its spot afterwards while on Hold).
+            if (!bot->IsInCombat())
+                StartService(bot, false);
             return true;
         }
     };
@@ -402,6 +659,193 @@ namespace
             if (!text.empty())
                 botAI->TellMaster(text);
             return !text.empty();
+        }
+    };
+
+    // Holding its spot with the pole, the buff gone, and no bag slot free: the catch no longer fits (mod-autofish ended
+    // the buff). Checked every SERVICE_CHECK_MS.
+    class TofuFishingBagsFullTrigger : public Trigger
+    {
+    public:
+        TofuFishingBagsFullTrigger(PlayerbotAI* botAI) : Trigger(botAI, BAGS_FULL, SERVICE_CHECK_MS) {}
+
+        bool IsActive() override
+        {
+            if (!bot || !bot->IsAlive() || bot->IsInCombat() || !HasStoredGear(bot) || bot->HasAura(SPELL_FISHING_BUFF))
+                return false;
+            if (!botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) || bot->GetFreeInventorySpace() > 0)
+                return false;
+            ObjectGuid const guid = bot->GetGUID();
+            return !HasServiceJob(guid) && !IsResumePending(guid) && !FullSaid(guid);
+        }
+    };
+
+    class TofuFishingBagsFullAction : public Action
+    {
+    public:
+        TofuFishingBagsFullAction(PlayerbotAI* botAI) : Action(botAI, BAGS_FULL) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            if (!IsFishingBot(bot, botAI))
+                return false;
+            if (StartService(bot, true))
+                return true;
+            SetFullSaid(bot->GetGUID(), true);
+            botAI->TellMaster("My bags are full, and no vendor or guild bank is near.");
+            return true;
+        }
+    };
+
+    class TofuFishingServiceTrigger : public Trigger
+    {
+    public:
+        TofuFishingServiceTrigger(PlayerbotAI* botAI) : Trigger(botAI, SERVICE) {}
+
+        bool IsActive() override
+        {
+            return bot && !bot->IsInCombat() && HasServiceJob(bot->GetGUID());
+        }
+    };
+
+    // Walks to the vendor and sells, then to the guild bank and deposits (on the world thread), then ends; a bot on
+    // Hold walks back to its spot by the stock stay strategy afterwards.
+    class TofuFishingServiceAction : public MovementAction
+    {
+    public:
+        TofuFishingServiceAction(PlayerbotAI* botAI) : MovementAction(botAI, SERVICE) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            std::optional<ServiceJob> job = GetServiceJob(bot->GetGUID());
+            if (!job)
+                return false;
+            // Called away (follow replaced stay), dead, or no longer an own bot: the trip ends without a word.
+            if (!IsFishingBot(bot, botAI) || !bot->IsAlive() || !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            {
+                DropServiceJob(bot->GetGUID());
+                SetResumePending(bot->GetGUID(), false);
+                return false;
+            }
+            if (getMSTimeDiff(job->startMs, getMSTime()) > job->timeoutMs)
+            {
+                botAI->TellMaster("I could not finish selling and banking in time.");
+                return Finish(*job);
+            }
+            if (bot->IsNonMeleeSpellCast(false))
+                return true;
+
+            switch (job->phase)
+            {
+                case ServicePhase::Vendor:
+                {
+                    Creature* vendor = botAI->GetCreature(job->vendor);
+                    if (vendor && vendor->IsAlive())
+                    {
+                        if (!bot->IsWithinDistInMap(vendor, INTERACTION_DISTANCE - 1.0f))
+                            return Walk(vendor);
+                        bot->StopMoving();
+                        uint32 sold = 0;
+                        uint32 money = 0;
+                        if (TofuAutonomousAlt::SellJunk(bot, vendor, sold, money) && sold)
+                            botAI->TellMaster("Sold " + std::to_string(sold) + " items for " + ChatHelper::formatMoney(money) + ".");
+                    }
+                    if (job->bank.IsEmpty())
+                        return Finish(*job);
+                    job->phase = ServicePhase::Bank;
+                    SetServiceJob(bot->GetGUID(), *job);
+                    return true;
+                }
+                case ServicePhase::Bank:
+                {
+                    GameObject* bank = botAI->GetGameObject(job->bank);
+                    if (!bank)
+                        return Finish(*job);
+                    if (!bot->IsWithinDistInMap(bank, INTERACTION_DISTANCE - 1.0f))
+                        return Walk(bank);
+                    bot->StopMoving();
+                    QueueBankRequest(bot->GetGUID(), job->bank);
+                    job->phase = ServicePhase::BankWait;
+                    job->bankAskedMs = getMSTime();
+                    SetServiceJob(bot->GetGUID(), *job);
+                    return true;
+                }
+                case ServicePhase::BankWait:
+                {
+                    if (std::optional<BankResult> result = TakeBankResult(bot->GetGUID()))
+                    {
+                        if (result->ran && result->deposited)
+                            botAI->TellMaster("Deposited " + std::to_string(result->deposited) + " items in the guild bank.");
+                        return Finish(*job);
+                    }
+                    if (getMSTimeDiff(job->bankAskedMs, getMSTime()) > BANK_RESULT_WAIT_MS)
+                        return Finish(*job);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+    private:
+        bool Walk(WorldObject* target)
+        {
+            // MoveTo also returns false while an earlier move is still running, so only a bot that cannot move at all gives up.
+            if (!MoveTo(target, 2.0f) && !IsMovingAllowed())
+            {
+                botAI->TellMaster("I cannot move right now.");
+                std::optional<ServiceJob> job = GetServiceJob(bot->GetGUID());
+                return job ? Finish(*job) : false;
+            }
+            return true;
+        }
+
+        bool Finish(ServiceJob const& job)
+        {
+            DropServiceJob(bot->GetGUID());
+            if (job.refish)
+                SetResumePending(bot->GetGUID(), true);
+            return true;
+        }
+    };
+
+    // After a bags-full trip: back at its stay point, out of combat and still holding with the pole, it fishes again.
+    class TofuFishingResumeTrigger : public Trigger
+    {
+    public:
+        TofuFishingResumeTrigger(PlayerbotAI* botAI) : Trigger(botAI, RESUME, SERVICE_CHECK_MS) {}
+
+        bool IsActive() override
+        {
+            return bot && bot->IsAlive() && !bot->IsInCombat() && IsResumePending(bot->GetGUID()) && !HasServiceJob(bot->GetGUID());
+        }
+    };
+
+    class TofuFishingResumeAction : public Action
+    {
+    public:
+        TofuFishingResumeAction(PlayerbotAI* botAI) : Action(botAI, RESUME) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            ObjectGuid const guid = bot->GetGUID();
+            if (!IsFishingBot(bot, botAI) || !HasStoredGear(bot) || !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) || bot->HasAura(SPELL_FISHING_BUFF))
+            {
+                SetResumePending(guid, false);
+                return false;
+            }
+            PositionInfo stay = context->GetValue<PositionMap&>("position")->Get()["stay"];
+            if (stay.isSet() && bot->GetExactDist(stay.x, stay.y, stay.z) > RESUME_DISTANCE)
+                return false; // the stay strategy is still walking it back
+            if (bot->isMoving())
+                return false;
+            SetResumePending(guid, false);
+            if (bot->GetFreeInventorySpace() == 0)
+            {
+                SetFullSaid(guid, true);
+                botAI->TellMaster("My bags are still full.");
+                return true;
+            }
+            return CastAutoFishing(bot);
         }
     };
 
@@ -447,6 +891,9 @@ namespace
             triggers.push_back(new TriggerNode(CMD_FISH, { NextAction(ACT_FISH, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_STOP, { NextAction(ACT_STOP, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(RESTORE, { NextAction(RESTORE, ACTION_EMERGENCY + 5.0f) }));
+            triggers.push_back(new TriggerNode(BAGS_FULL, { NextAction(BAGS_FULL, ACTION_MOVE + 10.0f) }));
+            triggers.push_back(new TriggerNode(SERVICE, { NextAction(SERVICE, ACTION_MOVE + 9.0f) }));
+            triggers.push_back(new TriggerNode(RESUME, { NextAction(RESUME, ACTION_MOVE + 8.0f) }));
         }
 
         void InitMultipliers(std::vector<Multiplier*>& multipliers) override
@@ -472,6 +919,9 @@ namespace
             creators[CMD_FISH] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_FISH); };
             creators[CMD_STOP] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingRestoreTrigger(botAI); };
+            creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingBagsFullTrigger(botAI); };
+            creators[SERVICE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingServiceTrigger(botAI); };
+            creators[RESUME] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingResumeTrigger(botAI); };
         }
     };
 
@@ -483,6 +933,9 @@ namespace
             creators[ACT_FISH] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishAction(botAI); };
             creators[ACT_STOP] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopFishingAction(botAI); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingRestoreAction(botAI); };
+            creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingBagsFullAction(botAI); };
+            creators[SERVICE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingServiceAction(botAI); };
+            creators[RESUME] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingResumeAction(botAI); };
         }
     };
 
@@ -516,6 +969,8 @@ public:
 
     void OnUpdate(uint32 /*diff*/) override
     {
+        // World thread: the guild bank deposits fishing bots asked for.
+        ProcessBankRequests();
         if (registered)
         {
             if (appended)
@@ -538,7 +993,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow; vendor and guild bank within {} yards after fishing).", static_cast<uint32>(settings.serviceRange));
     }
 
 private:
@@ -552,7 +1007,20 @@ private:
     bool appended = false;
 };
 
+class TofuBotFishing_PlayerScript : public PlayerScript
+{
+public:
+    TofuBotFishing_PlayerScript() : PlayerScript("TofuBotFishing_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
+
+    void OnPlayerLogout(Player* player) override
+    {
+        if (player)
+            ForgetService(player->GetGUID());
+    }
+};
+
 void AddSC_tofubots_fishing()
 {
     new TofuBotFishing_WorldScript();
+    new TofuBotFishing_PlayerScript();
 }
