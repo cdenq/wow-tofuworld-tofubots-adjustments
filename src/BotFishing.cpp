@@ -917,6 +917,9 @@ namespace
 
             // "fish train" turns training on, plain "fish" off; said only when it changes.
             bool const train = param == PARAM_TRAIN;
+            // Every "fish train" checks the next rank again (it may have levelled, or the gold may be there now).
+            if (train)
+                SetTrainSaid(bot, false);
             if (train != TrainingOn(bot))
             {
                 SetTraining(bot, train);
