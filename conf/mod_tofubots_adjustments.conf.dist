@@ -457,3 +457,40 @@ TofuBotsAdjustments.Battlefield.Enable = 0
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.Battlefield.Log = 0
+
+
+################################################################################
+# Fishing
+#
+# Whisper or party chat "fish" or "stop fishing" to a player's own bots (altbots, class bots, autonomous alts grouped with him). "fish": the bot puts its weapons away, equips a fishing pole from its bags, takes the Hold stance (stock "stay") plus "passive", turns to the nearest water, and casts mod-autofish's Auto-Fishing; repeating it while it fishes does nothing. "stop fishing": ends the buff and puts the weapons back. The weapons also go back in combat, or when the buff is gone and the bot is no longer on Hold. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Fishing.Enable
+#        Description: The fish and stop fishing commands for own bots.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Fishing.Enable = 0
+
+
+################################################################################
+# Buy tools
+#
+# Whisper or party chat "buy tools" to a player's own bots. Each bot finds the profession tools it lacks (Blacksmith Hammer, Mining Pick, Skinning Knife, Jeweler's Kit, Simple Grinder, Virtuoso Inking Set, Fishing Pole), checks it has the gold for all of them, walks to the nearest vendors on its map that sell them, and buys them. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the command, and SearchRange reloads.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Tools.Enable
+#        Description: The buy tools command for own bots.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Tools.Enable = 0
+
+#
+#    TofuBotsAdjustments.Tools.SearchRange
+#        Description: Yards from the bot to the farthest tool vendor it walks to, on its own map (at least 50).
+#        Default:     1500
+
+TofuBotsAdjustments.Tools.SearchRange = 1500

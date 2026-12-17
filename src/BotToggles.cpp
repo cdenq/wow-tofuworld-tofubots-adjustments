@@ -11,14 +11,13 @@
 #include "ScriptMgr.h"
 
 #include <mutex>
-#include <set>
 #include <unordered_map>
 
 namespace
 {
     // Bots update on their maps' threads, so every access takes the lock.
     std::mutex toggleLock;
-    std::unordered_map<uint32, std::set<std::string>> toggles;
+    std::unordered_map<uint32, std::unordered_map<std::string, std::string>> toggles; // character -> toggle -> value
 }
 
 namespace TofuBots::Toggles
@@ -27,14 +26,14 @@ namespace TofuBots::Toggles
     {
         CharacterDatabase.DirectExecute("DELETE t FROM `tofubots_bot_toggles` t LEFT JOIN `characters` c ON c.`guid` = t.`guid` WHERE c.`guid` IS NULL");
 
-        std::unordered_map<uint32, std::set<std::string>> loaded;
+        std::unordered_map<uint32, std::unordered_map<std::string, std::string>> loaded;
         uint32 count = 0;
-        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `toggle` FROM `tofubots_bot_toggles`"))
+        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `toggle`, `value` FROM `tofubots_bot_toggles`"))
         {
             do
             {
                 Field* fields = result->Fetch();
-                loaded[fields[0].Get<uint32>()].insert(fields[1].Get<std::string>());
+                loaded[fields[0].Get<uint32>()][fields[1].Get<std::string>()] = fields[2].Get<std::string>();
                 ++count;
             } while (result->NextRow());
         }
@@ -53,25 +52,43 @@ namespace TofuBots::Toggles
         return itr != toggles.end() && itr->second.count(toggle) != 0;
     }
 
-    void Set(uint32 guidLow, std::string const& toggle, bool on)
+    std::string GetValue(uint32 guidLow, std::string const& toggle)
+    {
+        std::lock_guard<std::mutex> guard(toggleLock);
+        auto itr = toggles.find(guidLow);
+        if (itr == toggles.end())
+            return "";
+        auto value = itr->second.find(toggle);
+        return value == itr->second.end() ? "" : value->second;
+    }
+
+    void SetValue(uint32 guidLow, std::string const& toggle, std::string const& value)
     {
         {
             std::lock_guard<std::mutex> guard(toggleLock);
-            if (on)
-                toggles[guidLow].insert(toggle);
-            else if (auto itr = toggles.find(guidLow); itr != toggles.end())
+            toggles[guidLow][toggle] = value;
+        }
+        // Toggle names and values are the module's own text, never player text.
+        CharacterDatabase.Execute("REPLACE INTO `tofubots_bot_toggles` (`guid`, `toggle`, `value`) VALUES ({}, '{}', '{}')", guidLow, toggle, value);
+    }
+
+    void Set(uint32 guidLow, std::string const& toggle, bool on)
+    {
+        if (on)
+        {
+            SetValue(guidLow, toggle, "1");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> guard(toggleLock);
+            if (auto itr = toggles.find(guidLow); itr != toggles.end())
             {
                 itr->second.erase(toggle);
                 if (itr->second.empty())
                     toggles.erase(itr);
             }
         }
-
-        // Toggle names are the module's own constants, never player text.
-        if (on)
-            CharacterDatabase.Execute("REPLACE INTO `tofubots_bot_toggles` (`guid`, `toggle`, `value`) VALUES ({}, '{}', '1')", guidLow, toggle);
-        else
-            CharacterDatabase.Execute("DELETE FROM `tofubots_bot_toggles` WHERE `guid` = {} AND `toggle` = '{}'", guidLow, toggle);
+        CharacterDatabase.Execute("DELETE FROM `tofubots_bot_toggles` WHERE `guid` = {} AND `toggle` = '{}'", guidLow, toggle);
     }
 
     void Forget(uint32 guidLow)

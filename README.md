@@ -125,6 +125,18 @@ While the Wintergrasp battle runs, every character that enters the zone gets a w
 
 - Startup log line: `TofuBotsAdjustments: battlefield invites enabled (own bots accept the Wintergrasp war invite once their master is in the battle, log 0).`
 
+### Fishing (`src/BotFishing.cpp`, key `TofuBotsAdjustments.Fishing.Enable`)
+
+Whisper or party chat from the bot's master (own bots only: altbots, class bots, autonomous alts grouped with him). `fish`: a bot that is not fishing yet puts its weapons away and equips a fishing pole from its bags ("I don't have a fishing pole in my bags." when it has none; the off hand must fit in the bags), takes the stock Hold stance (`stay`) plus `passive`, turns to the nearest water 10 to 20 yards away, and casts mod-autofish's Auto-Fishing (900020). Repeating `fish` while it fishes does nothing. `stop fishing`: ends the fishing buff and puts the weapons back; the stance stays as it is. The weapons also go back by themselves when the bot is in combat, or when the buff is gone and the bot is no longer on Hold (Defensive, `follow`, ended it). The weapons it put away are stored in `tofubots_bot_toggles` (toggle `fishing gear`), so a relog keeps them. Stock `equip upgrades` cannot swap the pole back while they are stored. Class bots never learn Auto-Fishing (mod-autofish), so they only equip the pole and hold.
+
+- Startup log line: `TofuBotsAdjustments: bot fishing enabled (fish, stop fishing; Hold and passive while fishing, weapons back on combat or follow).`
+
+### Buy tools (`src/BotTools.cpp`, keys `TofuBotsAdjustments.Tools.*`)
+
+Whisper or party chat `buy tools` from the bot's master (own bots only). For each profession it has, the bot checks its bags and equipped items for the tool (Blacksmith Hammer, Mining Pick, Skinning Knife, Jeweler's Kit and Simple Grinder, Virtuoso Inking Set, Fishing Pole; the core's totem category test where the tool has one, so a Gnomish Army Knife counts). With too little gold for all of them it says `I need <gold> more to buy <tools>.` and stays. Otherwise it walks to the nearest vendor on its map within `SearchRange` yards that sells one of them for gold with unlimited stock and is not hostile to its faction, buys every missing tool that vendor sells, goes on to the next vendor for the rest, and says `Bought <tools>.`; each failure is `I could not buy <tool>: <reason>.`. The Arclight Spanner is not bought: no vendor sells it.
+
+- Startup log lines: `TofuBotsAdjustments: buy tools found <n> tool vendor spawn(s) on <m> map(s).`, `TofuBotsAdjustments: buy tools enabled (vendors within 1500 yards on the bot's map).`
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -231,6 +243,19 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Battlefield.Enable` | 0 | Own bots accept the Wintergrasp war invite once their master is in the battle |
 | `TofuBotsAdjustments.Battlefield.Log` | 0 | Log each war invite a bot accepts |
 
+### Fishing
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Fishing.Enable` | 0 | The `fish` and `stop fishing` commands (read at startup to register) |
+
+### Buy tools
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.Tools.Enable` | 0 | The `buy tools` command (read at startup to register) |
+| `TofuBotsAdjustments.Tools.SearchRange` | 1500 | Yards from the bot to the farthest vendor it walks to (at least 50) |
+
 All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 
 ## Install
@@ -248,6 +273,7 @@ All keys except `TofuBotSpells.*` are re-read on `.reload config`.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite.
-- `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
+- `src/BotFishing.cpp`: `fish` and `stop fishing`; `src/BotTools.cpp`: `buy tools`.
+- `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
