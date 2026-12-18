@@ -22,6 +22,7 @@
 #include "GuildMgr.h"
 #include "Item.h"
 #include "Log.h"
+#include "LootMgr.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -100,6 +101,8 @@ namespace
     constexpr uint32 MAX_STUCK = 3;                                // plans in a row that raised nothing before it stops
     constexpr uint32 BANK_WAIT_MS = 10 * IN_MILLISECONDS;
     constexpr uint32 IDLE_CAST_MS = 400;         // after a cast ends, before the next (loot arrives)
+    constexpr uint32 CAST_RETRY_MS = 1500;       // extra wait per cast in a row that would not start
+    constexpr uint32 MAX_CAST_FAILS = 3;         // casts in a row that would not start before it gives up on that step
     constexpr double INF = std::numeric_limits<double>::infinity();
 
     // ---------------------------------------------------------------- professions, targets, bonuses
@@ -667,8 +670,9 @@ namespace
 
         Planner(Player* b, Profession const& p, Inventory const& i) : bot(b), profession(p), model(Model()), inv(i)
         {
-            skill = bot->HasSkill(p.skill) ? bot->GetSkillValue(p.skill) : 0;
-            maxSkill = bot->HasSkill(p.skill) ? bot->GetMaxSkillValue(p.skill) : 0;
+            // Pure values: the core's skill-up chance (Player::UpdateCraftSkill) and rank caps use the skill without racial or item bonuses.
+            skill = bot->HasSkill(p.skill) ? bot->GetPureSkillValue(p.skill) : 0;
+            maxSkill = bot->HasSkill(p.skill) ? bot->GetPureMaxSkillValue(p.skill) : 0;
         }
 
         bool Knows(uint32 spell) const { return known.count(spell) || bot->HasSpell(spell); }
@@ -1545,6 +1549,8 @@ namespace
         uint32 stepCasts = 0;
         std::map<uint32, uint32> withdrawn;  // item -> count taken from the bank since the last deposit
         uint32 goldWithdrawn = 0;
+        uint64 moneyBase = 0;                // the bot's gold just before its first gold withdrawal since the last deposit (only gold above it goes back)
+        uint32 castFails = 0;                // casts in a row that would not start (a retry follows; MAX_CAST_FAILS of them stop training)
         std::set<uint32> crafted;            // items made since the last deposit
         std::string finalMessage;            // why it ends (empty: at the target)
         std::string waitText;                // Waiting: what it asked for (said again only when it changes)
@@ -1693,7 +1699,7 @@ namespace
         job.profession = profession;
         job.startMs = getMSTime();
         job.checkMs = job.startMs;
-        job.startSkill = bot->HasSkill(profession->skill) ? bot->GetSkillValue(profession->skill) : 0;
+        job.startSkill = bot->HasSkill(profession->skill) ? bot->GetPureSkillValue(profession->skill) : 0;
         return job;
     }
 
@@ -1771,9 +1777,9 @@ namespace
                 botAI->TellMaster("I need to be in the guild to use the guild bank.");
                 return true;
             }
-            if (bot->HasSkill(profession->skill) && bot->GetSkillValue(profession->skill) >= profession->target)
+            if (bot->HasSkill(profession->skill) && bot->GetPureSkillValue(profession->skill) >= profession->target)
             {
-                botAI->TellMaster(SkillName(profession->skill) + " is already at " + std::to_string(bot->GetSkillValue(profession->skill)) + " (my target is " + std::to_string(profession->target) + ").");
+                botAI->TellMaster(SkillName(profession->skill) + " is already at " + std::to_string(bot->GetPureSkillValue(profession->skill)) + " (my target is " + std::to_string(profession->target) + ").");
                 return true;
             }
             if (idx.vaults.empty())
@@ -1860,7 +1866,7 @@ namespace
     private:
         uint32 Skill(TrainJob const& job) const
         {
-            return bot->HasSkill(job.profession->skill) ? bot->GetSkillValue(job.profession->skill) : 0;
+            return bot->HasSkill(job.profession->skill) ? bot->GetPureSkillValue(job.profession->skill) : 0;
         }
 
         std::string Name(TrainJob const& job) const
@@ -1931,6 +1937,52 @@ namespace
             return inv;
         }
 
+        // Crafting and processing need the bot on foot, out of any shapeshift form, standing, and still (PlayerbotAI::CastSpell refuses a cast with a cast time while moving or sitting).
+        void ReadyToCast()
+        {
+            if (bot->IsMounted())
+                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            if (bot->GetShapeshiftForm() != FORM_NONE)
+                bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+            if (!bot->IsStandState())
+                bot->SetStandState(UNIT_STAND_STATE_STAND);
+            if (bot->isMoving())
+                bot->StopMoving();
+        }
+
+        // A loot window left open on an item in its bags (prospecting, milling, disenchanting put their results there): take everything it may, then release it, as fish train opens junk boxes. Stock "store loot" skips items its loot strategy does not want, and an open window blocks the next cast.
+        void TakeOpenLoot()
+        {
+            ObjectGuid const lootGuid = bot->GetLootGUID();
+            if (lootGuid.IsEmpty())
+                return;
+            if (lootGuid.IsItem())
+                if (Item* item = bot->GetItemByGuid(lootGuid))
+                {
+                    Loot* loot = &item->loot;
+                    uint32 slots = uint32(loot->items.size());
+                    QuestItemMap const& questItems = loot->GetPlayerQuestItems();
+                    auto questItr = questItems.find(bot->GetGUID());
+                    if (questItr != questItems.end())
+                        slots += uint32(questItr->second->size());
+                    for (uint32 slot = 0; slot < slots && slot <= 0xFF; ++slot)
+                    {
+                        QuestItem* questItem = nullptr;
+                        QuestItem* ffaItem = nullptr;
+                        QuestItem* condItem = nullptr;
+                        LootItem* lootItem = loot->LootItemInSlot(slot, bot, &questItem, &ffaItem, &condItem);
+                        if (!lootItem)
+                            continue;
+                        bool const looted = questItem ? questItem->is_looted : (ffaItem ? ffaItem->is_looted : (condItem ? condItem->is_looted : lootItem->is_looted));
+                        if (looted || !lootItem->AllowedForPlayer(bot, loot->sourceWorldObjectGUID))
+                            continue;
+                        InventoryResult msg = EQUIP_ERR_OK;
+                        bot->StoreLootItem(uint8(slot), loot, msg);
+                    }
+                }
+            bot->GetSession()->DoLootRelease(lootGuid);
+        }
+
         bool HasThingsToGive(TrainJob const& job) const
         {
             return !job.withdrawn.empty() || !job.crafted.empty() || job.goldWithdrawn;
@@ -1968,7 +2020,11 @@ namespace
                     BankRequest request{ BankOp::Withdraw, job.plan.withdraw, 0 };
                     uint64 const money = bot->GetMoney();
                     if (job.plan.gold > money)
+                    {
                         request.gold = static_cast<uint32>(std::min<uint64>(job.plan.gold - money, std::numeric_limits<uint32>::max()));
+                        if (!job.goldWithdrawn)
+                            job.moneyBase = money;
+                    }
                     QueueBank(bot->GetGUID(), request);
                     job.phase = Phase::WaitTake;
                     job.phaseMs = getMSTime();
@@ -2019,7 +2075,9 @@ namespace
                         if (!IsTool(item))
                             if (uint32 const have = bot->GetItemCount(item, false))
                                 request.items[item] = std::max(request.items[item], std::min(have, count));
-                    request.gold = static_cast<uint32>(std::min<uint64>(job.goldWithdrawn, bot->GetMoney()));
+                    // Only the withdrawn gold it did not spend: what it has above its own gold from before the withdrawal, at most what it withdrew.
+                    uint64 const money = bot->GetMoney();
+                    request.gold = static_cast<uint32>(std::min<uint64>(job.goldWithdrawn, money > job.moneyBase ? money - job.moneyBase : 0));
                     QueueBank(bot->GetGUID(), request);
                     job.phase = Phase::WaitGive;
                     job.phaseMs = getMSTime();
@@ -2048,6 +2106,7 @@ namespace
                     job.withdrawn.clear();
                     job.crafted.clear();
                     job.goldWithdrawn = 0;
+                    job.moneyBase = 0;
                     if (job.ending)
                         return Done(job, tail);
                     if (!tail.empty())
@@ -2218,9 +2277,10 @@ namespace
                 }
                 case StepKind::Process:
                 {
+                    TakeOpenLoot();
                     if (job.stepCasts >= step.times)
                         return Next(job);
-                    if (getMSTimeDiff(job.lastCastEndMs, getMSTime()) < IDLE_CAST_MS)
+                    if (getMSTimeDiff(job.lastCastEndMs, getMSTime()) < IDLE_CAST_MS + job.castFails * CAST_RETRY_MS)
                         return true;
                     uint32 const needed = step.spell == SPELL_DISENCHANT ? 1 : 5;
                     Item* source = nullptr;
@@ -2232,13 +2292,20 @@ namespace
                         }
                     if (!source)
                         return Next(job); // fewer than planned; the craft step that needs the results re-plans if short
-                    if (bot->isMoving())
-                        bot->StopMoving();
-                    if (botAI->CastSpell(step.spell, bot, source))
-                        ++job.stepCasts;
-                    else
-                        return Next(job);
+                    ReadyToCast();
                     job.lastCastEndMs = getMSTime();
+                    if (!botAI->CastSpell(step.spell, bot, source))
+                    {
+                        TrainLog(bot, "could not start " + SpellText(step.spell) + " (try " + std::to_string(job.castFails + 1) + ")");
+                        if (++job.castFails >= MAX_CAST_FAILS)
+                        {
+                            job.castFails = 0;
+                            return Next(job); // the craft step that needs the results plans again if short
+                        }
+                        return true;
+                    }
+                    job.castFails = 0;
+                    ++job.stepCasts;
                     return true;
                 }
                 case StepKind::Craft:
@@ -2274,10 +2341,10 @@ namespace
                 if (!WalkTo(station->x, station->y, station->z, ARRIVE_DISTANCE))
                     return true;
             }
-            if (getMSTimeDiff(job.lastCastEndMs, getMSTime()) < IDLE_CAST_MS)
+            TakeOpenLoot();
+            if (getMSTimeDiff(job.lastCastEndMs, getMSTime()) < IDLE_CAST_MS + job.castFails * CAST_RETRY_MS)
                 return true;
-            if (bot->isMoving())
-                bot->StopMoving();
+            ReadyToCast();
             bool cast = false;
             if (recipe->enchant)
             {
@@ -2288,16 +2355,22 @@ namespace
             }
             else
                 cast = botAI->CastSpell(step.spell, bot);
+            job.lastCastEndMs = getMSTime();
             if (!cast)
             {
+                // A cast can be refused for a moment (just stood up, a mount the master's bot mount put on it, the last cast's loot not yet gone): try again after a pause.
+                TrainLog(bot, "could not start " + SpellText(step.spell) + " (try " + std::to_string(job.castFails + 1) + ")");
+                if (++job.castFails < MAX_CAST_FAILS)
+                    return true;
+                job.castFails = 0;
                 if (step.untilSkill)
-                    return Stop(job, "I could not craft " + SpellText(step.spell));
+                    return Stop(job, "I could not craft " + SpellText(step.spell) + " (" + std::to_string(MAX_CAST_FAILS) + " tries)");
                 return Next(job);
             }
+            job.castFails = 0;
             if (recipe->createItem)
                 job.crafted.insert(recipe->createItem);
             ++job.stepCasts;
-            job.lastCastEndMs = getMSTime();
             return true;
         }
 
