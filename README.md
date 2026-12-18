@@ -123,7 +123,9 @@ For every player and bot. The core leaves a trade half open when the other side 
 
 While the Wintergrasp battle runs, every character that enters the zone gets a war invite that only the client's Accept button answers; playerbots never answers it, so the core teleports bots out about 20 seconds later. With `Enable = 1`, every second a player's own bots (altbots, class bots, autonomous alts grouped with him) that hold an invite accept it once their master is in the battle, with the core's own `Battlefield::PlayerAcceptInviteToWar`, and join the first Wintergrasp raid of their side with room. Random bots are not changed. No playerbots edit.
 
-- Startup log line: `TofuBotsAdjustments: battlefield invites enabled (own bots accept the Wintergrasp war invite once their master is in the battle, log 0).`
+With `PullBots = 1` (default), a player who joins the battle from outside the zone (the Dalaran battlemaster queue) gets his own bots pulled in once, at his join: each own bot in his party is invited with `Battlefield::InvitePlayerToWar` and accepted at once, and the core's `BattlefieldWG::OnPlayerJoinWar` teleports it to his side's start point, where he landed. Skipped, and not tried again until he leaves and rejoins the battle: bots dead, on a flight path, in a dungeon, raid, battleground, or arena, below `Wintergrasp.PlayerMinLvl`, already invited or in the battle, or when the side is full.
+
+- Startup log line: `TofuBotsAdjustments: battlefield invites enabled (own bots accept the Wintergrasp war invite once their master is in the battle; pull bots 1; log 0).`; with `Log = 1`, `TofuBotsAdjustments: <bot> accepted the war invite of battlefield 1 with <master>.`, `TofuBotsAdjustments: <bot> joined the battle of battlefield 1 with <master> from zone <id>.`, or `TofuBotsAdjustments: <bot> was not pulled into battlefield 1 with <master> (<reason>).`
 
 ### Fishing (`src/BotFishing.cpp`, key `TofuBotsAdjustments.Fishing.Enable`)
 
@@ -261,7 +263,8 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | Key | Default | Meaning |
 |---|---|---|
 | `TofuBotsAdjustments.Battlefield.Enable` | 0 | Own bots accept the Wintergrasp war invite once their master is in the battle |
-| `TofuBotsAdjustments.Battlefield.Log` | 0 | Log each war invite a bot accepts |
+| `TofuBotsAdjustments.Battlefield.PullBots` | 1 | A player's own bots join the battle with him once when he joins it, wherever they are in the open world |
+| `TofuBotsAdjustments.Battlefield.Log` | 0 | Log each war invite a bot accepts, and each bot pulled or skipped |
 
 ### Fishing
 
@@ -304,7 +307,7 @@ All keys except `TofuBotSpells.*` and `Passive.Enable` are re-read on `.reload c
 - `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotPassiveFollow.cpp` holds the `passive follow` strategy and the take-off and landing step `dailies assist` also uses, `src/BotDailiesCommon.h` the big boss test it shares with `src/BotDailies.cpp`, `src/BotMountPick.cpp` the mount choice and cast shared by bot mount, `passive follow`, and gathering, `src/BotFollowCommon.cpp` the mount and attacker helpers shared by `passive follow` and gathering, and `src/BotGathering.cpp` the gathering strategies.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
-- `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite.
+- `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
 - `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`.
 - `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: passive that takes commands.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
