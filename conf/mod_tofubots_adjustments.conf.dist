@@ -439,7 +439,7 @@ TofuBotsAdjustments.Trades.Log = 0
 ################################################################################
 # Battlefield
 #
-# While the Wintergrasp battle runs, every character entering the zone gets a war invite that only the client's Accept button answers; bots never answer it, so the core teleports them out about 20 seconds later. With Enable = 1, a player's own bots (altbots, class bots, autonomous alts grouped with him) accept their invite once their master is in the battle, and join a Wintergrasp raid of their side. Random bots are not changed. The core's own checks stay (minimum level, free slots on the side). All keys reload with .reload config.
+# While the Wintergrasp battle runs, every character entering the zone gets a war invite that only the client's Accept button answers; bots never answer it, so the core teleports them out about 20 seconds later. With Enable = 1, a player's own bots (altbots, class bots, autonomous alts grouped with him) accept their invite once their master is in the battle, and join a Wintergrasp raid of their side. Random bots are not changed. The core's own checks stay (minimum level, free slots on the side). With PullBots = 1, a player who joins the battle from outside the zone (the Dalaran battlemaster queue) gets his own bots pulled in once when he joins: each joins his side's battle raid and is teleported to his side's start point, as he was. All keys reload with .reload config.
 ################################################################################
 
 #
@@ -451,8 +451,16 @@ TofuBotsAdjustments.Trades.Log = 0
 TofuBotsAdjustments.Battlefield.Enable = 0
 
 #
+#    TofuBotsAdjustments.Battlefield.PullBots
+#        Description: When a player joins the Wintergrasp battle, his own bots in his party join it with him once and are teleported to his side's start point, wherever they are in the open world. Not pulled, and not tried again until he leaves and rejoins the battle: bots dead, on a flight path, in a dungeon, raid, battleground, or arena, below Wintergrasp.PlayerMinLvl, or when the side is full. Needs Enable = 1.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled)
+
+TofuBotsAdjustments.Battlefield.PullBots = 1
+
+#
 #    TofuBotsAdjustments.Battlefield.Log
-#        Description: Log each war invite a bot accepts (category module).
+#        Description: Log each war invite a bot accepts, and each bot pulled into the battle or skipped with the reason (category module).
 #        Default:     0 - (Disabled)
 #                     1 - (Enabled)
 
