@@ -6,6 +6,7 @@
  * - "fish train" (playerbots splits the whisper at its last space, so this is "fish" with the parameter "train"): trains Fishing to 450 hands off (toggle "fishing training"; Chris, 2026-12-18). One loop per bot checks, in order: Fishing and Auto-Fishing known, a pole, the next rank (to the nearest fishing trainer within Fishing.TrainRange; short of gold, to the nearest guild vault, else it asks its master), the bags (opens unlocked loot items such as junk boxes, then sells junk and deposits when fewer than 2 slots are free), and water (where it stands, its last spot, or the nearest shore within Fishing.WaterRange). Anything it cannot do ends training with the reason. Skill-ups and loot wake the loop at once. Follow ends it; plain "fish" leaves it on.
  * - "stop fishing": ends the buff and puts the stored weapons back; a bot still holding a pole afterwards (no record, weapons gone, or the pole was on before "fish") puts on its best weapons from its bags with the stock gear pick (EquipUpgradeAction). The stance is left as it is. Then, with a friendly vendor or a guild bank within Fishing.ServiceRange, it walks there, sells its junk and deposits its items by mod-autonomous-altbots' multibox rules (TofuAutonomousAlt::SellJunk and DepositToGuildBank), and the stay strategy brings it back.
  * - Bags full while it holds its spot with the pole (mod-autofish ended the buff): the same trip with the pole on, then back to its spot and fishing again (Chris, 2026-12-17).
+ * While a fishing gear record exists, the sale and deposit (this trip, and mod-autonomous-altbots' own when the player opens a vendor or guild bank) skip the put-away weapons and every other weapon, shield, or off-hand item of common quality or better (TofuAutonomousAlt::SetHeldItemCheck; Chris, 2026-12-18: fishing bots had sold their weapons).
  * Follow while it fishes (Chris, 2026-12-18): a bot with the buff on ignores Follow (Unbot's "nc +follow,-stay" and "co -stay", stock "follow", party or whisper): trigger "tofu fishing hold" puts the stay strategy back where it stands, and the multiplier zeroes stock "follow" and "follow chat shortcut" so it never takes a step. A bot that did not start fishing (no buff) follows as before, so Follow gathers only the idle ones. "stop fishing", then Follow, brings a fishing bot along.
  * Trigger "tofu fishing restore" puts the stored weapons back by itself when the bot is in combat, or when the buff is gone and the bot no longer holds the stay strategy (stock "follow", or Unbot's Follow "nc +follow,-stay", replaced it). Multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon while weapons are stored, and, while the bot is out of combat with weapons stored, keeps it out of fights and in place: no assist, attack, or spell cast (heals and buffs included) and no walking off to loot, eat, drink, or reach a target, while every chat command still runs (a commanded "attack" too). Before 2026-12-17 the bot went stock "passive" instead, which also dropped every chat command but follow and stay ones, "stop fishing" included.
  *
@@ -271,6 +272,21 @@ namespace
     bool HasStoredGear(Player* bot)
     {
         return bot && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), GEAR_TOGGLE);
+    }
+
+    // TofuAutonomousAlt held-item test (registered on the first world tick): while a bot has a fishing gear record, mod-autonomous-altbots' multibox sale and guild bank deposit leave alone the weapons it recorded, and every other weapon, shield, or off-hand item of common quality or better in its bags, since with a "0:0" record (or a recorded weapon gone) the stock gear pick puts the best of those on when fishing ends. Any thread (the toggles take their own lock).
+    bool IsHeldForFishing(Player* bot, Item* item)
+    {
+        StoredGear const gear = GetStoredGear(bot);
+        if (!gear.stored)
+            return false;
+        ObjectGuid::LowType const low = item->GetGUID().GetCounter();
+        if ((gear.mainHand && low == gear.mainHand) || (gear.offHand && low == gear.offHand))
+            return true;
+        ItemTemplate const* proto = item->GetTemplate();
+        if (!proto || proto->Quality == ITEM_QUALITY_POOR)
+            return false;
+        return proto->Class == ITEM_CLASS_WEAPON || proto->InventoryType == INVTYPE_SHIELD || proto->InventoryType == INVTYPE_HOLDABLE;
     }
 
     Item* FindOwnItem(Player* bot, ObjectGuid::LowType low)
@@ -2307,6 +2323,8 @@ public:
             return;
         }
         registered = true;
+        // Registered even with fishing off, so a bot left with a fishing gear record keeps its weapons.
+        TofuAutonomousAlt::SetHeldItemCheck(IsHeldForFishing);
         if (!settings.enable)
             return;
 
@@ -2322,7 +2340,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, fish train, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow, Follow ignored while the buff is on; vendor and guild bank within {} yards after fishing; fish train to 450 with a trainer, guild vault, and vendor within {} yards and water within {} yards).", static_cast<uint32>(settings.serviceRange), static_cast<uint32>(settings.trainRange), static_cast<uint32>(settings.waterRange));
+        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, fish train, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow, Follow ignored while the buff is on; vendor and guild bank within {} yards after fishing, put-away weapons never sold or deposited; fish train to 450 with a trainer, guild vault, and vendor within {} yards and water within {} yards).", static_cast<uint32>(settings.serviceRange), static_cast<uint32>(settings.trainRange), static_cast<uint32>(settings.waterRange));
     }
 
 private:
