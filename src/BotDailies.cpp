@@ -10,6 +10,7 @@
  * dailies unholy: the frost rules with Anti-Magic Zone in place of Unbreakable Armor (cast once in melee range of a big boss after Army of the Dead, with Empower Rune Weapon first when no Unholy or Death rune is ready), Death Coil in place of Frost Strike, and no Deathchill or Howling Blast; aoe picks the enemy with the most health in the pack (the group kills the others first), puts Icy Touch and Plague Strike on it without changing the bot's target, spreads them with Pestilence, then Death and Decay, then the single-target rules on the group's target.
  * dailies unholy on a boss or big boss: with 2+ adds in combat within the Pestilence radius of it, Icy Touch and Plague Strike on the boss while a disease is missing, then Pestilence while an add lacks one, ahead of the rest of the boss rotation; a disease on the boss with 3 s or less left is recast, or refreshed with Pestilence when the bot has Glyph of Disease and both are up. Its Pestilence radius comes from the spell (Glyph of Pestilence included).
  * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again. "dailies offtank" adds Stoneform at the takeover, Horn of Winter on cooldown, Icy Touch and Plague Strike kept up (recast at 3 s or less), Pestilence onto adds lacking them, and Death Strike as the main strike while both diseases are up and the runes are ready.
+ * Buffs (Commanding Shout, Mark or Gift of the Wild, Thorns, Horn of Winter) only in combat; BotBuffs.cpp also caps the group buffs at one cast per target per fight.
  * dailies assist class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (playerbots tanks and Unholy dailies death knights); rogues never stealth.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
@@ -1337,7 +1338,7 @@ namespace
 
     bool WarriorCommandingShout(PlayerbotAI* botAI, Player* bot)
     {
-        return bot->getClass() == CLASS_WARRIOR && botAI->HasSpell("commanding shout") && bot->GetPower(POWER_RAGE) >= COMMANDING_SHOUT_RAGE && !botAI->HasAura("commanding shout", bot);
+        return bot->IsInCombat() && bot->getClass() == CLASS_WARRIOR && botAI->HasSpell("commanding shout") && bot->GetPower(POWER_RAGE) >= COMMANDING_SHOUT_RAGE && !botAI->HasAura("commanding shout", bot);
     }
 
     bool WarriorBigBossSunder(PlayerbotAI* botAI, Player* bot)
@@ -1391,7 +1392,7 @@ namespace
 
     bool ThornsWanted(PlayerbotAI* botAI, Player* bot)
     {
-        return FindThornsTarget(botAI, bot) != nullptr;
+        return bot->IsInCombat() && FindThornsTarget(botAI, bot) != nullptr;
     }
 
     bool RogueStealthed(PlayerbotAI* botAI, Player* bot)
@@ -1952,7 +1953,6 @@ namespace
         {
             triggers.push_back(new TriggerNode(T_PRESENCE, { NextAction("unholy presence", 22.0f) }));
             triggers.push_back(new TriggerNode(T_TANK_PRESENCE, { NextAction("frost presence", 22.0f) }));
-            triggers.push_back(new TriggerNode("horn of winter", { NextAction("horn of winter", 21.0f) }));
             // above stock grind's "attack anything" (4.0)
             triggers.push_back(new TriggerNode(T_QUEST_TARGET, { NextAction(A_ENGAGE, 4.5f) }));
         }
