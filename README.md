@@ -159,6 +159,12 @@ Whisper or party chat `train <profession>` from the bot's master (own bots only)
 
 Whisper or party chat `harvest` from the bot's master (own bots only). The bot gathers every herb, ore node, and skinnable corpse within `Range` yards that it has the skill and the tool for (stock playerbots' loot rules), nearest first, with stock playerbots' loot actions, says `Harvesting <n> nodes and corpses.` or `Nothing here I can harvest.`, and `Done harvesting.` at the end.
 
+### Skills (`src/BotSkills.cpp`, no keys)
+
+Whisper or party chat `skills` from the bot's master (own bots only). The bot answers with two lines: `Primary: <profession> <skill>/450, ...` and `Secondary: First Aid <skill>/450, Cooking <skill>/450, Fishing <skill>/450.` (`none.` when it has none). The skill is the pure value (no racial or item bonus); a skill whose trained rank tops out below 450 adds `(rank cap <n>)`, and a profession with a specialization adds it, for example `Blacksmithing 400/450 (Armorsmith, Master Swordsmith)`. Specializations: Elixir, Potion, and Transmutation Master; Armorsmith, Weaponsmith, and Master Axesmith, Hammersmith, and Swordsmith; Gnomish and Goblin Engineer; Dragonscale, Elemental, and Tribal Leatherworking; Mooncloth, Shadoweave, and Spellfire Tailoring.
+
+- Startup log line: `TofuBotsAdjustments: skills command enabled (primary and secondary skills out of 450, rank caps, specializations).`
+
 ### Passive that takes commands (`src/BotPassive.cpp`, key `TofuBotsAdjustments.Passive.Enable`)
 
 Stock `passive` ignores every command but a few. With this key the module registers its own strategy under the name `passive` (so Unbot's Passive buttons, `co +passive` and `nc +passive`, keep working): an own bot never starts a fight (no assist, grind, pulls, or attacks and hostile spells of its own), but answers every command (`attack` included, and it fights that target), heals and buffs, and fights back when attacked. Random bots and selfbots keep stock passive.
@@ -314,7 +320,7 @@ All keys except `TofuBotSpells.*` and `Passive.Enable` are re-read on `.reload c
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
-- `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`.
+- `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`. `src/BotSkills.cpp`: `skills`.
 - `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: passive that takes commands.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
