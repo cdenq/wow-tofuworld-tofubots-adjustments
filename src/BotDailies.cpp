@@ -1218,7 +1218,7 @@ namespace
     class TofuAntiMagicShellAction : public CastBuffSpellAction
     {
     public:
-        TofuAntiMagicShellAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti magic shell") {}
+        TofuAntiMagicShellAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti-magic shell") {}
         bool isUseful() override { return HasMagicPressure(bot) && CastBuffSpellAction::isUseful(); }
     };
 
@@ -1234,11 +1234,11 @@ namespace
                 return false;
             if (bot->GetHealthPct() <= settings.deathPactHealthPct)
                 return true;
-            if (botAI->HasAura("anti magic shell", bot))
+            if (botAI->HasAura("anti-magic shell", bot))
                 return false;
             if (!HasMagicPressure(bot))
                 return true;
-            uint32 const shell = SpellIdOf(botAI, "anti magic shell");
+            uint32 const shell = SpellIdOf(botAI, "anti-magic shell");
             return !shell || bot->GetSpellHistory()->HasCooldown(shell);
         }
     };
@@ -1760,7 +1760,7 @@ namespace
             creators[A_DEATH_PACT] = [](PlayerbotAI* botAI) -> Action* { return new TofuSelfSpellAction(botAI, "death pact"); };
             creators[A_AMS] = [](PlayerbotAI* botAI) -> Action* { return new TofuAntiMagicShellAction(botAI); };
             creators[A_IBF] = [](PlayerbotAI* botAI) -> Action* { return new TofuIceboundFortitudeAction(botAI); };
-            creators[A_AMZ] = [](PlayerbotAI* botAI) -> Action* { return new TofuSelfSpellAction(botAI, "anti magic zone"); };
+            creators[A_AMZ] = [](PlayerbotAI* botAI) -> Action* { return new TofuSelfSpellAction(botAI, "anti-magic zone"); };
             creators[A_REACH_SPREAD] = [](PlayerbotAI* botAI) -> Action* { return new TofuReachSpreadAction(botAI); };
             for (std::string const& spell : SPREAD_SPELLS)
                 creators[A_SPREAD_PREFIX + spell] = [spell](PlayerbotAI* botAI) -> Action* { return new TofuSpreadSpellAction(botAI, spell); };
