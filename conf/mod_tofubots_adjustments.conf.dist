@@ -462,7 +462,7 @@ TofuBotsAdjustments.Battlefield.Log = 0
 ################################################################################
 # Fishing
 #
-# Whisper or party chat "fish", "fish train", or "stop fishing" to a player's own bots (altbots, class bots, autonomous alts grouped with him). "fish": the bot puts its weapons away, equips a fishing pole from its bags, takes the Hold stance (stock "stay"), turns to the nearest water, and casts mod-autofish's Auto-Fishing; repeating it while it fishes does nothing; while it fishes it stays out of fights (no assist, attack, heal, or buff) but answers every command. "fish train": the same, and whenever the next Fishing rank can be learned the bot walks to a fishing trainer within TrainRange (first to a guild vault there for the gold it lacks), learns the rank, and fishes again; plain "fish" turns it off. "stop fishing": ends the buff and puts the weapons back (a bot still holding a pole puts on its best weapons from its bags). The weapons also go back in combat, or when the buff is gone and the bot is no longer on Hold. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
+# Whisper or party chat "fish", "fish train", or "stop fishing" to a player's own bots (altbots, class bots, autonomous alts grouped with him). "fish": the bot puts its weapons away, equips a fishing pole from its bags, takes the Hold stance (stock "stay"), turns to the nearest water, and casts mod-autofish's Auto-Fishing; repeating it while it fishes does nothing; while it fishes it stays out of fights (no assist, attack, heal, or buff) but answers every command. "fish train": the same, and the bot trains Fishing to 450 on its own: it keeps fishing (again after a fight), and whenever the next rank can be learned it walks to the nearest fishing trainer on its map within TrainRange (first to the nearest guild vault for the gold it lacks), learns the rank, walks back, and fishes again; a failed step is said once and tried again 5 minutes later; at 450 it says so and stops fishing. Plain "fish" turns it off. "stop fishing": ends the buff and puts the weapons back (a bot still holding a pole puts on its best weapons from its bags). The weapons also go back in combat, or when the buff is gone and the bot is no longer on Hold. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
 ################################################################################
 
 #
@@ -482,10 +482,10 @@ TofuBotsAdjustments.Fishing.ServiceRange = 50
 
 #
 #    TofuBotsAdjustments.Fishing.TrainRange
-#        Description: Yards. With "fish train", the fishing trainer and the guild vault (for gold the bot lacks; the guild rank's gold rights and daily limit apply) must be within this range of the bot. At least 10.
-#        Default:     150
+#        Description: Yards. With "fish train", the fishing trainer and the guild vault (for gold the bot lacks; the guild rank's gold rights and daily limit apply) must be within this range of the bot, on its map; it walks there and back. At least 10.
+#        Default:     1500
 
-TofuBotsAdjustments.Fishing.TrainRange = 150
+TofuBotsAdjustments.Fishing.TrainRange = 1500
 
 
 ################################################################################
