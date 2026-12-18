@@ -10,7 +10,7 @@
  *
  * qnpc rounds and the quest check use every own bot of his (TofuBots::IsOwnBot), as the qnpc and qsync commands do.
  *
- * Quest check (qsync): compares each own bot's quest log with the master's; a bot's own listed copy of his quest counts as the same quest, and a chain step it needs is named as its own copy. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
+ * Quest check (qsync): compares each own bot's quest log with the master's; a bot matches his quest only with that quest or an equivalent (the same title in the same zone, an Alliance and Horde pair of player_factionchange_quests, or a listed copy), in its log or turned in (a daily, weekly, or monthly this period); a bot whose class or race cannot take his quest works toward an equivalent it can take, else the line "<quest> cannot be taken by A, B (class or race)." names it; a chain step it needs is named as its own copy. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
  *
  * Hooks run on the master's map thread and only queue; rounds and checks run on the world thread at the top of every world update, when no map is updating.
  */
@@ -41,6 +41,7 @@
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -598,7 +599,8 @@ namespace
         NotAvailable, // needs: "Requires <quest>." or "Requires level 20." and the like
         PickUp,       // the bot can take it now
         TurnIn,       // the bot holds it complete
-        Finish        // the bot holds it, not complete
+        Finish,       // the bot holds it, not complete
+        CannotTake    // the bot's class or race can never take it, and no equivalent fits the bot
     };
 
     struct Link
@@ -666,6 +668,10 @@ namespace
                 head = questText + " in progress for ";
                 tail = ": finish it.";
                 break;
+            case LinkKind::CannotTake:
+                head = questText + " cannot be taken by ";
+                tail = " (class or race).";
+                break;
         }
         std::vector<std::string> lines;
         std::string list;
@@ -683,6 +689,98 @@ namespace
         if (!list.empty())
             lines.push_back(head + list + tail);
         return lines;
+    }
+
+    // Equivalent quests for the quest check: the same title in the same zone or sort (LogTitle and QuestSortID; class, race, giver, and faction copies such as the Argent Tournament valiant and champion dailies), the Alliance and Horde pairs of player_factionchange_quests, and the listed copies of TofuQuestVersions. Built once on the world thread (qsync runs there).
+    constexpr std::size_t MAX_SAME_TITLE_GROUP = 16; // larger same-title groups are generic or placeholder titles, not copies of one quest
+
+    // One quest names the other as its previous, next, or follow-up quest: steps of one chain that share a title, not copies.
+    bool ChainLinked(uint32 a, uint32 b)
+    {
+        auto links = [](Quest const* quest, uint32 otherId)
+        {
+            return quest && (uint32(std::abs(quest->GetPrevQuestId())) == otherId || quest->GetNextQuestId() == otherId || quest->GetNextQuestInChain() == otherId);
+        };
+        return links(sObjectMgr->GetQuestTemplate(a), b) || links(sObjectMgr->GetQuestTemplate(b), a);
+    }
+
+    std::unordered_map<uint32, std::vector<uint32>> const& SameTitleIndex()
+    {
+        static std::unordered_map<uint32, std::vector<uint32>> index;
+        static std::once_flag built;
+        std::call_once(built, []()
+        {
+            std::map<std::pair<std::string, int32>, std::vector<uint32>> groups;
+            for (auto const& [questId, quest] : sObjectMgr->GetQuestTemplates())
+            {
+                std::string const& title = quest->GetTitle();
+                if (title.empty() || title[0] == '<' || title.find("[PH]") != std::string::npos)
+                    continue;
+                groups[{ title, quest->GetZoneOrSort() }].push_back(questId);
+            }
+            for (auto const& [key, ids] : groups)
+            {
+                if (ids.size() < 2 || ids.size() > MAX_SAME_TITLE_GROUP)
+                    continue;
+                for (uint32 questId : ids)
+                    for (uint32 otherId : ids)
+                        if (otherId != questId && !ChainLinked(questId, otherId))
+                            index[questId].push_back(otherId);
+            }
+            for (auto const& [allianceId, hordeId] : sObjectMgr->FactionChangeQuests)
+            {
+                index[allianceId].push_back(hordeId);
+                index[hordeId].push_back(allianceId);
+            }
+            LOG_INFO("module", "TofuBotsAdjustments: quest check found {} quest(s) with an equivalent (same title and zone, or an Alliance and Horde pair).", index.size());
+        });
+        return index;
+    }
+
+    std::vector<uint32> EquivalentsOf(uint32 questId)
+    {
+        std::vector<uint32> result;
+        auto add = [&result, questId](uint32 otherId)
+        {
+            if (otherId != questId && std::find(result.begin(), result.end(), otherId) == result.end())
+                result.push_back(otherId);
+        };
+        for (uint32 otherId : TofuQuestVersions::Others(questId))
+            add(otherId);
+        auto const& index = SameTitleIndex();
+        auto const found = index.find(questId);
+        if (found != index.end())
+            for (uint32 otherId : found->second)
+                add(otherId);
+        return result;
+    }
+
+    // The bot has the quest for the quest check: in its log, turned in (not repeatable), or a daily, weekly, or monthly it turned in this period.
+    bool HasForCheck(Player* bot, Quest const* quest)
+    {
+        uint32 const questId = quest->GetQuestId();
+        if (InLog(bot, questId) || (bot->GetQuestRewardStatus(questId) && !quest->IsRepeatable()))
+            return true;
+        return (quest->IsDaily() && !bot->SatisfyQuestDay(quest, false)) || (quest->IsWeekly() && !bot->SatisfyQuestWeek(quest, false)) || (quest->IsMonthly() && !bot->SatisfyQuestMonth(quest, false));
+    }
+
+    // The quest the bot should work toward in place of one its class or race can never take: its listed copy (TofuQuestVersions), else an equivalent whose class and race it meets, one it can take now first. nullptr when none fits.
+    Quest const* EquivalentForBot(Player* bot, Quest const* quest)
+    {
+        if (Quest const* mine = TofuQuestVersions::Mine(bot, quest))
+            return mine;
+        Quest const* fallback = nullptr;
+        for (uint32 otherId : EquivalentsOf(quest->GetQuestId()))
+        {
+            Quest const* other = sObjectMgr->GetQuestTemplate(otherId);
+            if (!other || ClassOrRaceBlocks(bot, other))
+                continue;
+            if (bot->CanTakeQuest(other, false))
+                return other;
+            if (!fallback)
+                fallback = other;
+        }
+        return fallback;
     }
 
     void RunCheck(Player* master)
@@ -721,21 +819,30 @@ namespace
             bool match = true;
             for (Quest const* quest : mine)
             {
-                uint32 const questId = quest->GetQuestId();
-                if (InLog(bot, questId) || (bot->GetQuestRewardStatus(questId) && !quest->IsRepeatable()))
+                // A match is his exact quest or an equivalent (EquivalentsOf), held or turned in; nothing else, whatever the bot's class or race.
+                if (HasForCheck(bot, quest))
                     continue;
+                bool hasEquivalent = false;
+                for (uint32 otherId : EquivalentsOf(quest->GetQuestId()))
+                    if (Quest const* other = sObjectMgr->GetQuestTemplate(otherId))
+                        if (HasForCheck(bot, other))
+                        {
+                            hasEquivalent = true;
+                            break;
+                        }
+                if (hasEquivalent)
+                    continue;
+                match = false;
                 Quest const* target = quest;
                 if (ClassOrRaceBlocks(bot, quest))
                 {
-                    // Its own listed copy (TofuQuestVersions) is the same quest for it; with none it can never have his.
-                    target = TofuQuestVersions::Mine(bot, quest);
+                    target = EquivalentForBot(bot, quest);
                     if (!target)
+                    {
+                        addLink({ LinkKind::CannotTake, quest->GetQuestId(), "" }, bot->GetName());
                         continue;
-                    uint32 const ownId = target->GetQuestId();
-                    if (InLog(bot, ownId) || (bot->GetQuestRewardStatus(ownId) && !target->IsRepeatable()))
-                        continue;
+                    }
                 }
-                match = false;
                 for (Link const& link : ChainFor(bot, master, target))
                     addLink(link, bot->GetName());
             }
@@ -748,10 +855,10 @@ namespace
                 Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
                 if (!quest)
                     continue;
-                // The bot's own copy of a quest in his log is not an extra.
+                // The bot's equivalent of a quest in his log is not an extra.
                 bool mastersCopyInLog = false;
                 bool mastersCopyTurnedIn = master->GetQuestRewardStatus(questId);
-                for (uint32 otherId : TofuQuestVersions::Others(questId))
+                for (uint32 otherId : EquivalentsOf(questId))
                 {
                     mastersCopyInLog = mastersCopyInLog || InLog(master, otherId);
                     mastersCopyTurnedIn = mastersCopyTurnedIn || master->GetQuestRewardStatus(otherId);
