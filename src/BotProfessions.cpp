@@ -1,11 +1,12 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): "train <profession>" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
- * At the GM Island guild hub (the hub point and radius of mod-autonomous-altbots' AutonomousAltBots.Hub.* keys), the bot levels one crafting profession from its skill to that profession's target (TARGETS: the skill its profession bonus needs, and the Cooking and Jewelcrafting dailies), as a player would:
+ * At the GM Island guild hub (the hub point and radius of mod-autonomous-altbots' AutonomousAltBots.Hub.* keys), the bot levels one crafting profession from its skill to that profession's target (TARGETS: the skill its profession bonus needs, and the Cooking and Jewelcrafting dailies), as a player would, in a hands-off loop that keeps going until the target:
  *  1. It reads its bags and the guild bank tabs in Professions.GuildBankTabs (1 and 2) and plans the cheapest path: at each skill it picks the recipe with the lowest gold cost per expected skill point, counting reagents in its bags or those tabs as free (ties go to fewer casts, then to the recipe whose scarcest reagent is most plentiful there), vendor reagents at the hub vendors' price, intermediates as recipes of their own, and dust, essences, shards, gems, and pigments from disenchanting, prospecting, or milling items in those tabs (expected yields from the loot tables). It trains only the ranks and recipes the path uses, plus the profession's bonus recipes (BONUS). It learns recipes only from hub trainers and never uses recipe items (manuals, patterns, plans). Skill gain: the live SkillGain.Crafting points per skill-up, and the SkillChance bands as the four-band core patch 0002 uses them (Orange and Yellow below the yellow-gray midpoint, Green from it to gray, Grey at gray).
- *  2. It walks to a guild vault and takes exactly the planned items and the gold the plan costs beyond what it carries, then to the vendors, trainers, and crafting stations of the hub (forge, anvil, and the other spell focus objects), and crafts. Enchanting enchants its own equipped gear (overwriting enchants).
- *  3. When the plan ends below the target it plans again (at most MAX_PLANS times). At the end it deposits back into those tabs everything it crafted, what is left of what it withdrew, and the unused part of the gold it withdrew; it keeps its own gold and its tools.
- * It says why it stops when it cannot go on (level, no recipe, gold, guild bank rights).
+ *  2. It walks to a guild vault and takes exactly the planned items and the gold the plan costs beyond what it carries, then to the vendors, trainers, and crafting stations of the hub (forge, anvil, and the other spell focus objects), and crafts. Enchanting enchants its own equipped gear (overwriting enchants). After each plan it deposits back into those tabs everything it crafted, what is left of what it withdrew, and the unused part of the gold it withdrew (it keeps its own gold and its tools), then plans again.
+ *  3. When nothing can be made, it names what to bring for the next stretch (Planner::ShoppingList: the recipe needing the fewest missing items per skill point) and waits; when the gold is short (its own plus the guild bank's), it names the shortfall and waits. A wait ends when its bags or gold change (a trade) or every MATERIAL_RECHECK_MS (the tabs). Each line is said once.
+ *  4. It stops, saying why, only on 'train stop', a follow command from its master, a rank its level cannot train, no hub trainer for the next rank, MAX_STUCK plans in a row that raised nothing, or the target. Leaving the hub pauses it; a relog or restart picks it up again (toggle TOGGLE, value the profession).
+ * Every line it says and each step goes to Server.log as "TofuBotsAdjustments: train <bot>: <text>".
  *
  * Guild bank reads and moves run on the world thread (the queue below), as mod-autonomous-altbots' multibox does. No playerbots file is edited: the strategy "tofu professions" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Professions.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
@@ -16,6 +17,7 @@
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameObject.h"
+#include "Group.h"
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "Item.h"
@@ -55,6 +57,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotToggles.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -80,6 +83,7 @@ namespace
     std::string const CMD_TRAIN = "train";
     std::string const ACT_TRAIN = "tofu train";
     std::string const JOB = "tofu train job";
+    std::string const TOGGLE = "profession training"; // value: the profession's name, while training is on
 
     constexpr uint32 SPELL_DISENCHANT = 13262;
     constexpr uint32 SPELL_PROSPECTING = 31252;
@@ -87,10 +91,13 @@ namespace
 
     constexpr float ARRIVE_DISTANCE = 3.5f;     // from a vault, trainer, vendor, or station spawn point
     constexpr float NPC_FIND_RANGE = 30.0f;      // around a spawn point (NPCs may wander)
-    constexpr uint32 MAX_PLANS = 4;              // plans per command (the first, then re-plans)
     constexpr uint32 MAX_PLAN_STEPS = 600;       // skill steps simulated per plan
     constexpr uint32 MAX_RESOLVE_DEPTH = 2;      // intermediate crafts resolved this deep
-    constexpr uint32 JOB_TIMEOUT_MS = 45 * MINUTE * IN_MILLISECONDS;
+    constexpr uint32 LOOP_CHECK_MS = 5 * IN_MILLISECONDS;          // waiting or away from the hub: how often it looks again
+    constexpr uint32 MATERIAL_RECHECK_MS = 30 * IN_MILLISECONDS;   // waiting: how often it reads the tabs again
+    constexpr uint32 BANK_REFUSED_MS = 5 * MINUTE * IN_MILLISECONDS; // after the guild bank refused gold, its gold does not count this long
+    constexpr uint32 FOLLOW_WINDOW_MS = 10 * IN_MILLISECONDS;      // a follow command from the master counts this long
+    constexpr uint32 MAX_STUCK = 3;                                // plans in a row that raised nothing before it stops
     constexpr uint32 BANK_WAIT_MS = 10 * IN_MILLISECONDS;
     constexpr uint32 IDLE_CAST_MS = 400;         // after a cast ends, before the next (loot arrives)
     constexpr double INF = std::numeric_limits<double>::infinity();
@@ -189,6 +196,19 @@ namespace
         s.hubZ = sConfigMgr->GetOption<float>("AutonomousAltBots.Hub.Z", 29.263594f, false);
         s.hubRadius = std::max(20.0f, sConfigMgr->GetOption<float>("AutonomousAltBots.Hub.Radius", 120.0f, false));
         settings = s;
+    }
+
+    // The tabs as players number them: "1 and 2" (with `last` " or ": "1 or 2").
+    std::string TabsText(std::string const& last = " and ")
+    {
+        std::string text;
+        for (size_t i = 0; i < settings.tabs.size(); ++i)
+        {
+            if (i)
+                text += i + 1 == settings.tabs.size() ? last : ", ";
+            text += std::to_string(settings.tabs[i] + 1);
+        }
+        return text;
     }
 
     bool AtHub(Player* bot)
@@ -612,6 +632,7 @@ namespace
         uint32 endSkill = 0;
         uint32 crafts = 0;
         std::string stopReason;            // why the plan ends below the target (empty: it reaches it)
+        bool outOfMaterials = false;       // it ends because no recipe can be made from the bags, tabs, and hub vendors (the loop asks for materials and waits)
     };
 
     struct Inventory
@@ -908,6 +929,152 @@ namespace
             return best;
         }
 
+        uint32 Have(uint32 item) const
+        {
+            auto bagItr = inv.bags.find(item);
+            auto bankItr = inv.bank.find(item);
+            return (bagItr == inv.bags.end() ? 0 : bagItr->second) + (bankItr == inv.bank.end() ? 0 : bankItr->second);
+        }
+
+        // An item of a tool category, for naming a missing tool: the lowest-level one (the core accepts any item of the category).
+        static uint32 ItemOfCategory(uint32 category)
+        {
+            uint32 best = 0;
+            uint32 bestLevel = 0;
+            for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
+                if (proto.TotemCategory == category && (!best || proto.ItemLevel < bestLevel))
+                {
+                    best = entry;
+                    bestLevel = proto.ItemLevel;
+                }
+            return best;
+        }
+
+        // When no recipe can be made (Run set outOfMaterials): what to bring for the next stretch. Among the recipes the bot can learn or knows at the hub, castable here and not gray, the one that needs the fewest missing items per skill point from the current skill until it turns gray (or the rank cap or the target); reagents a hub vendor sells are bought, not asked for. Returns "" when no recipe fits. Call on a fresh Planner (Run changes the state).
+        std::string ShoppingList()
+        {
+            struct Need
+            {
+                uint32 item = 0;
+                uint32 count = 0;
+                uint32 altItem = 0;  // a known one-reagent recipe makes it (smelting)
+                uint32 altCount = 0;
+            };
+            struct Pick
+            {
+                double perPoint = INF;
+                uint32 yellow = 0;
+                uint32 spell = 0;
+                uint32 reach = 0;
+                std::vector<Need> needs;
+            };
+            Pick best;
+            uint32 const cap = std::min(maxSkill, profession.target);
+            auto skillRecipes = idx.recipesBySkill.find(profession.skill);
+            if (skillRecipes == idx.recipesBySkill.end() || skill >= cap)
+                return "";
+            for (uint32 spell : skillRecipes->second)
+            {
+                Recipe const& recipe = idx.recipes.at(spell);
+                if (!Usable(recipe, false))
+                    continue;
+                std::vector<Step> scratch;
+                std::unordered_set<uint32> const savedKnown = known;
+                double const learn = LearnCost(recipe, scratch);
+                known = savedKnown;
+                if (learn == INF)
+                    continue;
+                uint32 const stop = std::min(recipe.gray, cap);
+                uint32 casts = 0;
+                uint32 reach = skill;
+                while (reach < stop)
+                {
+                    double const chance = Chance(model, recipe, reach);
+                    if (chance <= 0.0)
+                        break;
+                    casts += static_cast<uint32>(std::ceil(1.0 / chance));
+                    reach = std::min(stop, reach + model.step);
+                }
+                if (!casts || reach <= skill)
+                    continue;
+                std::vector<Need> needs;
+                uint32 missing = 0;
+                for (auto const& [reagent, perCast] : recipe.reagents)
+                {
+                    uint32 const wanted = perCast * casts;
+                    if (idx.vendorItems.count(reagent))
+                        continue;
+                    uint32 const have = Have(reagent);
+                    if (have >= wanted)
+                        continue;
+                    Need need{ reagent, wanted - have, 0, 0 };
+                    if (auto producers = idx.producers.find(reagent); producers != idx.producers.end())
+                        for (uint32 producer : producers->second)
+                        {
+                            Recipe const& made = idx.recipes.at(producer);
+                            if (made.reagents.size() != 1 || (!bot->HasSpell(producer) && made.skill != profession.skill))
+                                continue;
+                            need.altItem = made.reagents[0].first;
+                            need.altCount = (need.count + made.createCount - 1) / made.createCount * made.reagents[0].second;
+                            break;
+                        }
+                    missing += need.count;
+                    needs.push_back(need);
+                }
+                for (uint32 totem : recipe.totems)
+                    if (!HasTotem(totem) && !Have(totem) && !idx.vendorItems.count(totem))
+                    {
+                        needs.push_back({ totem, 1, 0, 0 });
+                        ++missing;
+                    }
+                for (uint32 category : recipe.totemCategories)
+                {
+                    if (HasCategory(category))
+                        continue;
+                    bool atHand = false;
+                    for (auto const& [item, offer] : idx.vendorItems)
+                        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item); proto && proto->TotemCategory == category)
+                            atHand = true;
+                    for (auto const& [item, count] : inv.bank)
+                        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item); count && proto && proto->TotemCategory == category)
+                            atHand = true;
+                    if (atHand)
+                        continue;
+                    if (uint32 const tool = ItemOfCategory(category))
+                    {
+                        needs.push_back({ tool, 1, 0, 0 });
+                        ++missing;
+                    }
+                }
+                if (needs.empty())
+                    continue; // nothing is missing for it (another check, such as gold, keeps it out)
+                double const perPoint = double(missing) / double(reach - skill);
+                if (perPoint < best.perPoint - 1e-9 || (std::abs(perPoint - best.perPoint) <= 1e-9 && recipe.yellow < best.yellow))
+                {
+                    best.perPoint = perPoint;
+                    best.yellow = recipe.yellow;
+                    best.spell = spell;
+                    best.reach = reach;
+                    best.needs = needs;
+                }
+            }
+            if (!best.spell)
+                return "";
+            std::string list;
+            for (size_t i = 0; i < best.needs.size(); ++i)
+            {
+                Need const& need = best.needs[i];
+                if (i)
+                    list += i + 1 == best.needs.size() ? (best.needs.size() > 2 ? ", and " : " and ") : ", ";
+                std::string const name = ChatHelper::FormatItem(sObjectMgr->GetItemTemplate(need.item));
+                list += std::to_string(need.count) + " " + name;
+                if (need.altItem)
+                    list += " (or " + std::to_string(need.altCount) + " " + ChatHelper::FormatItem(sObjectMgr->GetItemTemplate(need.altItem)) + ")";
+            }
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(best.spell);
+            return "I need " + list + " to go on with " + SkillName(profession.skill) + " from " + std::to_string(skill) + " to " + std::to_string(best.reach) + (info ? " (" + ChatHelper::FormatSpell(info) + ")" : "") + ".";
+        }
+
         void Run()
         {
             uint32 const target = profession.target;
@@ -1026,6 +1193,7 @@ namespace
                 if (!best.spell)
                 {
                     plan.stopReason = "no recipe I can get at the hub raises " + SkillName(profession.skill) + " past " + std::to_string(skill);
+                    plan.outOfMaterials = true;
                     break;
                 }
 
@@ -1298,16 +1466,18 @@ namespace
 
     // ---------------------------------------------------------------- jobs
 
+    // The loop: Snapshot (ask the world thread for the tabs) -> WaitSnapshot -> plan -> ToVaultTake/WaitTake (planned items and gold) -> Buying -> Steps (ranks, recipes, processing, crafts) -> ToVaultGive/WaitGive (made items, leftovers, unused gold) -> Snapshot again. When nothing can be made, or the gold is short, it says what it needs once and goes to Waiting, which plans again when its bags or gold change or every MATERIAL_RECHECK_MS (the tabs).
     enum class Phase : uint8
     {
-        Snapshot,     // asked the world thread for the bank contents
+        Snapshot,
         WaitSnapshot,
-        ToVaultTake,  // walking to the vault to withdraw
+        ToVaultTake,
         WaitTake,
-        Buying,       // walking to vendors
-        Steps,        // trainers, books, processing, crafting
-        ToVaultGive,  // walking to the vault to deposit
+        Buying,
+        Steps,
+        ToVaultGive,
         WaitGive,
+        Waiting,
     };
 
     struct TrainJob
@@ -1317,19 +1487,32 @@ namespace
         uint32 startMs = 0;
         uint32 phaseMs = 0;
         uint32 lastCastEndMs = 0;
+        uint32 checkMs = 0;                  // Waiting and paused: when the trigger last let the action run
         uint32 plans = 0;
         uint32 startSkill = 0;
+        uint32 planSkill = 0;                // the skill when the current plan was made
+        uint32 stuck = 0;                    // plans in a row that raised nothing
+        uint32 bankRefusedMs = 0;            // the guild bank refused gold at this time (its gold does not count for BANK_REFUSED_MS)
+        bool announced = false;              // the "Training ... from ... to ..." line was said
+        bool fromWait = false;               // the plan being made follows a wait (say the plan line again)
+        bool paused = false;                 // away from the hub
+        bool ending = false;                 // the deposit under way is the last one (then Done)
         Plan plan;
         size_t step = 0;
         uint32 stepCasts = 0;
-        std::map<uint32, uint32> withdrawn;  // item -> count taken from the bank (all plans)
+        std::map<uint32, uint32> withdrawn;  // item -> count taken from the bank since the last deposit
         uint32 goldWithdrawn = 0;
-        std::set<uint32> crafted;            // items this job made
-        std::string finalMessage;
+        std::set<uint32> crafted;            // items made since the last deposit
+        std::string finalMessage;            // why it ends (empty: at the target)
+        std::string waitText;                // Waiting: what it asked for (said again only when it changes)
+        std::string pendingWait;             // after the deposit under way, wait with this text
+        uint64 bagSig = 0;                   // Waiting: bags and gold when the wait began
+        uint64 moneyAt = 0;
     };
 
     std::mutex jobLock;
     std::unordered_map<ObjectGuid, TrainJob> jobs;
+    std::unordered_map<ObjectGuid, uint32> followAsked; // master's follow commands to a training bot (under jobLock)
 
     bool HasJob(ObjectGuid guid)
     {
@@ -1357,10 +1540,33 @@ namespace
         {
             std::lock_guard<std::mutex> guard(jobLock);
             jobs.erase(guid);
+            followAsked.erase(guid);
         }
         std::lock_guard<std::mutex> guard(bankLock);
         bankQueue.erase(guid);
         bankResults.erase(guid);
+    }
+
+    void NoteFollow(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(jobLock);
+        followAsked[guid] = getMSTime();
+    }
+
+    bool TakeFollow(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(jobLock);
+        auto itr = followAsked.find(guid);
+        if (itr == followAsked.end())
+            return false;
+        bool const recent = getMSTimeDiff(itr->second, getMSTime()) <= FOLLOW_WINDOW_MS;
+        followAsked.erase(itr);
+        return recent;
+    }
+
+    bool TrainingOn(Player* bot)
+    {
+        return bot && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE);
     }
 
     bool IsTrainBot(Player* bot, PlayerbotAI* botAI)
@@ -1414,6 +1620,40 @@ namespace
         return best;
     }
 
+    // What the bags hold (entries and counts): a trade or loot changes it.
+    uint64 BagSignature(Player* bot)
+    {
+        uint64 sig = 1469598103934665603ULL;
+        for (Item* item : BagItems(bot))
+        {
+            sig ^= (uint64(item->GetEntry()) << 16) ^ item->GetCount();
+            sig *= 1099511628211ULL;
+        }
+        return sig;
+    }
+
+    // Every train line goes to Server.log (category module).
+    void TrainLog(Player* bot, std::string const& text)
+    {
+        LOG_INFO("module", "TofuBotsAdjustments: train {}: {}", bot->GetName(), text);
+    }
+
+    void TrainSay(Player* bot, PlayerbotAI* botAI, std::string const& text)
+    {
+        TrainLog(bot, text);
+        botAI->TellMaster(text);
+    }
+
+    TrainJob NewJob(Player* bot, Profession const* profession)
+    {
+        TrainJob job;
+        job.profession = profession;
+        job.startMs = getMSTime();
+        job.checkMs = job.startMs;
+        job.startSkill = bot->HasSkill(profession->skill) ? bot->GetSkillValue(profession->skill) : 0;
+        return job;
+    }
+
     // ---------------------------------------------------------------- trigger and actions
 
     class TofuTrainJobTrigger : public Trigger
@@ -1421,9 +1661,17 @@ namespace
     public:
         TofuTrainJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, JOB) {}
 
+        // Out of combat, alive: every tick while it works; every LOOP_CHECK_MS while it waits or is away from the hub; and to pick training up again after a relog (the toggle is on, no job in memory).
         bool IsActive() override
         {
-            return bot && !bot->IsInCombat() && HasJob(bot->GetGUID());
+            if (!bot || !bot->IsAlive() || bot->IsInCombat())
+                return false;
+            std::optional<TrainJob> job = GetJob(bot->GetGUID());
+            if (!job)
+                return TrainingOn(bot) && IsTrainBot(bot, botAI);
+            if (job->phase == Phase::Waiting || job->paused)
+                return getMSTimeDiff(job->checkMs, getMSTime()) >= LOOP_CHECK_MS;
+            return true;
         }
     };
 
@@ -1438,13 +1686,22 @@ namespace
                 return false;
             std::call_once(indexOnce, BuildIndex);
             std::string const param = event.getParam();
+            uint32 const low = bot->GetGUID().GetCounter();
             if (param == "stop")
             {
-                if (HasJob(bot->GetGUID()))
+                std::optional<TrainJob> job = GetJob(bot->GetGUID());
+                if (job || TrainingOn(bot))
                 {
+                    Profession const* profession = job ? job->profession : FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE));
+                    TofuBots::Toggles::Set(low, TOGGLE, false);
                     DropJob(bot->GetGUID());
-                    botAI->TellMaster("Stopped training. What I took from the guild bank is still in my bags.");
+                    std::string text = "Stopped training" + (profession ? " " + SkillName(profession->skill) : std::string()) + ".";
+                    if (job && (!job->withdrawn.empty() || job->goldWithdrawn))
+                        text += " What I took from the guild bank is still in my bags.";
+                    TrainSay(bot, botAI, text);
                 }
+                else
+                    botAI->TellMaster("I am not training.");
                 return true;
             }
             Profession const* profession = FindProfession(param);
@@ -1455,9 +1712,10 @@ namespace
             }
             if (!bot->IsAlive())
                 return false;
-            if (HasJob(bot->GetGUID()))
+            if (HasJob(bot->GetGUID()) || TrainingOn(bot))
             {
-                botAI->TellMaster("I am already training. Whisper 'train stop' first.");
+                Profession const* current = FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE));
+                botAI->TellMaster("I am already training " + (current ? SkillName(current->skill) : std::string("a profession")) + ". Whisper 'train stop' first.");
                 return true;
             }
             if (!AtHub(bot))
@@ -1481,11 +1739,9 @@ namespace
                 return true;
             }
 
-            TrainJob job;
-            job.profession = profession;
-            job.startMs = getMSTime();
-            job.startSkill = bot->HasSkill(profession->skill) ? bot->GetSkillValue(profession->skill) : 0;
-            SetJob(bot->GetGUID(), job);
+            TofuBots::Toggles::SetValue(low, TOGGLE, profession->name);
+            SetJob(bot->GetGUID(), NewJob(bot, profession));
+            TrainSay(bot, botAI, "Training " + SkillName(profession->skill) + " to " + std::to_string(profession->target) + ": I will use what is in my bags and guild bank tabs " + TabsText() + ", ask you for what is missing and wait for it, and tell you if anything stops me.");
             return true;
         }
     };
@@ -1497,29 +1753,64 @@ namespace
 
         bool Execute(Event /*event*/) override
         {
-            std::optional<TrainJob> found = GetJob(bot->GetGUID());
-            if (!found)
-                return false;
-            TrainJob job = *found;
+            ObjectGuid const guid = bot->GetGUID();
+            uint32 const low = guid.GetCounter();
             if (!IsTrainBot(bot, botAI) || !bot->IsAlive())
             {
-                DropJob(bot->GetGUID());
+                DropJob(guid); // the toggle stays: training picks up again with its master
                 return false;
             }
-            if (getMSTimeDiff(job.startMs, getMSTime()) > JOB_TIMEOUT_MS)
-                return Stop(job, "I ran out of time");
+            std::optional<TrainJob> found = GetJob(guid);
+            if (!found)
+            {
+                // After a relog, a group change, or a server restart: pick training up again.
+                Profession const* profession = TrainingOn(bot) ? FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE)) : nullptr;
+                if (!profession)
+                {
+                    TofuBots::Toggles::Set(low, TOGGLE, false);
+                    return false;
+                }
+                TrainJob job = NewJob(bot, profession);
+                job.paused = !AtHub(bot);
+                SetJob(guid, job);
+                TrainSay(bot, botAI, job.paused ? "I am still training " + SkillName(profession->skill) + "; I will go on when I am back at the guild hub. Whisper 'train stop' to end it." : "Going on with " + SkillName(profession->skill) + " training.");
+                return true;
+            }
+            TrainJob job = *found;
+
+            if (TakeFollow(guid))
+                return Quit(job, "following you");
+
+            uint32 const now = getMSTime();
             if (!AtHub(bot))
-                return Stop(job, "I left the guild hub");
+            {
+                job.checkMs = now;
+                if (!job.paused)
+                {
+                    job.paused = true;
+                    TrainSay(bot, botAI, "Paused " + SkillName(job.profession->skill) + " training: I left the guild hub. I will go on when I am back there.");
+                }
+                SetJob(guid, job);
+                return false;
+            }
+            if (job.paused)
+            {
+                job.paused = false;
+                job.phase = Phase::Snapshot;
+                job.fromWait = true;
+                job.waitText.clear();
+                TrainSay(bot, botAI, "Back at the guild hub: going on with " + SkillName(job.profession->skill) + ".");
+            }
             if (bot->IsNonMeleeSpellCast(false))
             {
-                job.lastCastEndMs = getMSTime();
-                SetJob(bot->GetGUID(), job);
+                job.lastCastEndMs = now;
+                SetJob(guid, job);
                 return true;
             }
 
             bool const result = Run(job);
-            if (HasJob(bot->GetGUID()))
-                SetJob(bot->GetGUID(), job);
+            if (HasJob(guid))
+                SetJob(guid, job);
             return result;
         }
 
@@ -1527,6 +1818,11 @@ namespace
         uint32 Skill(TrainJob const& job) const
         {
             return bot->HasSkill(job.profession->skill) ? bot->GetSkillValue(job.profession->skill) : 0;
+        }
+
+        std::string Name(TrainJob const& job) const
+        {
+            return SkillName(job.profession->skill);
         }
 
         bool WalkTo(float x, float y, float z, float within)
@@ -1592,14 +1888,17 @@ namespace
             return inv;
         }
 
+        bool HasThingsToGive(TrainJob const& job) const
+        {
+            return !job.withdrawn.empty() || !job.crafted.empty() || job.goldWithdrawn;
+        }
+
         bool Run(TrainJob& job)
         {
             switch (job.phase)
             {
                 case Phase::Snapshot:
                 {
-                    if (job.plans >= MAX_PLANS)
-                        return Deposit(job, "I stopped after " + std::to_string(MAX_PLANS) + " plans");
                     QueueBank(bot->GetGUID(), { BankOp::Snapshot, {}, 0 });
                     job.phase = Phase::WaitSnapshot;
                     job.phaseMs = getMSTime();
@@ -1611,7 +1910,7 @@ namespace
                     if (!result)
                     {
                         if (getMSTimeDiff(job.phaseMs, getMSTime()) > BANK_WAIT_MS)
-                            return Stop(job, "the guild bank did not answer");
+                            return Wait(job, "The guild bank did not answer; I will look again in a moment.");
                         return true;
                     }
                     if (!result->ok)
@@ -1626,7 +1925,7 @@ namespace
                     BankRequest request{ BankOp::Withdraw, job.plan.withdraw, 0 };
                     uint64 const money = bot->GetMoney();
                     if (job.plan.gold > money)
-                        request.gold = static_cast<uint32>(job.plan.gold - money);
+                        request.gold = static_cast<uint32>(std::min<uint64>(job.plan.gold - money, std::numeric_limits<uint32>::max()));
                     QueueBank(bot->GetGUID(), request);
                     job.phase = Phase::WaitTake;
                     job.phaseMs = getMSTime();
@@ -1638,14 +1937,24 @@ namespace
                     if (!result)
                     {
                         if (getMSTimeDiff(job.phaseMs, getMSTime()) > BANK_WAIT_MS)
-                            return Stop(job, "the guild bank did not answer");
+                            return Replan(job, "the guild bank did not answer");
                         return true;
                     }
+                    uint32 items = 0;
                     for (auto const& [item, count] : result->moved)
+                    {
                         job.withdrawn[item] += count;
+                        items += count;
+                    }
                     job.goldWithdrawn += result->goldMoved;
+                    TrainLog(bot, "took " + std::to_string(items) + " item(s) and " + std::to_string(result->goldMoved) + " copper from the guild bank");
                     if (!result->ok)
-                        return Stop(job, result->error);
+                    {
+                        TrainLog(bot, "the guild bank: " + result->error);
+                        if (job.plan.gold > bot->GetMoney())
+                            job.bankRefusedMs = getMSTime(); // its gold does not count for a while; the next plan asks the master
+                        return Replan(job, result->error);
+                    }
                     job.phase = Phase::Buying;
                     return true;
                 }
@@ -1667,7 +1976,7 @@ namespace
                         if (!IsTool(item))
                             if (uint32 const have = bot->GetItemCount(item, false))
                                 request.items[item] = std::max(request.items[item], std::min(have, count));
-                    request.gold = std::min<uint64>(job.goldWithdrawn, bot->GetMoney());
+                    request.gold = static_cast<uint32>(std::min<uint64>(job.goldWithdrawn, bot->GetMoney()));
                     QueueBank(bot->GetGUID(), request);
                     job.phase = Phase::WaitGive;
                     job.phaseMs = getMSTime();
@@ -1676,21 +1985,49 @@ namespace
                 case Phase::WaitGive:
                 {
                     std::optional<BankResult> result = TakeBankResult(bot->GetGUID());
+                    std::string tail;
                     if (!result)
                     {
-                        if (getMSTimeDiff(job.phaseMs, getMSTime()) > BANK_WAIT_MS)
-                            return Done(job, " I could not put things back into the guild bank (it did not answer).");
-                        return true;
+                        if (getMSTimeDiff(job.phaseMs, getMSTime()) <= BANK_WAIT_MS)
+                            return true;
+                        tail = " I could not put things back into the guild bank (it did not answer).";
                     }
-                    uint32 items = 0;
-                    for (auto const& [item, count] : result->moved)
-                        items += count;
-                    std::string tail;
-                    if (items || result->goldMoved)
-                        tail = " Put " + std::to_string(items) + " item(s)" + (result->goldMoved ? " and " + ChatHelper::formatMoney(result->goldMoved) : "") + " back into the guild bank.";
-                    if (!result->ok && !result->error.empty())
-                        tail += " The guild bank: " + result->error + ".";
-                    return Done(job, tail);
+                    else
+                    {
+                        uint32 items = 0;
+                        for (auto const& [item, count] : result->moved)
+                            items += count;
+                        if (items || result->goldMoved)
+                            tail = " Put " + std::to_string(items) + " item(s)" + (result->goldMoved ? " and " + ChatHelper::formatMoney(result->goldMoved) : "") + " back into the guild bank.";
+                        if (!result->ok && !result->error.empty())
+                            tail += " The guild bank: " + result->error + ".";
+                    }
+                    job.withdrawn.clear();
+                    job.crafted.clear();
+                    job.goldWithdrawn = 0;
+                    if (job.ending)
+                        return Done(job, tail);
+                    if (!tail.empty())
+                        TrainSay(bot, botAI, tail.substr(1));
+                    if (!job.pendingWait.empty())
+                    {
+                        std::string const text = job.pendingWait;
+                        job.pendingWait.clear();
+                        return Wait(job, text);
+                    }
+                    job.phase = Phase::Snapshot;
+                    return true;
+                }
+                case Phase::Waiting:
+                {
+                    // Plan again when the bags or the gold changed (a trade, loot) or every MATERIAL_RECHECK_MS (the tabs).
+                    job.checkMs = getMSTime();
+                    if (BagSignature(bot) != job.bagSig || bot->GetMoney() != job.moneyAt || getMSTimeDiff(job.phaseMs, job.checkMs) >= MATERIAL_RECHECK_MS)
+                    {
+                        job.phase = Phase::Snapshot;
+                        job.fromWait = true;
+                    }
+                    return false;
                 }
             }
             return true;
@@ -1709,27 +2046,46 @@ namespace
             if (plan.steps.empty())
             {
                 if (skill >= job.profession->target)
-                    return Deposit(job, "");
-                return Deposit(job, plan.stopReason.empty() ? "I found no way to raise " + SkillName(job.profession->skill) : plan.stopReason);
+                    return Finish(job);
+                if (plan.outOfMaterials)
+                {
+                    Planner lister(bot, *job.profession, inv);
+                    std::string list = lister.ShoppingList();
+                    if (list.empty())
+                        return Stop(job, plan.stopReason);
+                    return Wait(job, list + " Put them in guild bank tab " + TabsText(" or ") + " or trade them to me, and I will go on.");
+                }
+                return Stop(job, plan.stopReason.empty() ? "I found no way to raise " + Name(job) : plan.stopReason);
             }
-            uint64 const money = bot->GetMoney();
-            if (plan.gold > money && plan.gold - money > snapshot.bankGold)
-                return Deposit(job, "I need " + ChatHelper::formatMoney(static_cast<uint32>(plan.gold - money)) + " more for training and supplies, and the guild bank has " + ChatHelper::formatMoney(static_cast<uint32>(std::min<uint64>(snapshot.bankGold, std::numeric_limits<uint32>::max()))));
 
-            if (job.plans == 1)
+            uint64 const money = bot->GetMoney();
+            uint64 const bankGold = job.bankRefusedMs && getMSTimeDiff(job.bankRefusedMs, getMSTime()) < BANK_REFUSED_MS ? 0 : snapshot.bankGold;
+            if (plan.gold > money + bankGold)
             {
-                uint32 kinds = static_cast<uint32>(plan.withdraw.size());
-                std::string text = "Training " + SkillName(job.profession->skill) + " from " + std::to_string(skill) + " to " + std::to_string(plan.endSkill) + ": about " + std::to_string(plan.crafts) + " crafts, " + ChatHelper::formatMoney(static_cast<uint32>(std::min<uint64>(plan.gold, std::numeric_limits<uint32>::max()))) + " for training and supplies";
+                uint64 const short_ = plan.gold - money - bankGold;
+                return Wait(job, "I need " + ChatHelper::formatMoney(static_cast<uint32>(std::min<uint64>(short_, std::numeric_limits<uint32>::max()))) + " more for " + Name(job) + " training and supplies" + (bankGold ? " than the guild bank can give me" : (job.bankRefusedMs ? " (the guild bank will not give me gold)" : "")) + ". Trade it to me and I will go on.");
+            }
+
+            if (!job.announced || job.fromWait)
+            {
+                uint32 const kinds = static_cast<uint32>(plan.withdraw.size());
+                std::string text = "Training " + Name(job) + " from " + std::to_string(skill) + " to " + std::to_string(plan.endSkill) + ": about " + std::to_string(plan.crafts) + " crafts, " + ChatHelper::formatMoney(static_cast<uint32>(std::min<uint64>(plan.gold, std::numeric_limits<uint32>::max()))) + " for training and supplies";
                 if (plan.gold > money)
                     text += " (" + ChatHelper::formatMoney(static_cast<uint32>(plan.gold - money)) + " from the guild bank)";
                 if (kinds)
                     text += ", " + std::to_string(kinds) + " kind(s) of item from the guild bank";
                 text += ".";
-                if (!plan.stopReason.empty())
+                if (plan.outOfMaterials)
+                    text += " That is as far as my bags and the guild bank go; then I will tell you what I need.";
+                else if (!plan.stopReason.empty())
                     text += " I will stop there: " + plan.stopReason + ".";
-                botAI->TellMaster(text);
+                TrainSay(bot, botAI, text);
+                job.announced = true;
             }
+            job.fromWait = false;
+            job.waitText.clear();
             job.plan = plan;
+            job.planSkill = skill;
             job.step = 0;
             job.stepCasts = 0;
             job.phase = (plan.withdraw.empty() && plan.gold <= money) ? Phase::Buying : Phase::ToVaultTake;
@@ -1767,9 +2123,14 @@ namespace
                     bot->BuyItemFromVendorSlot(vendor->GetGUID(), offer->second.slot, itr->first, static_cast<uint8>(bundles), NULL_BAG, NULL_SLOT);
                     uint32 const got = bot->GetItemCount(itr->first, false) - before;
                     if (!got)
-                        return Stop(job, "I could not buy " + ItemText(itr->first) + " (gold or bag space)");
+                    {
+                        if (bot->GetMoney() < uint64(bundles) * offer->second.price)
+                            return Replan(job, "I ran short of gold at the vendor");
+                        return Stop(job, "I could not buy " + ItemText(itr->first) + " (my bags are full)");
+                    }
                     itr->second -= std::min(itr->second, got);
                 }
+                TrainLog(bot, "bought " + ItemText(itr->first));
                 itr = job.plan.buy.erase(itr);
                 return true;
             }
@@ -1780,14 +2141,7 @@ namespace
         bool RunStep(TrainJob& job)
         {
             if (job.step >= job.plan.steps.size())
-            {
-                if (Skill(job) < job.profession->target && Skill(job) > job.startSkill && job.plan.stopReason.empty())
-                {
-                    job.phase = Phase::Snapshot; // plan again from here
-                    return true;
-                }
-                return Deposit(job, Skill(job) < job.profession->target ? job.plan.stopReason : "");
-            }
+                return EndBatch(job);
             Step& step = job.plan.steps[job.step];
             switch (step.kind)
             {
@@ -1812,10 +2166,11 @@ namespace
                         return Stop(job, "the trainer would not teach me " + SpellText(step.offer.learned));
                     }
                     if (bot->GetMoney() < spell->MoneyCost)
-                        return Stop(job, "I need " + ChatHelper::formatMoney(spell->MoneyCost - static_cast<uint32>(bot->GetMoney())) + " more to train " + SpellText(step.offer.learned));
+                        return Replan(job, "short of gold at the trainer"); // the next plan asks for the gold
                     trainer->TeachSpell(npc, bot, spell->SpellId);
                     if (!bot->HasSpell(step.offer.learned) && !bot->HasSpell(spell->SpellId))
                         return Stop(job, "I could not train " + SpellText(step.offer.learned));
+                    TrainLog(bot, "learned " + SpellText(step.offer.learned) + " for " + ChatHelper::formatMoney(spell->MoneyCost));
                     return Next(job);
                 }
                 case StepKind::Process:
@@ -1864,10 +2219,7 @@ namespace
                 if (!bot->HasItemCount(reagent, count, false))
                 {
                     if (step.untilSkill)
-                    {
-                        job.phase = Phase::Snapshot; // short of reagents (green crafts gave less than planned): plan again
-                        return true;
-                    }
+                        return EndBatch(job); // short of reagents (green crafts gave less than planned): put things back and plan again
                     return Next(job);
                 }
             if (recipe->focus)
@@ -1913,32 +2265,117 @@ namespace
             return true;
         }
 
-        // Ends with a deposit of what is left; `reason` (when set) says why it ends below the target.
-        bool Deposit(TrainJob& job, std::string const& reason)
+        // A plan that could not be carried out: plan again; MAX_STUCK of them in a row without a skill point stop training.
+        bool Replan(TrainJob& job, std::string const& why)
         {
-            job.finalMessage = reason;
-            if (job.withdrawn.empty() && job.crafted.empty() && !job.goldWithdrawn)
-                return Done(job, "");
-            job.phase = Phase::ToVaultGive;
+            TrainLog(bot, "planning again: " + why);
+            if (Skill(job) <= job.planSkill)
+            {
+                if (++job.stuck >= MAX_STUCK)
+                    return Stop(job, why);
+            }
+            else
+                job.stuck = 0;
+            job.phase = Phase::Snapshot;
             return true;
+        }
+
+        // The plan is done (or ran short): put back what it made and what is left of what it took, then plan again.
+        bool EndBatch(TrainJob& job)
+        {
+            if (Skill(job) >= job.profession->target)
+                return Finish(job);
+            if (Skill(job) <= job.planSkill && job.crafted.empty())
+            {
+                if (++job.stuck >= MAX_STUCK)
+                    return Stop(job, job.plan.stopReason.empty() ? "I could not raise " + Name(job) + " past " + std::to_string(Skill(job)) : job.plan.stopReason);
+            }
+            else
+                job.stuck = 0;
+            if (HasThingsToGive(job))
+            {
+                job.phase = Phase::ToVaultGive;
+                return true;
+            }
+            job.phase = Phase::Snapshot;
+            return true;
+        }
+
+        // Says what it needs (once per text), puts back what it holds from the bank first, then waits.
+        bool Wait(TrainJob& job, std::string const& text)
+        {
+            if (HasThingsToGive(job))
+            {
+                job.pendingWait = text;
+                job.phase = Phase::ToVaultGive;
+                return true;
+            }
+            if (text != job.waitText)
+            {
+                TrainSay(bot, botAI, text);
+                job.waitText = text;
+            }
+            job.stuck = 0;
+            job.phase = Phase::Waiting;
+            job.phaseMs = getMSTime();
+            job.checkMs = job.phaseMs;
+            job.bagSig = BagSignature(bot);
+            job.moneyAt = bot->GetMoney();
+            return true;
+        }
+
+        bool Finish(TrainJob& job)
+        {
+            return End(job, "");
         }
 
         bool Stop(TrainJob& job, std::string const& reason)
         {
             if (job.phase == Phase::ToVaultGive || job.phase == Phase::WaitGive)
-                return Done(job, " I could not put things back: " + reason + ".");
-            return Deposit(job, reason);
+            {
+                job.finalMessage = reason;
+                return Done(job, " I could not put things back.");
+            }
+            return End(job, reason);
+        }
+
+        // Training ends: the toggle goes off, what it holds from the bank goes back, then Done.
+        bool End(TrainJob& job, std::string const& reason)
+        {
+            TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TOGGLE, false);
+            job.finalMessage = reason;
+            job.ending = true;
+            job.pendingWait.clear();
+            if (!HasThingsToGive(job))
+                return Done(job, "");
+            job.phase = Phase::ToVaultGive;
+            return true;
+        }
+
+        // A follow command: stop at once (no walk to the vault).
+        bool Quit(TrainJob& job, std::string const& reason)
+        {
+            TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TOGGLE, false);
+            DropJob(bot->GetGUID());
+            std::string text = "Stopped training " + Name(job) + ": " + reason + ".";
+            if (HasThingsToGive(job))
+                text += " What I took from the guild bank or made is still in my bags.";
+            TrainSay(bot, botAI, text);
+            return true;
         }
 
         bool Done(TrainJob const& job, std::string const& tail)
         {
             uint32 const skill = Skill(job);
-            std::string text = SkillName(job.profession->skill) + " " + std::to_string(job.startSkill) + " to " + std::to_string(skill) + ".";
-            if (skill < job.profession->target && !job.finalMessage.empty())
-                text += " I stopped: " + job.finalMessage + ".";
+            std::string text = Name(job) + " " + std::to_string(job.startSkill) + " to " + std::to_string(skill) + ".";
+            if (skill >= job.profession->target)
+                text += " Done training.";
+            else if (!job.finalMessage.empty())
+                text += " Stopped training: " + job.finalMessage + ".";
             text += tail;
+            TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TOGGLE, false);
             DropJob(bot->GetGUID());
-            botAI->TellMaster(text);
+            TrainSay(bot, botAI, text);
             return true;
         }
     };
@@ -2047,7 +2484,7 @@ public:
         std::string tabs;
         for (uint8 tab : settings.tabs)
             tabs += (tabs.empty() ? "" : ",") + std::to_string(tab + 1);
-        LOG_INFO("module", "TofuBotsAdjustments: profession training enabled (train <profession> at the hub, guild bank tabs {}).", tabs);
+        LOG_INFO("module", "TofuBotsAdjustments: profession training enabled (train <profession> at the hub as a hands-off loop: guild bank tabs {}, asks for missing materials and gold and waits).", tabs);
     }
 
 private:
@@ -2061,15 +2498,64 @@ private:
     bool appended = false;
 };
 
+namespace
+{
+    // A follow command from the master: stock "follow" (with an optional role prefix), or a strategy change that adds follow or removes stay (Unbot's Follow sends "nc +follow,-stay" and "co -stay"). Same rule as fish train.
+    bool IsFollowCommand(std::string msg)
+    {
+        std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        while (!msg.empty() && msg[0] == '@')
+        {
+            size_t const space = msg.find(' ');
+            if (space == std::string::npos)
+                return false;
+            msg = msg.substr(space + 1);
+        }
+        size_t const first = msg.find_first_not_of(' ');
+        if (first == std::string::npos)
+            return false;
+        msg = msg.substr(first);
+        if (msg == "follow" || msg.rfind("follow ", 0) == 0)
+            return true;
+        if (msg.rfind("nc ", 0) == 0 || msg.rfind("co ", 0) == 0)
+            return msg.find("+follow") != std::string::npos || msg.find("-stay") != std::string::npos;
+        return false;
+    }
+
+    void NoteFollowIfTraining(Player* target)
+    {
+        if (target && HasJob(target->GetGUID()))
+            NoteFollow(target->GetGUID());
+    }
+}
+
 class TofuBotProfessions_PlayerScript : public PlayerScript
 {
 public:
-    TofuBotProfessions_PlayerScript() : PlayerScript("TofuBotProfessions_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
+    TofuBotProfessions_PlayerScript() : PlayerScript("TofuBotProfessions_PlayerScript", { PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
 
+    // The job goes; the toggle stays, so training picks up again after the relog.
     void OnPlayerLogout(Player* player) override
     {
         if (player)
             DropJob(player->GetGUID());
+    }
+
+    // Follow commands to a training bot end training (noted here, acted on by the bot's loop). Never blocks the message.
+    bool OnPlayerCanUseChat(Player* /*player*/, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
+    {
+        if (settings.enable && receiver && IsFollowCommand(msg))
+            NoteFollowIfTraining(receiver);
+        return true;
+    }
+
+    bool OnPlayerCanUseChat(Player* /*player*/, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
+    {
+        if (!settings.enable || !group || !IsFollowCommand(msg))
+            return true;
+        for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+            NoteFollowIfTraining(itr->GetSource());
+        return true;
     }
 };
 
