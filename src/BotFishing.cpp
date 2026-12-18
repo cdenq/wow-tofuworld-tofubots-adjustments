@@ -137,6 +137,7 @@ namespace
     constexpr uint32 FISHING_MAX_SKILL = 450;          // Grand Master: nothing left to learn
     constexpr uint32 RANK_LEARN_MARGIN = 25;           // a rank can be learned 25 points below the current rank's cap (trainer list 97: 50, 125, 200, 275, 350)
     constexpr uint32 TRAIN_RETRY_MS = 5 * MINUTE * IN_MILLISECONDS; // fish train: try a failed step again after this
+    constexpr uint32 MAX_RANK_TRIP_FAILS = 2;                        // fish train: failed rank trips before it stops with the reason
     constexpr float TRAIN_ARRIVE_DISTANCE = 30.0f;     // from a trainer's or vault's spawn point: look for it
     constexpr float TRAIN_FIND_RANGE = 60.0f;          // around that point
     constexpr uint32 TRIP_BASE_MS = 60 * IN_MILLISECONDS;
@@ -624,8 +625,9 @@ namespace
             GameObject* bank = bot && bot->IsInWorld() ? ObjectAccessor::GetGameObject(*bot, bankGuid) : nullptr;
             if (bank)
                 result.ran = TofuAutonomousAlt::DepositToGuildBank(bot, bank, result.deposited, result.failed);
+            bool const training = LoopExists(botGuid); // takes serviceLock itself: read before the lock below (a second lock on the same std::mutex deadlocks or throws)
             std::lock_guard<std::mutex> guard(serviceLock);
-            if (serviceJobs.count(botGuid) || LoopExists(botGuid))
+            if (serviceJobs.count(botGuid) || training)
                 bankResults[botGuid] = result;
         }
     }
@@ -868,6 +870,46 @@ namespace
         return best;
     }
 
+    // The cap a Fishing rank spell gives (SPELL_EFFECT_SKILL on Fishing: step x 75), 0 for another spell.
+    uint32 RankCap(uint32 learnedSpell)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(learnedSpell);
+        if (!info)
+            return 0;
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.IsEffect(SPELL_EFFECT_SKILL) && static_cast<uint32>(effect.MiscValue) == SKILL_FISHING)
+                return static_cast<uint32>(std::max(1, effect.CalcValue())) * 75;
+        return 0;
+    }
+
+    // Whether a fishing trainer spawn within range (not hostile) lists the bot's next Fishing rank at all; levelNeeded gets the lowest level it asks for. The stock lists differ: Eastern Kingdoms and Kalimdor (98) stop at Artisan, Outland (99) at Master, Northrend (97) and the GM Island hub's Marlin Brackwater teach all six (core 020e207, read 2026-12-18).
+    bool NextRankTaughtInRange(Player* bot, float range, uint32& levelNeeded)
+    {
+        std::call_once(spawnCacheOnce, BuildSpawnCache);
+        levelNeeded = 0;
+        uint32 const nextCap = (bot->HasSkill(SKILL_FISHING) ? bot->GetPureMaxSkillValue(SKILL_FISHING) : 0) + 75;
+        auto itr = trainersByMap.find(bot->GetMapId());
+        if (itr == trainersByMap.end())
+            return false;
+        bool found = false;
+        for (TrainerSpawn const& spawn : itr->second)
+        {
+            if (bot->GetExactDist(spawn.x, spawn.y, spawn.z) > range || HostileFaction(bot, spawn.faction))
+                continue;
+            Trainer::Trainer* trainer = sObjectMgr->GetTrainer(spawn.entry);
+            if (!trainer)
+                continue;
+            for (Trainer::Spell const& spell : trainer->GetSpells())
+                if (RankCap(LearnedSpell(spell.SpellId)) == nextCap)
+                {
+                    if (!found || spell.ReqLevel < levelNeeded)
+                        levelNeeded = spell.ReqLevel;
+                    found = true;
+                }
+        }
+        return found;
+    }
+
     // Any fishing trainer spawn on the bot's map within range that is not hostile to it, whether or not it can teach the bot a rank now.
     bool AnyTrainerInRange(Player* bot, float range)
     {
@@ -931,6 +973,8 @@ namespace
         uint32 vaultRefusedMs = 0;  // the guild bank refused gold: ask the master instead for TRAIN_RETRY_MS
         uint32 trainFailedMs = 0;   // a trip to the trainer failed: no new one for TRAIN_RETRY_MS
         uint32 castFails = 0;       // Auto-Fishing would not start at a spot it walked to
+        uint32 rankTripFails = 0;   // rank trips that failed (MAX_RANK_TRIP_FAILS of them stop training)
+        bool vaultRefused = false;  // the guild bank refused gold once: no more vault walks this loop, it asks the master
         std::set<ObjectGuid::LowType> keepShut; // items it opened that kept loot it could not take: not opened again this session
     };
 
@@ -1118,7 +1162,10 @@ namespace
             packet << item->GetBagSlot() << item->GetSlot();
             bot->GetSession()->HandleOpenItemOpcode(packet);
             if (bot->GetLootGUID() != itemGuid)
-                return false; // the core refused it; nothing is open
+            {
+                keepShut.insert(itemGuid.GetCounter()); // the core refused it; nothing is open, and it is not tried again (the next item gets its turn)
+                return false;
+            }
             Item* open = bot->GetItemByGuid(itemGuid);
             if (open)
             {
@@ -1699,7 +1746,13 @@ namespace
                 {
                     if (!AnyTrainerInRange(bot, settings.trainRange))
                         return Stop(loop, "I am ready for the next Fishing rank, but no fishing trainer is within " + YardsText(settings.trainRange) + ".");
-                    TrainSayOnce(bot, botAI, "I am ready for the next Fishing rank, but the fishing trainers near me will not teach it to me yet (my level is too low). I will keep fishing.");
+                    uint32 levelNeeded = 0;
+                    if (!NextRankTaughtInRange(bot, settings.trainRange, levelNeeded))
+                        return Stop(loop, "I am ready for the next Fishing rank, but no fishing trainer within " + YardsText(settings.trainRange) + " teaches it (trainers in Eastern Kingdoms and Kalimdor stop at Artisan, Outland at Master; Marlin Brackwater at the GM Island hub and the Northrend trainers teach every rank).");
+                    if (levelNeeded > bot->GetLevel())
+                        TrainSayOnce(bot, botAI, "I am ready for the next Fishing rank, but I need level " + std::to_string(levelNeeded) + " to learn it. I will keep fishing.");
+                    else
+                        TrainSayOnce(bot, botAI, "I am ready for the next Fishing rank, but the fishing trainers near me will not teach it to me yet. I will keep fishing.");
                 }
                 else if (StartRankTrip(loop, *plan))
                     return true;
@@ -1741,7 +1794,7 @@ namespace
             float legs = 2.0f * bot->GetExactDist(plan.trainer.x, plan.trainer.y, plan.trainer.z);
             if (loop.need)
             {
-                std::optional<VaultSpawn> vault = bot->GetGuildId() && !Elapsed(loop.vaultRefusedMs, TRAIN_RETRY_MS) ? NearestVault(bot, settings.trainRange) : std::nullopt;
+                std::optional<VaultSpawn> vault = bot->GetGuildId() && !loop.vaultRefused ? NearestVault(bot, settings.trainRange) : std::nullopt;
                 if (!vault)
                 {
                     TrainSayOnce(bot, botAI, "I need " + ChatHelper::formatMoney(loop.need) + " more to train " + rank + ".");
@@ -1885,6 +1938,7 @@ namespace
                         {
                             // Ask the master instead (said by the next check), and keep fishing.
                             loop.vaultRefusedMs = getMSTime();
+                            loop.vaultRefused = true;
                             TrainLog(bot, "the guild bank refused " + std::to_string(loop.need) + " copper");
                             return BackToDecide(loop);
                         }
@@ -1896,6 +1950,7 @@ namespace
                     if (getMSTimeDiff(loop.askedMs, getMSTime()) > BANK_RESULT_WAIT_MS)
                     {
                         loop.vaultRefusedMs = getMSTime();
+                        loop.vaultRefused = true;
                         return BackToDecide(loop);
                     }
                     SetLoop(guid, loop);
@@ -1927,6 +1982,7 @@ namespace
                         return TripFailed(loop, "I could not learn " + rank + " from " + npc->GetName() + ".");
                     }
                     uint32 const paid = before > bot->GetMoney() ? before - bot->GetMoney() : 0;
+                    loop.rankTripFails = 0;
                     TrainSay(bot, botAI, "Learned " + rank + " for " + ChatHelper::formatMoney(paid) + ". Back to fishing.");
                     return BackToDecide(loop);
                 }
@@ -2057,6 +2113,8 @@ namespace
                         return Stop(loop, "I could not reach any water within " + YardsText(settings.waterRange) + ".");
                     return BackToDecide(loop);
                 default:
+                    if (++loop.rankTripFails >= MAX_RANK_TRIP_FAILS)
+                        return Stop(loop, text);
                     loop.trainFailedMs = getMSTime();
                     TrainSayOnce(bot, botAI, text + " I will keep fishing and try again in 5 minutes.");
                     return BackToDecide(loop);
