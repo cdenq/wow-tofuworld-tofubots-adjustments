@@ -6,7 +6,7 @@
  *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispers the vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ...".
  *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          the quest check (BotQuestTally.cpp): compares every own bot of the master in his group with his quest log and posts, in the Playerbots channel, what each bot lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that he does not. It changes nothing. However many bots hear it, the check runs once.
- *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). Each bot says what it did; the tally posts how many of his bots got it done.
+ *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle. Stock follow moves the bot's body, not the vehicle.
  *   spell mirror   when the master casts a spell from a vehicle he drives, each bot of his in another vehicle that has the same spell casts it on the same target or position.
@@ -66,6 +66,10 @@
 
 #include "BotQuestTally.h"
 #include "TofuBotsCommon.h"
+#include "TofuQuestReward.h"
+#include "TofuQuestVersions.h"
+#include "CreatureAI.h"
+#include "GameObjectAI.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1513,6 +1517,8 @@ namespace
                     accepted.push_back(ChatHelper::FormatQuest(quest));
             }
 
+            OwnCopies(master, giver, masterHere, turnedIn, accepted);
+
             std::string text = "At " + job->giverName + ":";
             if (turnedIn.empty() && accepted.empty())
                 text += " nothing for me to do.";
@@ -1524,6 +1530,66 @@ namespace
         }
 
     private:
+        // Listed class and faction copies (TofuQuestVersions): for each listed quest this giver takes or offers that the bot cannot have for class or race, the bot turns in its own completed copy, or accepts its own copy the master wants, as if that copy's own quest giver stood next to it (its scripts run when it is spawned on this map). Copies this giver handles itself were done by the menu loops above.
+        void OwnCopies(Player* master, WorldObject* giver, bool masterHere, std::vector<std::string>& turnedIn, std::vector<std::string>& accepted)
+        {
+            for (uint32 listedId : TofuQuestVersions::AllListed())
+            {
+                Quest const* listed = sObjectMgr->GetQuestTemplate(listedId);
+                if (!listed || !TofuQuestVersions::ClassOrRaceBlocks(bot, listed))
+                    continue;
+
+                if (giver->hasInvolvedQuest(listedId))
+                    if (Quest const* mine = TofuQuestVersions::Held(bot, listed))
+                    {
+                        uint32 const mineId = mine->GetQuestId();
+                        if (!giver->hasInvolvedQuest(mineId) && bot->GetQuestStatus(mineId) == QUEST_STATUS_COMPLETE && bot->CanRewardQuest(mine, false))
+                        {
+                            Object* own = TofuQuestVersions::FindGiver(bot, mine, true);
+                            bool upgrade = false;
+                            uint32 const choice = TofuQuestReward::Pick(bot, botAI, mine, upgrade);
+                            if (bot->CanRewardQuest(mine, choice, false))
+                            {
+                                bot->RewardQuest(mine, choice, own ? own : bot, false);
+                                if (Creature* creature = own ? own->ToCreature() : nullptr)
+                                {
+                                    if (!sScriptMgr->OnQuestReward(bot, creature, mine, choice))
+                                        creature->AI()->sQuestReward(bot, mine, choice);
+                                }
+                                else if (GameObject* object = own ? own->ToGameObject() : nullptr)
+                                {
+                                    if (!sScriptMgr->OnQuestReward(bot, object, mine, choice))
+                                        object->AI()->QuestReward(bot, mine, choice);
+                                }
+                                if (upgrade)
+                                    TofuQuestReward::EquipPicked(botAI, mine, choice);
+                                if (bot->GetQuestRewardStatus(mineId) || bot->FindQuestSlot(mineId) >= MAX_QUEST_LOG_SIZE)
+                                {
+                                    turnedIn.push_back(ChatHelper::FormatQuest(mine) + " (my " + TofuQuestVersions::Label(listed, mine) + ")");
+                                    LOG_INFO("module", "TofuBotsAdjustments: qnpc: {} turned in quest {} as the {} of quest {} (giver {}).", bot->GetName(), mineId, TofuQuestVersions::Label(listed, mine), listedId, own ? TofuQuestVersions::GiverName(own) : "none on its map");
+                                }
+                            }
+                        }
+                    }
+
+                if (giver->hasQuest(listedId) && (!masterHere || TofuBots::QuestTally::MasterWants(master, listedId)))
+                    if (Quest const* mine = TofuQuestVersions::ForTake(bot, listed))
+                    {
+                        uint32 const mineId = mine->GetQuestId();
+                        if (giver->hasQuest(mineId) || mine->IsAutoComplete())
+                            continue;
+                        Object* own = TofuQuestVersions::FindGiver(bot, mine, false);
+                        bot->AddQuestAndCheckCompletion(mine, own);
+                        if (bot->GetQuestStatus(mineId) == QUEST_STATUS_NONE)
+                            continue;
+                        if (mine->GetSrcSpell() > 0)
+                            bot->CastSpell(bot, mine->GetSrcSpell(), true);
+                        accepted.push_back(ChatHelper::FormatQuest(mine) + " (my " + TofuQuestVersions::Label(listed, mine) + ")");
+                        LOG_INFO("module", "TofuBotsAdjustments: qnpc: {} accepted quest {} as the {} of quest {} (giver {}).", bot->GetName(), mineId, TofuQuestVersions::Label(listed, mine), listedId, own ? TofuQuestVersions::GiverName(own) : "none on its map");
+                    }
+            }
+        }
+
         std::vector<uint32> MenuQuests(ObjectGuid giver)
         {
             std::vector<uint32> ids;

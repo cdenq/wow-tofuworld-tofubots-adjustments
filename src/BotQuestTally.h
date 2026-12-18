@@ -30,7 +30,7 @@ namespace TofuBots::QuestTally
     // Seconds a qnpc bot may take to reach the giver before it counts as failed.
     uint32 GiverTimeoutMs();
 
-    // Quests the master wants his bots to have from a giver: in his log or turned in by him. Read on the bot's map thread when the master is on that map.
+    // Quests the master wants his bots to have from a giver: in his log or turned in by him, or another class or faction copy of it is (TofuQuestVersions). Read on the bot's map thread when the master is on that map.
     bool MasterWants(Player* master, uint32 questId);
 }
 

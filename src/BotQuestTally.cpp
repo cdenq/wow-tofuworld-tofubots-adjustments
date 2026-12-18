@@ -6,11 +6,11 @@
  *   turn in   done when the bot no longer has the quest in its log (multibox turns it in and says "Turned in ..."); a bot that had turned it in before (today for a daily) is left out of the count and named in the summary's "had already turned it in"; failed when it never had it ("I never had ...") or still has it after WaitSeconds (multibox's own line already says why, so the tally adds none). The summary waits at least 2 s after the turn-in, so it comes after the bots' own lines.
  *   abandon   counts only bots that had the quest; done when it is gone from the log (multibox abandons it).
  *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, failed when it gives up or after GiverTimeoutMs.
- * Bots whose class or race can never take the quest are left out of the count and named in the summary as such.
+ * Bots whose class or race can never take the quest are left out of the count and named in the summary as such, unless the quest has listed class and faction copies (TofuQuestVersions, mod-autonomous-altbots' Multibox.QuestVersions): then the bot's own copy counts in its place (accepted, turned in, or abandoned), and the summary says how many bots did it with their own copy.
  *
  * qnpc rounds and the quest check use every own bot of his (TofuBots::IsOwnBot), as the qnpc and qsync commands do.
  *
- * Quest check (qsync): compares each own bot's quest log with the master's. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
+ * Quest check (qsync): compares each own bot's quest log with the master's; a bot's own listed copy of his quest counts as the same quest, and a chain step it needs is named as its own copy. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
  *
  * Hooks run on the master's map thread and only queue; rounds and checks run on the world thread at the top of every world update, when no map is updating.
  */
@@ -34,6 +34,8 @@
 #include "ChatHelper.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+
+#include "TofuQuestVersions.h"
 
 #include "BotChannel.h"
 #include "TofuBotsCommon.h"
@@ -93,6 +95,8 @@ namespace
         bool had = false;
         bool hadAtHook = false; // read at the master's hook (his map), before multibox could act
         bool alreadyDone = false; // turn in: excluded because it had turned the quest in before his turn-in
+        uint32 ownQuestId = 0; // turn in and abandon: the bot's own class or faction copy of the round's quest (TofuQuestVersions), read once; 0 = his copy
+        bool ownCopy = false; // done with its own copy
         BotResult result = BotResult::Pending;
     };
 
@@ -300,6 +304,7 @@ namespace
         if (kind == Kind::TurnIn || kind == Kind::Abandon)
         {
             round.rosterFilled = true;
+            Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
             for (Player* bot : RoundBotsOf(master, kind))
             {
                 BotEntry entry = EntryFor(bot);
@@ -308,6 +313,12 @@ namespace
                     entry.hadKnown = true;
                     entry.hadAtHook = true;
                     entry.had = InLog(bot, questId);
+                    if (!entry.had && quest)
+                        if (Quest const* mine = TofuQuestVersions::Held(bot, quest))
+                        {
+                            entry.ownQuestId = mine->GetQuestId();
+                            entry.had = true;
+                        }
                 }
                 round.bots.push_back(entry);
             }
@@ -324,9 +335,22 @@ namespace
     }
 
     // Updates one bot of a quest round; returns its line to say, if any. World thread.
-    std::string Evaluate(Round& round, BotEntry& entry, Player* bot, Quest const* quest, bool timeUp)
+    std::string Evaluate(Round& round, BotEntry& entry, Player* bot, Quest const* masterQuest, bool timeUp)
     {
-        uint32 const questId = round.questId;
+        // The bot's own listed copy (TofuQuestVersions) stands in for his quest when its class or race cannot have his. An accept reads it at every tick (the copy it takes may change); a turn-in or abandon keeps the one read first.
+        Quest const* quest = masterQuest;
+        if (entry.ownQuestId)
+            quest = sObjectMgr->GetQuestTemplate(entry.ownQuestId);
+        else if (Quest const* mine = TofuQuestVersions::Mine(bot, masterQuest))
+        {
+            quest = mine;
+            if (round.kind != Kind::Accept)
+                entry.ownQuestId = mine->GetQuestId();
+        }
+        if (!quest)
+            quest = masterQuest;
+        entry.ownCopy = quest != masterQuest;
+        uint32 const questId = quest->GetQuestId();
         if (!entry.hadKnown)
         {
             entry.hadKnown = true;
@@ -415,7 +439,7 @@ namespace
 
     void PostSummary(Round const& round, Player* master)
     {
-        uint32 done = 0, counted = 0, excluded = 0, already = 0;
+        uint32 done = 0, counted = 0, excluded = 0, already = 0, ownCopies = 0;
         std::vector<std::string> failed;
         for (BotEntry const& entry : round.bots)
         {
@@ -426,7 +450,11 @@ namespace
             }
             ++counted;
             if (entry.result == BotResult::Done)
+            {
                 ++done;
+                if (entry.ownCopy)
+                    ++ownCopies;
+            }
             else
                 failed.push_back(entry.name);
         }
@@ -452,6 +480,8 @@ namespace
                 line += " " + std::to_string(excluded) + " cannot take it (class or race).";
             if (already)
                 line += " " + std::to_string(already) + " had already turned it in.";
+            if (ownCopies)
+                line += " " + std::to_string(ownCopies) + (ownCopies == 1 ? " did it with its own version." : " did it with their own version.");
         }
         TofuBots::Channel::MasterLine(master, line);
         if (!failed.empty())
@@ -541,11 +571,20 @@ namespace
             Quest const* prev = sObjectMgr->GetQuestTemplate(prevId);
             if (!prev)
                 continue;
-            if (id > 0 && bot->IsQuestRewarded(prevId))
+            bool const mastersStep = master->GetQuestRewardStatus(prevId) || InLog(master, prevId);
+            // A step the bot cannot have for class or race: its own listed copy (TofuQuestVersions), else skip it.
+            if (ClassOrRaceBlocks(bot, prev))
+            {
+                prev = TofuQuestVersions::Mine(bot, prev);
+                if (!prev)
+                    continue;
+            }
+            uint32 const stepId = prev->GetQuestId();
+            if (id > 0 && bot->IsQuestRewarded(stepId))
                 continue;
-            if (InLog(bot, prevId))
+            if (InLog(bot, stepId))
                 return prev;
-            if (master->GetQuestRewardStatus(prevId) || InLog(master, prevId))
+            if (mastersStep)
                 return prev;
             if (!fallback)
                 fallback = prev;
@@ -685,10 +724,19 @@ namespace
                 uint32 const questId = quest->GetQuestId();
                 if (InLog(bot, questId) || (bot->GetQuestRewardStatus(questId) && !quest->IsRepeatable()))
                     continue;
+                Quest const* target = quest;
                 if (ClassOrRaceBlocks(bot, quest))
-                    continue;
+                {
+                    // Its own listed copy (TofuQuestVersions) is the same quest for it; with none it can never have his.
+                    target = TofuQuestVersions::Mine(bot, quest);
+                    if (!target)
+                        continue;
+                    uint32 const ownId = target->GetQuestId();
+                    if (InLog(bot, ownId) || (bot->GetQuestRewardStatus(ownId) && !target->IsRepeatable()))
+                        continue;
+                }
                 match = false;
-                for (Link const& link : ChainFor(bot, master, quest))
+                for (Link const& link : ChainFor(bot, master, target))
                     addLink(link, bot->GetName());
             }
             std::vector<std::string> extra;
@@ -700,8 +748,18 @@ namespace
                 Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
                 if (!quest)
                     continue;
+                // The bot's own copy of a quest in his log is not an extra.
+                bool mastersCopyInLog = false;
+                bool mastersCopyTurnedIn = master->GetQuestRewardStatus(questId);
+                for (uint32 otherId : TofuQuestVersions::Others(questId))
+                {
+                    mastersCopyInLog = mastersCopyInLog || InLog(master, otherId);
+                    mastersCopyTurnedIn = mastersCopyTurnedIn || master->GetQuestRewardStatus(otherId);
+                }
+                if (mastersCopyInLog)
+                    continue;
                 std::string text = QuestLink(quest);
-                if (master->GetQuestRewardStatus(questId))
+                if (mastersCopyTurnedIn)
                     text += bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE ? " (you turned it in; turn in" + GiverText(quest, false) + ")" : " (you turned it in)";
                 extra.push_back(text);
             }
@@ -804,7 +862,7 @@ namespace TofuBots::QuestTally
 
     bool MasterWants(Player* master, uint32 questId)
     {
-        return master && (InLog(master, questId) || master->GetQuestRewardStatus(questId));
+        return TofuQuestVersions::MasterHasAny(master, questId);
     }
 }
 
