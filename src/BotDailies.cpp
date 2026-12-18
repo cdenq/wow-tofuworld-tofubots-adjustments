@@ -10,6 +10,7 @@
  * dailies unholy: the frost rules with Anti-Magic Zone in place of Unbreakable Armor (cast once in melee range of a big boss after Army of the Dead, with Empower Rune Weapon first when no Unholy or Death rune is ready), Death Coil in place of Frost Strike, and no Deathchill or Howling Blast; aoe picks the enemy with the most health in the pack (the group kills the others first), puts Icy Touch and Plague Strike on it without changing the bot's target, spreads them with Pestilence, then Death and Decay, then the single-target rules on the group's target.
  * dailies unholy on a boss or big boss: with 2+ adds in combat within the Pestilence radius of it, Icy Touch and Plague Strike on the boss while a disease is missing, then Pestilence while an add lacks one, ahead of the rest of the boss rotation; a disease on the boss with 3 s or less left is recast, or refreshed with Pestilence when the bot has Glyph of Disease and both are up. Its Pestilence radius comes from the spell (Glyph of Pestilence included).
  * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again. "dailies offtank" adds Stoneform at the takeover, Horn of Winter on cooldown, Icy Touch and Plague Strike kept up (recast at 3 s or less), Pestilence onto adds lacking them, and Death Strike as the main strike while both diseases are up and the runes are ready.
+ * dailies assist class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (playerbots tanks and Unholy dailies death knights); rogues never stealth.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
  * No playerbots file is edited. The death knight strategies, triggers, and actions are registered into the death knight registry, and the toggles, "dailies assist" (with the quest target, engage, and opener triggers and actions), and "passive follow" into all ten class registries, on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
@@ -138,6 +139,10 @@ namespace
     std::string const T_OT_PLAGUE = "tofu dailies offtank blood plague";
     std::string const T_OT_PEST = "tofu dailies offtank pestilence";
     std::string const T_OT_DEATH_STRIKE = "tofu dailies offtank death strike";
+    std::string const T_COMMANDING = "tofu dailies commanding shout";
+    std::string const T_SUNDER = "tofu dailies big boss sunder";
+    std::string const T_THORNS = "tofu dailies thorns on tank";
+    std::string const T_STEALTHED = "tofu dailies stealthed";
 
     // Actions of this module (stock actions are used by their stock names)
     std::string const A_MIND_FREEZE = "tofu mind freeze";
@@ -155,9 +160,12 @@ namespace
     std::string const A_SPREAD_PREFIX = "tofu spread:";          // a disease spell cast on the spread target, not the current target
     std::string const A_REACH_SPREAD = "tofu dailies reach spread";
     std::string const A_ERW_FOR_AMZ = "tofu empower rune weapon for amz";
+    std::string const A_THORNS = "tofu dailies thorns";
+    std::string const A_UNSTEALTH = "tofu dailies unstealth";
 
     // Multipliers
     std::string const M_DEATH_KNIGHT = "tofu dailies death knight";
+    std::string const M_ASSIST = "tofu dailies assist";
 
     // Spells the unholy aoe casts on the spread target.
     std::vector<std::string> const SPREAD_SPELLS = { "icy touch", "plague strike", "pestilence" };
@@ -200,6 +208,11 @@ namespace
     constexpr uint32 BOSS_PESTILENCE_MIN_ADDS = 2;     // frost boss modes spread only with this many adds in combat next to the boss
     constexpr float RUNNING_IN_MAX_RANGE = 30.0f;
     constexpr uint32 STONEFORM_WINDOW_MS = 10000;       // Stoneform only this long after an offtank takeover
+    constexpr float THORNS_RANGE = 30.0f;
+    constexpr uint32 COMMANDING_SHOUT_RAGE = 100;      // 10 rage (power units of 0.1)
+    constexpr uint32 SUNDER_RAGE = 150;                // 15 rage
+    constexpr uint8 SUNDER_MAX_STACKS = 5;
+    constexpr int32 SUNDER_REFRESH_MS = 6000;
 
     // ---------------------------------------------------------------- settings
 
@@ -1320,6 +1333,72 @@ namespace
         return target && bot->IsWithinMeleeRange(target) && TargetHasBothDiseases(botAI, target) && RunesCover(bot, botAI, "death strike");
     }
 
+    // ---------------------------------------------------------------- dailies assist class rules
+
+    bool WarriorCommandingShout(PlayerbotAI* botAI, Player* bot)
+    {
+        return bot->getClass() == CLASS_WARRIOR && botAI->HasSpell("commanding shout") && bot->GetPower(POWER_RAGE) >= COMMANDING_SHOUT_RAGE && !botAI->HasAura("commanding shout", bot);
+    }
+
+    bool WarriorBigBossSunder(PlayerbotAI* botAI, Player* bot)
+    {
+        if (bot->getClass() != CLASS_WARRIOR || !botAI->HasSpell("sunder armor") || bot->GetPower(POWER_RAGE) < SUNDER_RAGE)
+            return false;
+        Unit* target = CurrentTarget(botAI);
+        if (!IsBigBoss(target) || !target->IsAlive() || !bot->IsWithinMeleeRange(target))
+            return false;
+        Aura* aura = botAI->GetAura("sunder armor", target, false, true);
+        return !aura || aura->GetStackAmount() < SUNDER_MAX_STACKS || aura->GetDuration() <= SUNDER_REFRESH_MS;
+    }
+
+    // A tank for Thorns: anyone playerbots counts as a tank, and a death knight bot on dailies unholy or tanking for its dead master.
+    bool IsThornsTank(Player* member)
+    {
+        if (PlayerbotAI::IsTank(member))
+            return true;
+        PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+        return memberAI && (memberAI->HasStrategy("dailies unholy", BOT_STATE_COMBAT) || memberAI->HasStrategy(OFFTANK_STRATEGY, BOT_STATE_COMBAT));
+    }
+
+    // The nearest tank of the bot's group (the bot included) within Thorns range and in line of sight that lacks Thorns.
+    Unit* FindThornsTarget(PlayerbotAI* botAI, Player* bot)
+    {
+        if (bot->getClass() != CLASS_DRUID || !botAI->HasSpell("thorns"))
+            return nullptr;
+        Group* group = bot->GetGroup();
+        if (!group)
+            return nullptr;
+        Player* best = nullptr;
+        float bestDistance = 0.0f;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot))
+                continue;
+            float const distance = bot->GetDistance(member);
+            if (distance > THORNS_RANGE || (member != bot && !bot->IsWithinLOSInMap(member)))
+                continue;
+            if (!IsThornsTank(member) || botAI->HasAura("thorns", member))
+                continue;
+            if (!best || distance < bestDistance)
+            {
+                best = member;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    bool ThornsWanted(PlayerbotAI* botAI, Player* bot)
+    {
+        return FindThornsTarget(botAI, bot) != nullptr;
+    }
+
+    bool RogueStealthed(PlayerbotAI* botAI, Player* bot)
+    {
+        return bot->getClass() == CLASS_ROGUE && botAI->HasAura("stealth", bot);
+    }
+
     // ---------------------------------------------------------------- actions
 
     // A spell action that honors the group lock: skipped while another dailies bot of the group holds it for this target, and takes it when cast.
@@ -1441,6 +1520,32 @@ namespace
         bool isUseful() override { return !UnholyRuneReady(bot) && CastBuffSpellAction::isUseful(); }
     };
 
+    // Thorns on the nearest tank of the group that lacks it (FindThornsTarget).
+    class TofuThornsOnTankAction : public CastSpellAction
+    {
+    public:
+        TofuThornsOnTankAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "thorns") {}
+
+        Unit* GetTarget() override { return FindThornsTarget(botAI, bot); }
+
+        bool isUseful() override { return GetTarget() && CastSpellAction::isUseful(); }
+    };
+
+    // Drops a rogue's Stealth: dailies rogues never sneak.
+    class TofuUnstealthAction : public Action
+    {
+    public:
+        TofuUnstealthAction(PlayerbotAI* botAI) : Action(botAI, A_UNSTEALTH) {}
+
+        bool isUseful() override { return bot && botAI->HasAura("stealth", bot); }
+
+        bool Execute(Event /*event*/) override
+        {
+            botAI->RemoveAura("stealth");
+            return true;
+        }
+    };
+
     // ---------------------------------------------------------------- multipliers
 
     // Death knight variants, the offtank, and dailies nc: no Bone Shield (stock "nc" keeps trying it).
@@ -1452,6 +1557,25 @@ namespace
         float GetValue(Action* action) override
         {
             return action && action->getName() == "bone shield" ? 0.0f : 1.0f;
+        }
+    };
+
+    // dailies assist: warriors never Battle Shout (Commanding Shout instead), rogues never Stealth.
+    class TofuAssistMultiplier : public Multiplier
+    {
+    public:
+        TofuAssistMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, M_ASSIST) {}
+
+        float GetValue(Action* action) override
+        {
+            if (!action || !bot)
+                return 1.0f;
+            std::string const name = action->getName();
+            if (bot->getClass() == CLASS_WARRIOR && (name == "battle shout" || name == "battle shout taunt"))
+                return 0.0f;
+            if (bot->getClass() == CLASS_ROGUE && name == "stealth")
+                return 0.0f;
+            return 1.0f;
         }
     };
 
@@ -1855,6 +1979,34 @@ namespace
             triggers.push_back(new TriggerNode(T_OPENER, { NextAction(A_OPENER, ACTION_HIGH + 6.0f) }));
             // BotPassiveFollow.cpp's take-off and landing step, as in passive follow.
             triggers.push_back(new TriggerNode(TofuBots::PassiveFollow::FLY, { NextAction(TofuBots::PassiveFollow::FLY, ACTION_MOVE + 6.0f) }));
+
+            // Class rules (the class is fixed; the spec is read when the strategies are built, which a talent change redoes).
+            Player* bot = botAI->GetBot();
+            switch (bot ? bot->getClass() : 0)
+            {
+                case CLASS_WARRIOR:
+                    triggers.push_back(new TriggerNode(T_COMMANDING, { NextAction("commanding shout", ACTION_HIGH + 8.0f) }));
+                    triggers.push_back(new TriggerNode(T_SUNDER, { NextAction("sunder armor", ACTION_HIGH + 7.0f) }));
+                    break;
+                case CLASS_DRUID:
+                    if (AiFactory::GetPlayerSpecTab(bot) == DRUID_TAB_BALANCE)
+                    {
+                        triggers.push_back(new TriggerNode("mark of the wild on party", { NextAction("mark of the wild on party", ACTION_HIGH + 4.0f) }));
+                        triggers.push_back(new TriggerNode("mark of the wild", { NextAction("mark of the wild", ACTION_HIGH + 4.0f) }));
+                        triggers.push_back(new TriggerNode(T_THORNS, { NextAction(A_THORNS, ACTION_HIGH + 3.0f) }));
+                    }
+                    break;
+                case CLASS_ROGUE:
+                    triggers.push_back(new TriggerNode(T_STEALTHED, { NextAction(A_UNSTEALTH, ACTION_HIGH + 9.0f) }));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        void InitMultipliers(std::vector<Multiplier*>& multipliers) override
+        {
+            multipliers.push_back(new TofuAssistMultiplier(botAI));
         }
     };
 
@@ -1926,6 +2078,10 @@ namespace
         {
             creators[T_QUEST_TARGET] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_QUEST_TARGET, QuestTargetWaiting, QUEST_TARGET_INTERVAL_MS); };
             creators[T_OPENER] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_OPENER, OpenerWanted); };
+            creators[T_COMMANDING] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_COMMANDING, WarriorCommandingShout); };
+            creators[T_SUNDER] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_SUNDER, WarriorBigBossSunder); };
+            creators[T_THORNS] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_THORNS, ThornsWanted, 2000); };
+            creators[T_STEALTHED] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_STEALTHED, RogueStealthed); };
         }
     };
 
@@ -1936,6 +2092,8 @@ namespace
         {
             creators[A_ENGAGE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesEngageAction(botAI); };
             creators[A_OPENER] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesOpenerAction(botAI); };
+            creators[A_THORNS] = [](PlayerbotAI* botAI) -> Action* { return new TofuThornsOnTankAction(botAI); };
+            creators[A_UNSTEALTH] = [](PlayerbotAI* botAI) -> Action* { return new TofuUnstealthAction(botAI); };
         }
     };
 
