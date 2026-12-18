@@ -6,6 +6,7 @@
  * - "fish train" (playerbots splits the whisper at its last space, so this is "fish" with the parameter "train"): trains Fishing to 450 hands off (toggle "fishing training"; Chris, 2026-12-18). One loop per bot checks, in order: Fishing and Auto-Fishing known, a pole, the next rank (to the nearest fishing trainer within Fishing.TrainRange; short of gold, to the nearest guild vault, else it asks its master), the bags (opens unlocked loot items such as junk boxes, then sells junk and deposits when fewer than 2 slots are free), and water (where it stands, its last spot, or the nearest shore within Fishing.WaterRange). Anything it cannot do ends training with the reason. Skill-ups and loot wake the loop at once. Follow ends it; plain "fish" leaves it on.
  * - "stop fishing": ends the buff and puts the stored weapons back; a bot still holding a pole afterwards (no record, weapons gone, or the pole was on before "fish") puts on its best weapons from its bags with the stock gear pick (EquipUpgradeAction). The stance is left as it is. Then, with a friendly vendor or a guild bank within Fishing.ServiceRange, it walks there, sells its junk and deposits its items by mod-autonomous-altbots' multibox rules (TofuAutonomousAlt::SellJunk and DepositToGuildBank), and the stay strategy brings it back.
  * - Bags full while it holds its spot with the pole (mod-autofish ended the buff): the same trip with the pole on, then back to its spot and fishing again (Chris, 2026-12-17).
+ * Follow while it fishes (Chris, 2026-12-18): a bot with the buff on ignores Follow (Unbot's "nc +follow,-stay" and "co -stay", stock "follow", party or whisper): trigger "tofu fishing hold" puts the stay strategy back where it stands, and the multiplier zeroes stock "follow" and "follow chat shortcut" so it never takes a step. A bot that did not start fishing (no buff) follows as before, so Follow gathers only the idle ones. "stop fishing", then Follow, brings a fishing bot along.
  * Trigger "tofu fishing restore" puts the stored weapons back by itself when the bot is in combat, or when the buff is gone and the bot no longer holds the stay strategy (stock "follow", or Unbot's Follow "nc +follow,-stay", replaced it). Multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon while weapons are stored, and, while the bot is out of combat with weapons stored, keeps it out of fights and in place: no assist, attack, or spell cast (heals and buffs included) and no walking off to loot, eat, drink, or reach a target, while every chat command still runs (a commanded "attack" too). Before 2026-12-17 the bot went stock "passive" instead, which also dropped every chat command but follow and stay ones, "stop fishing" included.
  *
  * No playerbots file is edited: the strategy "tofu fishing", its triggers, and its actions are registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Fishing.Enable is 1 at startup), and "+tofu fishing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it.
@@ -99,6 +100,9 @@ namespace
     std::string const RESUME = "tofu fishing resume";                         // fish again at its spot after a bags-full trip
     std::string const BAGS_FULL = "tofu fishing bags full";                   // the catch no longer fits while it holds its spot
     std::string const TRAIN = "tofu fishing train";                           // fish train: the loop (checks, trips, fishing)
+    std::string const HOLD = "tofu fishing hold";                             // a bot with the buff on lost stay (Follow): put it back where it stands
+    std::string const FOLLOW_ACTION = "follow";                               // stock: walks the bot to its formation spot by its master
+    std::string const FOLLOW_SHORTCUT = "follow chat shortcut";              // stock action of the chat command "follow"
     std::string const PARAM_TRAIN = "train";
     std::string const TRAIN_TOGGLE = "fishing training";                      // value "1" while fish train is on
     std::string const MULTIPLIER_NAME = "tofu fishing";
@@ -986,6 +990,12 @@ namespace
         return itr != followAsked.end() && getMSTimeDiff(itr->second, getMSTime()) <= FOLLOW_WINDOW_MS;
     }
 
+    void ForgetFollow(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(serviceLock);
+        followAsked.erase(guid);
+    }
+
     bool Elapsed(uint32 since, uint32 ms)
     {
         return since && getMSTimeDiff(since, getMSTime()) < ms;
@@ -1234,6 +1244,41 @@ namespace
         }
     };
 
+    // Active while the bot fishes (buff on) out of combat and has lost the stay strategy: Follow (Unbot's "nc +follow,-stay" and "co -stay") or a strategy reset.
+    class TofuFishingHoldTrigger : public Trigger
+    {
+    public:
+        TofuFishingHoldTrigger(PlayerbotAI* botAI) : Trigger(botAI, HOLD) {}
+
+        bool IsActive() override
+        {
+            return bot && bot->IsAlive() && !bot->IsInCombat() && bot->HasAura(SPELL_FISHING_BUFF) && !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
+        }
+    };
+
+    // Fishing bots ignore Follow (Chris, 2026-12-18): stay goes back on in both engines, held where it stands (it has not moved: the multiplier zeroes stock follow while the buff is on). Silent, so a group Follow does not make every fishing bot speak. Not the stock "stay chat shortcut": it calls PlayerbotAI::Reset and says "Staying".
+    class TofuFishingHoldAction : public Action
+    {
+    public:
+        TofuFishingHoldAction(PlayerbotAI* botAI) : Action(botAI, HOLD) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            botAI->ChangeStrategy("+stay,-follow", BOT_STATE_NON_COMBAT);
+            botAI->ChangeStrategy("+stay,-follow", BOT_STATE_COMBAT);
+            PositionMap& positions = context->GetValue<PositionMap&>("position")->Get();
+            for (char const* key : { "stay", "return" })
+            {
+                PositionInfo pos = positions[key];
+                pos.Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+                positions[key] = pos;
+            }
+            // fish train: this Follow does not end training.
+            ForgetFollow(bot->GetGUID());
+            return true;
+        }
+    };
+
     class TofuFishAction : public Action
     {
     public:
@@ -1300,8 +1345,24 @@ namespace
             SetResumePending(bot->GetGUID(), false);
             SetFullSaid(bot->GetGUID(), false);
 
-            // With no water in reach or no Auto-Fishing (class bots never learn it), nothing more happens.
-            return CastAutoFishing(bot);
+            // With no Auto-Fishing (class bots never learn it) or no water in reach, it says why and holds with the pole (Chris, 2026-12-18; silent before).
+            if (!bot->HasSpell(SPELL_AUTO_FISHING))
+            {
+                botAI->TellMaster("I can't use Auto-Fishing.");
+                return false;
+            }
+            if (!FaceWater(bot))
+            {
+                botAI->TellMaster("I see no water 10 to 20 yards from me.");
+                return false;
+            }
+            bot->StopMoving();
+            if (bot->CastSpell(bot, SPELL_AUTO_FISHING, false) != SPELL_CAST_OK)
+            {
+                botAI->TellMaster("Auto-Fishing would not start here.");
+                return false;
+            }
+            return true;
         }
     };
 
@@ -2058,6 +2119,9 @@ namespace
             // A fish train trip or walk to water: the stock stay strategy must not walk it back, stop it, or move its stay point while it is away.
             if ((name == "return to stay position" || name == "stay") && LoopTraveling(bot->GetGUID()))
                 return 0.0f;
+            // Fishing (buff on) out of combat: Follow moves only the bots that are not fishing (Chris, 2026-12-18); the hold trigger puts stay back.
+            if ((name == FOLLOW_ACTION || name == FOLLOW_SHORTCUT) && !bot->IsInCombat() && bot->HasAura(SPELL_FISHING_BUFF))
+                return 0.0f;
             if (!HasStoredGear(bot))
                 return 1.0f;
 
@@ -2090,6 +2154,7 @@ namespace
         {
             triggers.push_back(new TriggerNode(CMD_FISH, { NextAction(ACT_FISH, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_STOP, { NextAction(ACT_STOP, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(HOLD, { NextAction(HOLD, ACTION_EMERGENCY + 6.0f) }));
             triggers.push_back(new TriggerNode(RESTORE, { NextAction(RESTORE, ACTION_EMERGENCY + 5.0f) }));
             triggers.push_back(new TriggerNode(BAGS_FULL, { NextAction(BAGS_FULL, ACTION_MOVE + 10.0f) }));
             triggers.push_back(new TriggerNode(SERVICE, { NextAction(SERVICE, ACTION_MOVE + 9.0f) }));
@@ -2119,6 +2184,7 @@ namespace
         {
             creators[CMD_FISH] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_FISH); };
             creators[CMD_STOP] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP); };
+            creators[HOLD] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingHoldTrigger(botAI); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingRestoreTrigger(botAI); };
             creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingBagsFullTrigger(botAI); };
             creators[SERVICE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingServiceTrigger(botAI); };
@@ -2134,6 +2200,7 @@ namespace
         {
             creators[ACT_FISH] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishAction(botAI); };
             creators[ACT_STOP] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopFishingAction(botAI); };
+            creators[HOLD] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingHoldAction(botAI); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingRestoreAction(botAI); };
             creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingBagsFullAction(botAI); };
             creators[SERVICE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingServiceAction(botAI); };
@@ -2197,7 +2264,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, fish train, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow; vendor and guild bank within {} yards after fishing; fish train to 450 with a trainer, guild vault, and vendor within {} yards and water within {} yards).", static_cast<uint32>(settings.serviceRange), static_cast<uint32>(settings.trainRange), static_cast<uint32>(settings.waterRange));
+        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, fish train, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow, Follow ignored while the buff is on; vendor and guild bank within {} yards after fishing; fish train to 450 with a trainer, guild vault, and vendor within {} yards and water within {} yards).", static_cast<uint32>(settings.serviceRange), static_cast<uint32>(settings.trainRange), static_cast<uint32>(settings.waterRange));
     }
 
 private:
@@ -2237,7 +2304,8 @@ namespace
 
     void NoteFollowIfTraining(Player* target)
     {
-        if (target && TrainingOn(target))
+        // A bot fishing right now ignores Follow, so the command does not end its training.
+        if (target && TrainingOn(target) && !target->HasAura(SPELL_FISHING_BUFF))
             NoteFollow(target->GetGUID());
     }
 }
