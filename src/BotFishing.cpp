@@ -2,11 +2,10 @@
  * mod-tofubots-adjustments (Tofu Worldview): fishing for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
  * Whisper or party chat commands from the bot's master:
- * - "fish": when the bot is not fishing yet, it puts its weapons away and equips a fishing pole from its bags (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"; a bot already holding a pole stores "0:0", put its best weapons back), takes the stock Hold stance ("stay chat shortcut"), turns to the nearest water, and casts mod-autofish's Auto-Fishing (900020). Repeating it while the buff Fishing the Day Away... (900021) is on does nothing.
+ * - "fish": runs the fish train loop below without its rank steps and without the stop at 450 (toggle "fishing training" with value "fish"; Chris, 2026-12-18: fishers stood idle with the pole). It takes the stock Hold stance ("stay chat shortcut"); the loop puts its weapons away and equips a fishing pole from its bags (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"; a bot already holding a pole stores "0:0", put its best weapons back), walks to the nearest shore when no water is 10 to 20 yards away, casts mod-autofish's Auto-Fishing (900020) and casts it again whenever the buff Fishing the Day Away... (900021) ends, opens junk boxes, sells and banks below 2 free bag slots, and stops with "Stopped fishing: <reason>" and its weapons back on when a step cannot be done. Repeating it while the loop runs changes nothing.
  * - "fish train" (playerbots splits the whisper at its last space, so this is "fish" with the parameter "train"): trains Fishing to 450 hands off (toggle "fishing training"; Chris, 2026-12-18). One loop per bot checks, in order: Fishing and Auto-Fishing known, a pole, the next rank (to the nearest fishing trainer within Fishing.TrainRange; short of gold, to the nearest guild vault, else it asks its master), the bags (opens unlocked loot items such as junk boxes, then sells junk and deposits when fewer than 2 slots are free), and water (where it stands, its last spot, or the nearest shore within Fishing.WaterRange). Anything it cannot do ends training with the reason. Skill-ups and loot wake the loop at once. Follow ends it; plain "fish" leaves it on.
  * - "stop fishing": ends the buff and puts the stored weapons back; a bot still holding a pole afterwards (no record, weapons gone, or the pole was on before "fish") puts on its best weapons from its bags with the stock gear pick (EquipUpgradeAction). The stance is left as it is. Then, with a friendly vendor or a guild bank within Fishing.ServiceRange, it walks there, sells its junk and deposits its items by mod-autonomous-altbots' multibox rules (TofuAutonomousAlt::SellJunk and DepositToGuildBank), and the stay strategy brings it back.
- * - Bags full while it holds its spot with the pole (mod-autofish ended the buff): the same trip with the pole on, then back to its spot and fishing again (Chris, 2026-12-17).
- * While a fishing gear record exists, the sale and deposit (this trip, and mod-autonomous-altbots' own when the player opens a vendor or guild bank) skip the put-away weapons and every other weapon, shield, or off-hand item of common quality or better (TofuAutonomousAlt::SetHeldItemCheck; Chris, 2026-12-18: fishing bots had sold their weapons).
+ * While a fishing gear record exists, the sale and deposit (the loop's bag trips, the trip after stop fishing, and mod-autonomous-altbots' own when the player opens a vendor or guild bank) skip the put-away weapons and every other weapon, shield, or off-hand item of common quality or better (TofuAutonomousAlt::SetHeldItemCheck; Chris, 2026-12-18: fishing bots had sold their weapons).
  * Follow while it fishes (Chris, 2026-12-18): a bot with the buff on ignores Follow (Unbot's "nc +follow,-stay" and "co -stay", stock "follow", party or whisper): trigger "tofu fishing hold" puts the stay strategy back where it stands, and the multiplier zeroes stock "follow" and "follow chat shortcut" so it never takes a step. A bot that did not start fishing (no buff) follows as before, so Follow gathers only the idle ones. "stop fishing", then Follow, brings a fishing bot along.
  * Trigger "tofu fishing restore" puts the stored weapons back by itself when the bot is in combat, or when the buff is gone and the bot no longer holds the stay strategy (stock "follow", or Unbot's Follow "nc +follow,-stay", replaced it). Multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon while weapons are stored, and, while the bot is out of combat with weapons stored, keeps it out of fights and in place: no assist, attack, or spell cast (heals and buffs included) and no walking off to loot, eat, drink, or reach a target, while every chat command still runs (a commanded "attack" too). Before 2026-12-17 the bot went stock "passive" instead, which also dropped every chat command but follow and stay ones, "stop fishing" included.
  *
@@ -98,14 +97,13 @@ namespace
     std::string const ACT_STOP = "tofu stop fishing";
     std::string const RESTORE = "tofu fishing restore";
     std::string const SERVICE = "tofu fishing service";                       // walk to a vendor and a guild bank after fishing
-    std::string const RESUME = "tofu fishing resume";                         // fish again at its spot after a bags-full trip
-    std::string const BAGS_FULL = "tofu fishing bags full";                   // the catch no longer fits while it holds its spot
     std::string const TRAIN = "tofu fishing train";                           // fish train: the loop (checks, trips, fishing)
     std::string const HOLD = "tofu fishing hold";                             // a bot with the buff on lost stay (Follow): put it back where it stands
     std::string const FOLLOW_ACTION = "follow";                               // stock: walks the bot to its formation spot by its master
     std::string const FOLLOW_SHORTCUT = "follow chat shortcut";              // stock action of the chat command "follow"
     std::string const PARAM_TRAIN = "train";
-    std::string const TRAIN_TOGGLE = "fishing training";                      // value "1" while fish train is on
+    std::string const TRAIN_TOGGLE = "fishing training";                      // the fishing loop is on: value "1" for fish train, PLAIN_LOOP for plain fish
+    std::string const PLAIN_LOOP = "fish";                                     // TRAIN_TOGGLE value of plain fish (no rank steps, no stop at 450)
     std::string const MULTIPLIER_NAME = "tofu fishing";
     std::string const EQUIP_UPGRADES_ACTION = "equip upgrades packet action"; // stock: swaps in "better" gear now and then, which would take the pole off
     std::string const STAY_SHORTCUT = "stay chat shortcut";                   // stock "stay" whisper: Hold where it stands
@@ -124,13 +122,12 @@ namespace
     constexpr float WATER_SEARCH_STEP = 2.5f;
     constexpr int WATER_DIRECTIONS = 32;
     constexpr int32 RESTORE_INTERVAL_MS = 1000;
-    constexpr int32 SERVICE_CHECK_MS = 1000;           // bags-full check while holding with the pole
     constexpr uint32 SERVICE_BASE_MS = 30 * IN_MILLISECONDS;
     constexpr float SERVICE_WALK_SPEED = 7.0f;         // yards per second on foot, for the trip timeout
     constexpr uint32 BANK_RESULT_WAIT_MS = 5 * IN_MILLISECONDS;
-    constexpr float RESUME_DISTANCE = 2.0f;            // back within this of its stay point: fish again
+    constexpr float RESUME_DISTANCE = 2.0f;            // the fishing loop: within this of a spot counts as there
     constexpr uint32 LOOP_CHECK_MS = 5000;             // fish train: the loop checks this often without a skill-up or loot
-    constexpr uint32 BAG_MARGIN = 2;                   // fish train: fewer free bag slots than this starts the bag trip (a catch can be 2 items)
+    constexpr uint32 BAG_MARGIN = 2;                   // the fishing loop: fewer free bag slots than this starts the bag trip (a catch can be 2 items)
     constexpr uint32 FOLLOW_WINDOW_MS = 10000;         // fish train: losing stay this soon after a follow command from the master is Follow, else a strategy reset
     constexpr int SHORE_DIRECTIONS = 32;
     constexpr uint32 SHORE_MAX_WATER_POINTS = 64;      // water points tried per shore search
@@ -433,8 +430,7 @@ namespace
     // ---------------------------------------------------------------- after fishing: vendor and guild bank
 
     // A trip after fishing (Chris, 2026-12-17): sell junk at the nearest friendly vendor, then deposit at the nearest
-    // guild bank, each only when one is within Fishing.ServiceRange of where the bot stood. With refish (its bags filled
-    // while it held its spot) it goes back to its spot and fishes again.
+    // guild bank, each only when one is within Fishing.ServiceRange of where the bot stood (after stop fishing, and at 450).
     enum class ServicePhase
     {
         Vendor,
@@ -450,7 +446,6 @@ namespace
         uint32 startMs = 0;
         uint32 timeoutMs = 0;
         uint32 bankAskedMs = 0;
-        bool refish = false;
     };
 
     struct BankResult
@@ -465,8 +460,6 @@ namespace
     std::unordered_map<ObjectGuid, ServiceJob> serviceJobs;
     std::unordered_map<ObjectGuid, ObjectGuid> bankRequests;      // bot -> guild bank object, for the world thread
     std::unordered_map<ObjectGuid, BankResult> bankResults;       // bot -> what the deposit did
-    std::unordered_map<ObjectGuid, bool> resumePending;           // bot -> fish again once back at its spot
-    std::unordered_map<ObjectGuid, bool> fullSaid;                // bot -> already said its bags are full (no trip possible)
 
     std::optional<ServiceJob> GetServiceJob(ObjectGuid guid)
     {
@@ -497,21 +490,6 @@ namespace
         bankResults.erase(guid);
     }
 
-    bool IsResumePending(ObjectGuid guid)
-    {
-        std::lock_guard<std::mutex> guard(serviceLock);
-        return resumePending.count(guid) != 0;
-    }
-
-    void SetResumePending(ObjectGuid guid, bool pending)
-    {
-        std::lock_guard<std::mutex> guard(serviceLock);
-        if (pending)
-            resumePending[guid] = true;
-        else
-            resumePending.erase(guid);
-    }
-
     void ForgetTraining(ObjectGuid guid);
     bool LoopExists(ObjectGuid guid);
 
@@ -522,23 +500,6 @@ namespace
         serviceJobs.erase(guid);
         bankRequests.erase(guid);
         bankResults.erase(guid);
-        resumePending.erase(guid);
-        fullSaid.erase(guid);
-    }
-
-    bool FullSaid(ObjectGuid guid)
-    {
-        std::lock_guard<std::mutex> guard(serviceLock);
-        return fullSaid.count(guid) != 0;
-    }
-
-    void SetFullSaid(ObjectGuid guid, bool said)
-    {
-        std::lock_guard<std::mutex> guard(serviceLock);
-        if (said)
-            fullSaid[guid] = true;
-        else
-            fullSaid.erase(guid);
     }
 
     void QueueBankRequest(ObjectGuid bot, ObjectGuid bank)
@@ -606,7 +567,7 @@ namespace
     }
 
     // Starts the trip when a vendor or a guild bank is near. Returns false when neither is (nothing to do).
-    bool StartService(Player* bot, bool refish)
+    bool StartService(Player* bot)
     {
         if (settings.serviceRange <= 0.0f || HasServiceJob(bot->GetGUID()))
             return false;
@@ -621,7 +582,6 @@ namespace
         job.startMs = getMSTime();
         // There and back, twice the range on foot, plus slack.
         job.timeoutMs = SERVICE_BASE_MS + static_cast<uint32>(4.0f * settings.serviceRange / SERVICE_WALK_SPEED * IN_MILLISECONDS);
-        job.refish = refish;
         SetServiceJob(bot->GetGUID(), job);
         return true;
     }
@@ -660,14 +620,26 @@ namespace
 
     // ---------------------------------------------------------------- fish train: fish, learn each rank, stop at 450
 
-    bool TrainingOn(Player* bot)
+    // The fishing loop runs for fish train and, since plain fish uses it too (Chris, 2026-12-18), for plain fish; TRAIN_TOGGLE survives a relog and says which.
+    bool LoopOn(Player* bot)
     {
         return bot && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TRAIN_TOGGLE);
     }
 
-    void SetTraining(Player* bot, bool on)
+    // fish train (not plain fish): the loop learns each rank and stops at 450.
+    bool LoopTrains(Player* bot)
     {
-        TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TRAIN_TOGGLE, on);
+        return LoopOn(bot) && TofuBots::Toggles::GetValue(bot->GetGUID().GetCounter(), TRAIN_TOGGLE) != PLAIN_LOOP;
+    }
+
+    void SetLoopOn(Player* bot, bool train)
+    {
+        TofuBots::Toggles::SetValue(bot->GetGUID().GetCounter(), TRAIN_TOGGLE, train ? "1" : PLAIN_LOOP);
+    }
+
+    void SetLoopOff(Player* bot)
+    {
+        TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TRAIN_TOGGLE, false);
     }
 
     uint32 FishingSkill(Player* bot)
@@ -1300,8 +1272,8 @@ namespace
                 return false;
             if (bot->IsInCombat())
                 return true;
-            // fish train: the loop decides (Follow ends training and restores the weapons; a strategy reset puts stay back).
-            if (TrainingOn(bot))
+            // The fishing loop decides (Follow ends it and restores the weapons; a strategy reset puts stay back).
+            if (LoopOn(bot))
                 return false;
             return !bot->HasAura(SPELL_FISHING_BUFF) && !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
         }
@@ -1336,7 +1308,7 @@ namespace
                 pos.Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
                 positions[key] = pos;
             }
-            // fish train: this Follow does not end training.
+            // The fishing loop: this Follow does not end it.
             ForgetFollow(bot->GetGUID());
             return true;
         }
@@ -1359,73 +1331,45 @@ namespace
             }
 
             bool const train = param == PARAM_TRAIN;
-            if (train)
+            if (train && FishingSkill(bot) >= FISHING_MAX_SKILL)
             {
-                if (FishingSkill(bot) >= FISHING_MAX_SKILL)
-                    botAI->TellMaster("My Fishing is already at 450, so I will just fish.");
-                else
-                {
-                    // The loop does everything from here: checks, trips, and fishing. Every "fish train" starts it fresh at once.
-                    bool const wasOn = TrainingOn(bot);
-                    ForgetTraining(bot->GetGUID());
-                    DropServiceJob(bot->GetGUID());
-                    SetResumePending(bot->GetGUID(), false);
-                    SetFullSaid(bot->GetGUID(), false);
-                    SetTraining(bot, true);
-                    TrainLoop loop;
-                    SetLoop(bot->GetGUID(), loop);
-                    if (!wasOn)
-                        TrainSay(bot, botAI, "Training Fishing to 450: I will fish, learn each rank, keep my bags clear, and tell you if anything stops me.");
-                    if (!bot->IsInCombat())
-                        botAI->DoSpecificAction(STAY_SHORTCUT, Event(), true);
-                    return true;
-                }
+                botAI->TellMaster("My Fishing is already at 450, so I will just fish.");
             }
-            else if (TrainingOn(bot))
+            else if (train)
+            {
+                // The loop does everything from here: checks, trips, and fishing. Every "fish train" starts it fresh at once.
+                bool const wasTraining = LoopTrains(bot);
+                StartLoop(true);
+                if (!wasTraining)
+                    TrainSay(bot, botAI, "Training Fishing to 450: I will fish, learn each rank, keep my bags clear, and tell you if anything stops me.");
+                return true;
+            }
+            else if (LoopTrains(bot))
             {
                 botAI->TellMaster("I am training Fishing to 450. Whisper 'stop fishing' to end it.");
                 return true;
             }
 
-            // Already fishing: nothing to change, so clicking again never takes the pole off.
-            if (bot->HasAura(SPELL_FISHING_BUFF))
+            // Plain fish (since the loop took it over, Chris 2026-12-18): the same loop without the rank steps. Already on: clicking again changes nothing, so it never takes the pole off; it only checks again at once.
+            if (LoopOn(bot))
+            {
+                WakeLoop(bot->GetGUID());
                 return true;
-            if (bot->IsInCombat())
-                return false;
-
-            std::string text;
-            if (!EquipPole(bot, text))
-            {
-                botAI->TellMaster(text);
-                return false;
             }
-
-            // Hold where it stands (stock "stay"). The fishing multiplier keeps it out of fights while its weapons are stored.
-            botAI->DoSpecificAction(STAY_SHORTCUT, Event(), true);
-
-            // A trip after an earlier session is over: this one starts here.
-            DropServiceJob(bot->GetGUID());
-            SetResumePending(bot->GetGUID(), false);
-            SetFullSaid(bot->GetGUID(), false);
-
-            // With no Auto-Fishing (class bots never learn it) or no water in reach, it says why and holds with the pole (Chris, 2026-12-18; silent before).
-            if (!bot->HasSpell(SPELL_AUTO_FISHING))
-            {
-                botAI->TellMaster("I can't use Auto-Fishing.");
-                return false;
-            }
-            if (!FaceWater(bot))
-            {
-                botAI->TellMaster("I see no water 10 to 20 yards from me.");
-                return false;
-            }
-            bot->StopMoving();
-            if (bot->CastSpell(bot, SPELL_AUTO_FISHING, false) != SPELL_CAST_OK)
-            {
-                botAI->TellMaster("Auto-Fishing would not start here.");
-                return false;
-            }
+            StartLoop(false);
             return true;
+        }
+
+    private:
+        void StartLoop(bool train)
+        {
+            ForgetTraining(bot->GetGUID());
+            DropServiceJob(bot->GetGUID());
+            SetLoopOn(bot, train);
+            TrainLoop loop;
+            SetLoop(bot->GetGUID(), loop);
+            if (!bot->IsInCombat())
+                botAI->DoSpecificAction(STAY_SHORTCUT, Event(), true);
         }
     };
 
@@ -1441,18 +1385,16 @@ namespace
             if (bot->HasAura(SPELL_FISHING_BUFF))
                 bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
             bot->InterruptNonMeleeSpells(false);
-            SetResumePending(bot->GetGUID(), false);
-            SetFullSaid(bot->GetGUID(), false);
             DropServiceJob(bot->GetGUID());
             ForgetTraining(bot->GetGUID());
-            SetTraining(bot, false);
+            SetLoopOff(bot);
             // With nothing stored, a bot still holding a pole puts on its best weapons all the same.
             bool const holdingPole = IsFishingPole(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND));
             std::string const text = RestoreGear(bot, botAI, holdingPole);
             botAI->TellMaster(text.empty() ? "I am not fishing." : text);
             // Then sell and deposit when a vendor or guild bank is near (it walks back to its spot afterwards while on Hold).
             if (!bot->IsInCombat())
-                StartService(bot, false);
+                StartService(bot);
             return true;
         }
     };
@@ -1466,46 +1408,11 @@ namespace
         {
             if (bot->HasAura(SPELL_FISHING_BUFF))
                 bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
-            // A fight keeps fish train on: the loop goes on after it (the trigger leaves training bots out of combat to the loop).
+            // A fight keeps the fishing loop on: it goes on after it (the trigger leaves loop bots out of combat to the loop).
             std::string const text = RestoreGear(bot, botAI, false);
             if (!text.empty())
                 botAI->TellMaster(text);
             return !text.empty();
-        }
-    };
-
-    // Holding its spot with the pole, the buff gone, and no bag slot free: the catch no longer fits (mod-autofish ended
-    // the buff). Checked every SERVICE_CHECK_MS.
-    class TofuFishingBagsFullTrigger : public Trigger
-    {
-    public:
-        TofuFishingBagsFullTrigger(PlayerbotAI* botAI) : Trigger(botAI, BAGS_FULL, SERVICE_CHECK_MS) {}
-
-        bool IsActive() override
-        {
-            if (!bot || !bot->IsAlive() || bot->IsInCombat() || !HasStoredGear(bot) || bot->HasAura(SPELL_FISHING_BUFF))
-                return false;
-            if (!botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) || bot->GetFreeInventorySpace() > 0)
-                return false;
-            ObjectGuid const guid = bot->GetGUID();
-            return !TrainingOn(bot) && !HasServiceJob(guid) && !IsResumePending(guid) && !FullSaid(guid);
-        }
-    };
-
-    class TofuFishingBagsFullAction : public Action
-    {
-    public:
-        TofuFishingBagsFullAction(PlayerbotAI* botAI) : Action(botAI, BAGS_FULL) {}
-
-        bool Execute(Event /*event*/) override
-        {
-            if (!IsFishingBot(bot, botAI))
-                return false;
-            if (StartService(bot, true))
-                return true;
-            SetFullSaid(bot->GetGUID(), true);
-            botAI->TellMaster("My bags are full, and no vendor or guild bank is near.");
-            return true;
         }
     };
 
@@ -1536,7 +1443,6 @@ namespace
             if (!IsFishingBot(bot, botAI) || !bot->IsAlive() || !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
             {
                 DropServiceJob(bot->GetGUID());
-                SetResumePending(bot->GetGUID(), false);
                 return false;
             }
             if (getMSTimeDiff(job->startMs, getMSTime()) > job->timeoutMs)
@@ -1611,58 +1517,15 @@ namespace
             return true;
         }
 
-        bool Finish(ServiceJob const& job)
+        bool Finish(ServiceJob const& /*job*/)
         {
             DropServiceJob(bot->GetGUID());
-            if (job.refish)
-                SetResumePending(bot->GetGUID(), true);
             return true;
         }
     };
 
-    // After a bags-full trip: back at its stay point, out of combat and still holding with the pole, it fishes again.
-    class TofuFishingResumeTrigger : public Trigger
-    {
-    public:
-        TofuFishingResumeTrigger(PlayerbotAI* botAI) : Trigger(botAI, RESUME, SERVICE_CHECK_MS) {}
 
-        bool IsActive() override
-        {
-            return bot && bot->IsAlive() && !bot->IsInCombat() && !TrainingOn(bot) && IsResumePending(bot->GetGUID()) && !HasServiceJob(bot->GetGUID());
-        }
-    };
-
-    class TofuFishingResumeAction : public Action
-    {
-    public:
-        TofuFishingResumeAction(PlayerbotAI* botAI) : Action(botAI, RESUME) {}
-
-        bool Execute(Event /*event*/) override
-        {
-            ObjectGuid const guid = bot->GetGUID();
-            if (!IsFishingBot(bot, botAI) || !HasStoredGear(bot) || !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) || bot->HasAura(SPELL_FISHING_BUFF))
-            {
-                SetResumePending(guid, false);
-                return false;
-            }
-            PositionInfo stay = context->GetValue<PositionMap&>("position")->Get()["stay"];
-            if (stay.isSet() && bot->GetExactDist(stay.x, stay.y, stay.z) > RESUME_DISTANCE)
-                return false; // the stay strategy is still walking it back
-            if (bot->isMoving())
-                return false;
-            SetResumePending(guid, false);
-            if (bot->GetFreeInventorySpace() == 0)
-            {
-                SetFullSaid(guid, true);
-                botAI->TellMaster("My bags are still full.");
-                return true;
-            }
-            return CastAutoFishing(bot);
-        }
-    };
-
-
-    // fish train: every tick while training is on, out of combat (a fight pauses the loop; the restore trigger puts the weapons on for it).
+    // The fishing loop (fish and fish train): every tick while it is on, out of combat (a fight pauses the loop; the restore trigger puts the weapons on for it).
     class TofuFishingTrainTrigger : public Trigger
     {
     public:
@@ -1670,7 +1533,7 @@ namespace
 
         bool IsActive() override
         {
-            return bot && bot->IsAlive() && !bot->IsInCombat() && TrainingOn(bot) && IsFishingBot(bot, botAI);
+            return bot && bot->IsAlive() && !bot->IsInCombat() && LoopOn(bot) && IsFishingBot(bot, botAI);
         }
     };
 
@@ -1752,10 +1615,11 @@ namespace
             if (!HasPoleAnywhere(bot))
                 return Stop(loop, "I have no fishing pole.");
 
-            // 3. The next rank.
-            if (FishingSkill(bot) >= FISHING_MAX_SKILL)
+            // 3. The next rank (fish train only; plain fish skips it and fishes on at 450).
+            bool const trains = LoopTrains(bot);
+            if (trains && FishingSkill(bot) >= FISHING_MAX_SKILL)
                 return Finish();
-            if (RankMayBeReady(bot) && !Elapsed(loop.trainFailedMs, TRAIN_RETRY_MS))
+            if (trains && RankMayBeReady(bot) && !Elapsed(loop.trainFailedMs, TRAIN_RETRY_MS))
             {
                 std::optional<RankPlan> plan = PlanRank(bot, settings.trainRange);
                 if (!plan)
@@ -2149,7 +2013,8 @@ namespace
         // Ends training with the reason: fishing stops, the weapons go back on, and the bot stays where it is (or follows, when Follow ended it).
         bool Stop(TrainLoop const& /*loop*/, std::string const& reason)
         {
-            SetTraining(bot, false);
+            bool const trained = LoopTrains(bot);
+            SetLoopOff(bot);
             ForgetTraining(bot->GetGUID());
             if (bot->HasAura(SPELL_FISHING_BUFF))
                 bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
@@ -2158,7 +2023,7 @@ namespace
             RestoreGear(bot, botAI, holdingPole);
             if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
                 HoldHere(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-            TrainSay(bot, botAI, "Stopped training Fishing: " + reason);
+            TrainSay(bot, botAI, (trained ? "Stopped training Fishing: " : "Stopped fishing: ") + reason);
             return true;
         }
 
@@ -2166,7 +2031,7 @@ namespace
         bool Finish()
         {
             TrainSay(bot, botAI, "Fishing is at 450. I am done training.");
-            SetTraining(bot, false);
+            SetLoopOff(bot);
             ForgetTraining(bot->GetGUID());
             if (bot->HasAura(SPELL_FISHING_BUFF))
                 bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
@@ -2174,7 +2039,7 @@ namespace
             std::string const text = RestoreGear(bot, botAI, true);
             if (!text.empty())
                 botAI->TellMaster(text);
-            StartService(bot, false);
+            StartService(bot);
             return true;
         }
     };
@@ -2230,9 +2095,7 @@ namespace
             triggers.push_back(new TriggerNode(CMD_STOP, { NextAction(ACT_STOP, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(HOLD, { NextAction(HOLD, ACTION_EMERGENCY + 6.0f) }));
             triggers.push_back(new TriggerNode(RESTORE, { NextAction(RESTORE, ACTION_EMERGENCY + 5.0f) }));
-            triggers.push_back(new TriggerNode(BAGS_FULL, { NextAction(BAGS_FULL, ACTION_MOVE + 10.0f) }));
             triggers.push_back(new TriggerNode(SERVICE, { NextAction(SERVICE, ACTION_MOVE + 9.0f) }));
-            triggers.push_back(new TriggerNode(RESUME, { NextAction(RESUME, ACTION_MOVE + 8.0f) }));
             triggers.push_back(new TriggerNode(TRAIN, { NextAction(TRAIN, ACTION_MOVE + 9.0f) }));
         }
 
@@ -2260,9 +2123,7 @@ namespace
             creators[CMD_STOP] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP); };
             creators[HOLD] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingHoldTrigger(botAI); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingRestoreTrigger(botAI); };
-            creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingBagsFullTrigger(botAI); };
             creators[SERVICE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingServiceTrigger(botAI); };
-            creators[RESUME] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingResumeTrigger(botAI); };
             creators[TRAIN] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingTrainTrigger(botAI); };
         }
     };
@@ -2276,9 +2137,7 @@ namespace
             creators[ACT_STOP] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopFishingAction(botAI); };
             creators[HOLD] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingHoldAction(botAI); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingRestoreAction(botAI); };
-            creators[BAGS_FULL] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingBagsFullAction(botAI); };
             creators[SERVICE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingServiceAction(botAI); };
-            creators[RESUME] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingResumeAction(botAI); };
             creators[TRAIN] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingTrainAction(botAI); };
         }
     };
@@ -2340,7 +2199,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, fish train, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow, Follow ignored while the buff is on; vendor and guild bank within {} yards after fishing, put-away weapons never sold or deposited; fish train to 450 with a trainer, guild vault, and vendor within {} yards and water within {} yards).", static_cast<uint32>(settings.serviceRange), static_cast<uint32>(settings.trainRange), static_cast<uint32>(settings.waterRange));
+        LOG_INFO("module", "TofuBotsAdjustments: bot fishing enabled (fish, fish train, stop fishing; Hold while fishing, out of fights but answering commands, weapons back on combat or follow, Follow ignored while the buff is on; vendor and guild bank within {} yards after stop fishing, put-away weapons never sold or deposited; fish and fish train as one loop with a guild vault and vendor (and for fish train a trainer, to 450) within {} yards and water within {} yards).", static_cast<uint32>(settings.serviceRange), static_cast<uint32>(settings.trainRange), static_cast<uint32>(settings.waterRange));
     }
 
 private:
@@ -2381,7 +2240,7 @@ namespace
     void NoteFollowIfTraining(Player* target)
     {
         // A bot fishing right now ignores Follow, so the command does not end its training.
-        if (target && TrainingOn(target) && !target->HasAura(SPELL_FISHING_BUFF))
+        if (target && LoopOn(target) && !target->HasAura(SPELL_FISHING_BUFF))
             NoteFollow(target->GetGUID());
     }
 }
@@ -2400,18 +2259,18 @@ public:
     // fish train: a Fishing skill-up wakes the loop (the next rank may be ready).
     void OnPlayerUpdateSkill(Player* player, uint32 skillId, uint32 /*value*/, uint32 /*max*/, uint32 /*step*/, uint32 /*newValue*/) override
     {
-        if (player && skillId == SKILL_FISHING && TrainingOn(player))
+        if (player && skillId == SKILL_FISHING && LoopOn(player))
             WakeLoop(player->GetGUID());
     }
 
-    // fish train: every looted item wakes the loop (the bags, and items to open).
+    // The fishing loop: every looted item wakes it (the bags, and items to open).
     void OnPlayerLootItem(Player* player, Item* /*item*/, uint32 /*count*/, ObjectGuid /*lootguid*/) override
     {
-        if (player && TrainingOn(player))
+        if (player && LoopOn(player))
             WakeLoop(player->GetGUID());
     }
 
-    // Follow commands from the master end fish train; the loop tells them from a strategy reset by this note. Never blocks the message.
+    // Follow commands from the master end the fishing loop; the loop tells them from a strategy reset by this note. Never blocks the message.
     bool OnPlayerCanUseChat(Player* /*player*/, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
     {
         if (settings.enable && receiver && IsFollowCommand(msg))
