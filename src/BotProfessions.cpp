@@ -518,6 +518,18 @@ namespace
             }
         }
 
+        // Recipes no trainer teaches because the character gets them with the profession or at a skill value (SkillLineAbility AcquireMethod 1 or 2: Delicate Copper Wire, Rough Stone Statue, Smelt Copper, and the like). They have no trainer offer, so the planner uses them only when the bot knows them (LearnCost 0).
+        for (uint32 i = 0; i < sSkillLineAbilityStore.GetNumRows(); ++i)
+        {
+            SkillLineAbilityEntry const* ability = sSkillLineAbilityStore.LookupEntry(i);
+            if (!ability || (ability->AcquireMethod != SKILL_LINE_ABILITY_LEARNED_ON_SKILL_LEARN && ability->AcquireMethod != SKILL_LINE_ABILITY_LEARNED_ON_SKILL_VALUE))
+                continue;
+            SkillLineEntry const* line = sSkillLineStore.LookupEntry(ability->SkillLine);
+            if (!line || (line->categoryId != SKILL_CATEGORY_PROFESSION && line->categoryId != SKILL_CATEGORY_SECONDARY))
+                continue;
+            RecipeFor(ability->Spell);
+        }
+
         // Hub objects: guild vaults and spell focus objects (forge, anvil, and the rest).
         for (auto const& [spawnId, data] : sObjectMgr->GetAllGOData())
         {
@@ -997,30 +1009,61 @@ namespace
                 }
                 if (!casts || reach <= skill)
                     continue;
+                // Missing reagents: what the bags and tabs hold counts once (a local copy), vendor items are bought, and an intermediate the bot makes itself in this profession (a recipe it knows, or can learn now at the hub, with one reagent: Delicate Copper Wire from Copper Bar) is asked for as that reagent, two levels deep. A reagent made by a known recipe of another profession (smelting) gets the "(or <n> <source>)" alternative.
                 std::vector<Need> needs;
                 uint32 missing = 0;
-                for (auto const& [reagent, perCast] : recipe.reagents)
+                std::unordered_map<uint32, uint32> stock;
+                std::function<void(uint32, uint32, uint32)> addNeed = [&](uint32 item, uint32 wanted, uint32 depth)
                 {
-                    uint32 const wanted = perCast * casts;
-                    if (idx.vendorItems.count(reagent))
-                        continue;
-                    uint32 const have = Have(reagent);
-                    if (have >= wanted)
-                        continue;
-                    Need need{ reagent, wanted - have, 0, 0 };
-                    if (auto producers = idx.producers.find(reagent); producers != idx.producers.end())
+                    if (idx.vendorItems.count(item))
+                        return;
+                    auto stockItr = stock.find(item);
+                    if (stockItr == stock.end())
+                        stockItr = stock.emplace(item, Have(item)).first;
+                    uint32 const used = std::min(stockItr->second, wanted);
+                    stockItr->second -= used;
+                    uint32 const left = wanted - used;
+                    if (!left)
+                        return;
+                    Recipe const* own = nullptr;
+                    Recipe const* other = nullptr;
+                    if (auto producers = idx.producers.find(item); producers != idx.producers.end())
                         for (uint32 producer : producers->second)
                         {
                             Recipe const& made = idx.recipes.at(producer);
-                            if (made.reagents.size() != 1 || (!bot->HasSpell(producer) && made.skill != profession.skill))
+                            if (made.reagents.size() != 1 || !made.createCount)
                                 continue;
-                            need.altItem = made.reagents[0].first;
-                            need.altCount = (need.count + made.createCount - 1) / made.createCount * made.reagents[0].second;
-                            break;
+                            if (made.skill == profession.skill && depth < MAX_RESOLVE_DEPTH && skill >= made.minSkill)
+                            {
+                                std::vector<Step> learnScratch;
+                                std::unordered_set<uint32> const keepKnown = known;
+                                bool const canMake = LearnCost(made, learnScratch) < INF;
+                                known = keepKnown;
+                                if (canMake && !own)
+                                    own = &made;
+                            }
+                            else if (made.skill != profession.skill && bot->HasSpell(producer) && !other)
+                                other = &made;
                         }
-                    missing += need.count;
-                    needs.push_back(need);
-                }
+                    if (own)
+                    {
+                        uint32 const casts = (left + own->createCount - 1) / own->createCount;
+                        addNeed(own->reagents[0].first, casts * own->reagents[0].second, depth + 1);
+                        return;
+                    }
+                    auto entry = std::find_if(needs.begin(), needs.end(), [item](Need const& n) { return n.item == item; });
+                    if (entry == needs.end())
+                        entry = needs.insert(needs.end(), Need{ item, 0, 0, 0 });
+                    entry->count += left;
+                    if (other)
+                    {
+                        entry->altItem = other->reagents[0].first;
+                        entry->altCount = (entry->count + other->createCount - 1) / other->createCount * other->reagents[0].second;
+                    }
+                    missing += left;
+                };
+                for (auto const& [reagent, perCast] : recipe.reagents)
+                    addNeed(reagent, perCast * casts, 0);
                 for (uint32 totem : recipe.totems)
                     if (!HasTotem(totem) && !Have(totem) && !idx.vendorItems.count(totem))
                     {
