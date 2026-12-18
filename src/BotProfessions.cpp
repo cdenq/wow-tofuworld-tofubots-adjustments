@@ -1189,6 +1189,65 @@ namespace
             return "I need " + list + " to go on with " + SkillName(profession.skill) + " from " + std::to_string(skill) + " to " + std::to_string(best.reach) + (info ? " (" + ChatHelper::FormatSpell(info) + ")" : "") + ".";
         }
 
+        // When nothing can raise the skill (no trainer recipe, no usable recipe item, no materials list): which recipe item to bring. Names the recipe item in the bags or tabs that its skill requirement blocks (the lowest requirement), and up to two recipe items of this profession the bot could learn now and use at the hub (latest gray first). Returns "" when no recipe item could help. Call on a fresh Planner.
+        std::string RecipeHint() const
+        {
+            uint32 blocked = 0;
+            uint32 blockedRank = 0;
+            auto scan = [&](std::unordered_map<uint32, uint32> const& from)
+            {
+                for (auto const& [item, count] : from)
+                {
+                    auto book = idx.bookSpell.find(item);
+                    if (!count || book == idx.bookSpell.end())
+                        continue;
+                    Recipe const& recipe = idx.recipes.at(book->second);
+                    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+                    if (!proto || recipe.skill != profession.skill || Knows(recipe.spell) || proto->RequiredSkillRank <= skill)
+                        continue;
+                    if (!blocked || proto->RequiredSkillRank < blockedRank)
+                    {
+                        blocked = item;
+                        blockedRank = proto->RequiredSkillRank;
+                    }
+                }
+            };
+            scan(inv.bags);
+            scan(inv.bank);
+
+            std::vector<std::pair<uint32, uint32>> examples; // (gray, recipe item)
+            std::unordered_set<uint32> spells;
+            for (auto const& [item, spell] : idx.bookSpell)
+            {
+                Recipe const& recipe = idx.recipes.at(spell);
+                if (recipe.skill != profession.skill || Knows(recipe.spell) || skill >= recipe.gray || !Usable(recipe, false, true))
+                    continue;
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+                if (!proto || (proto->RequiredSkill && proto->RequiredSkill != profession.skill) || proto->RequiredSkillRank > skill || proto->RequiredLevel > bot->GetLevel())
+                    continue;
+                if (proto->RequiredSpell && !bot->HasSpell(proto->RequiredSpell))
+                    continue;
+                examples.emplace_back(recipe.gray, item);
+            }
+            std::sort(examples.begin(), examples.end(), [](auto const& a, auto const& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+            std::string names;
+            uint32 shown = 0;
+            for (auto const& [gray, item] : examples)
+            {
+                if (shown == 2 || !spells.insert(idx.bookSpell.at(item)).second)
+                    continue;
+                names += (shown ? " or " : "") + ChatHelper::FormatItem(sObjectMgr->GetItemTemplate(item));
+                ++shown;
+            }
+            if (!shown)
+                return "";
+            std::string const name = SkillName(profession.skill);
+            std::string const at = std::to_string(skill);
+            if (blocked)
+                return ChatHelper::FormatItem(sObjectMgr->GetItemTemplate(blocked)) + " needs " + name + " " + std::to_string(blockedRank) + " and I am at " + at + ", and no trainer recipe raises " + name + " past " + at + ". I need a recipe for " + at + " to " + std::to_string(blockedRank) + ", for example " + names + ".";
+            return "No trainer recipe raises " + name + " past " + at + ". I need a " + name + " recipe I can learn at " + at + ", for example " + names + ".";
+        }
+
         void Run()
         {
             uint32 const target = profession.target;
@@ -2241,7 +2300,15 @@ namespace
                     lister.skipBooks = job.badBooks;
                     std::string list = lister.ShoppingList();
                     if (list.empty())
-                        return Stop(job, plan.stopReason);
+                    {
+                        // No materials would help: a recipe item might (Chris, 2026-12-18). Ask for one and wait; the 30 s recheck reads the tabs again.
+                        Planner hinter(bot, *job.profession, inv);
+                        hinter.skipBooks = job.badBooks;
+                        std::string const hint = hinter.RecipeHint();
+                        if (hint.empty())
+                            return Stop(job, plan.stopReason);
+                        return Wait(job, hint + " Put one in guild bank tab " + TabsText(" or ") + " or trade it to me, and I will go on.");
+                    }
                     return Wait(job, list + " Put them in guild bank tab " + TabsText(" or ") + " or trade them to me, and I will go on.");
                 }
                 return Stop(job, plan.stopReason.empty() ? "I found no way to raise " + Name(job) : plan.stopReason);

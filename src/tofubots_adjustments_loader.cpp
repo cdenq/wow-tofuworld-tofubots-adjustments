@@ -20,6 +20,7 @@ void AddSC_tofubots_professions();
 void AddSC_tofubots_harvest();
 void AddSC_tofubots_passive();
 void AddSC_tofubots_skills();
+void AddSC_tofubots_strategy_sync();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -41,4 +42,5 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_harvest();
     AddSC_tofubots_passive();
     AddSC_tofubots_skills();
+    AddSC_tofubots_strategy_sync();
 }
