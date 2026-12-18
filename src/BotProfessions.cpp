@@ -2,7 +2,7 @@
  * mod-tofubots-adjustments (Tofu Worldview): "train <profession>" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
  * At the GM Island guild hub (the hub point and radius of mod-autonomous-altbots' AutonomousAltBots.Hub.* keys), the bot levels one crafting profession from its skill to that profession's target (TARGETS: the skill its profession bonus needs, and the Cooking and Jewelcrafting dailies), as a player would, in a hands-off loop that keeps going until the target:
- *  1. It reads its bags and the guild bank tabs in Professions.GuildBankTabs (1 and 2) and plans the cheapest path: at each skill it picks the recipe with the lowest gold cost per expected skill point, counting reagents in its bags or those tabs as free (ties go to fewer casts, then to the recipe whose scarcest reagent is most plentiful there), vendor reagents at the hub vendors' price, intermediates as recipes of their own, and dust, essences, shards, gems, and pigments from disenchanting, prospecting, or milling items in those tabs (expected yields from the loot tables). It trains only the ranks and recipes the path uses, plus the profession's bonus recipes (BONUS). It learns recipes only from hub trainers and never uses recipe items (manuals, patterns, plans). Skill gain: the live SkillGain.Crafting points per skill-up, and the SkillChance bands as the four-band core patch 0002 uses them (Orange and Yellow below the yellow-gray midpoint, Green from it to gray, Grey at gray).
+ *  1. It reads its bags and the guild bank tabs in Professions.GuildBankTabs (1 and 2) and plans the cheapest path: at each skill it picks the recipe with the lowest gold cost per expected skill point, counting reagents in its bags or those tabs as free (ties go to fewer casts, then to the recipe whose scarcest reagent is most plentiful there), vendor reagents at the hub vendors' price, intermediates as recipes of their own, and dust, essences, shards, gems, and pigments from disenchanting, prospecting, or milling items in those tabs (expected yields from the loot tables). It trains only the ranks and recipes the path uses, plus the profession's bonus recipes (BONUS). It learns recipes from hub trainers; only when no trainer or known recipe can raise the skill at all does it learn one from a recipe item (pattern, plan, manual, formula, design) in its bags or those tabs, the one that stays useful longest. It never buys recipes from vendors. Skill gain: the live SkillGain.Crafting points per skill-up, and the SkillChance bands as the four-band core patch 0002 uses them (Orange and Yellow below the yellow-gray midpoint, Green from it to gray, Grey at gray).
  *  2. It walks to a guild vault and takes exactly the planned items and the gold the plan costs beyond what it carries, then to the vendors, trainers, and crafting stations of the hub (forge, anvil, and the other spell focus objects), and crafts. Enchanting enchants its own equipped gear (overwriting enchants). After each plan it deposits back into those tabs everything it crafted, what is left of what it withdrew, and the unused part of the gold it withdrew (it keeps its own gold and its tools), then plans again.
  *  3. When nothing can be made, it names what to bring for the next stretch (Planner::ShoppingList: the recipe needing the fewest missing items per skill point) and waits; when the gold is short (its own plus the guild bank's), it names the shortfall and waits. A wait ends when its bags or gold change (a trade) or every MATERIAL_RECHECK_MS (the tabs). Each line is said once.
  *  4. It stops, saying why, only on 'train stop', a follow command from its master, a rank its level cannot train, no hub trainer for the next rank, MAX_STUCK plans in a row that raised nothing, or the target. Leaving the hub pauses it; a relog or restart picks it up again (toggle TOGGLE, value the profession).
@@ -269,6 +269,7 @@ namespace
         std::vector<uint32> totemCategories;
         uint32 focus = 0;
         std::optional<TrainerOffer> trainer; // cheapest hub trainer that teaches it
+        std::vector<uint32> books;           // recipe items that teach it (patterns, plans, manuals, formulas, designs)
     };
 
     struct Yield
@@ -291,6 +292,7 @@ namespace
         std::unordered_map<uint32, Recipe> recipes;                        // recipe spell -> recipe
         std::unordered_map<uint32, std::vector<uint32>> producers;         // item -> recipe spells creating it
         std::unordered_map<uint32, std::vector<std::pair<uint32, Yield>>> sources; // result item -> (source item, yield)
+        std::unordered_map<uint32, uint32> bookSpell;                      // recipe item -> recipe spell it teaches
     };
 
     std::once_flag indexOnce;
@@ -548,6 +550,20 @@ namespace
                 idx.foci[goInfo->spellFocus.focusId].push_back(spot);
         }
 
+        // Every recipe item: the recipe it teaches (a recipe class item's spell other than the learning spells 483 and 55884). Used only when no trainer recipe can raise the skill (Planner::Run, second pass).
+        for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
+        {
+            if (proto.Class != ITEM_CLASS_RECIPE)
+                continue;
+            for (auto const& spell : proto.Spells)
+                if (spell.SpellId > 0 && spell.SpellId != 483 && spell.SpellId != 55884)
+                    if (Recipe* recipe = RecipeFor(static_cast<uint32>(spell.SpellId)))
+                    {
+                        recipe->books.push_back(entry);
+                        idx.bookSpell[entry] = recipe->spell;
+                    }
+        }
+
         // Disenchanting, prospecting, and milling: expected results per cast.
         std::unordered_map<uint32, LootRows> const references = LoadLoot("reference_loot_template");
         std::unordered_map<uint32, LootRows> const disenchant = LoadLoot("disenchant_loot_template");
@@ -624,6 +640,7 @@ namespace
         Rank,    // train a rank at a trainer
         Learn,   // train a recipe at a trainer
         Bonus,   // train a bonus recipe at a trainer
+        UseBook, // learn a recipe from a recipe item (bags or guild bank)
         Process, // disenchant, prospect, or mill
         Craft,   // craft (or enchant) a recipe
     };
@@ -632,7 +649,7 @@ namespace
     {
         StepKind kind;
         uint32 spell = 0;      // recipe, rank, or processing spell
-        uint32 item = 0;       // Process: source item
+        uint32 item = 0;       // Process: source item; UseBook: recipe item
         uint32 times = 0;      // casts
         uint32 untilSkill = 0; // Craft: stop once the skill reaches this (0: intermediate, cast `times`)
         TrainerOffer offer{};  // Rank, Learn, Bonus
@@ -664,6 +681,7 @@ namespace
         Inventory inv;
         std::unordered_set<uint32> known;
         std::unordered_set<uint32> toolCategories; // totem categories the bot already has
+        std::set<uint32> skipBooks;                // recipe items that failed to teach this job
         uint32 skill;
         uint32 maxSkill;
         Plan plan;
@@ -882,8 +900,32 @@ namespace
             return cost;
         }
 
-        // Gold to learn the recipe now at a hub trainer (0 when known), INF when no hub trainer teaches it at this skill and level.
-        double LearnCost(Recipe const& recipe, std::vector<Step>& steps)
+        // A recipe item of this recipe the bot can use now (its skill and level requirements), bags first, then the tabs; 0 for none.
+        uint32 BookFor(Recipe const& recipe, bool& fromBank) const
+        {
+            for (int pass = 0; pass < 2; ++pass)
+                for (uint32 book : recipe.books)
+                {
+                    if (skipBooks.count(book))
+                        continue;
+                    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(book);
+                    if (!proto || (proto->RequiredSkill && proto->RequiredSkill != profession.skill) || proto->RequiredSkillRank > skill || proto->RequiredLevel > bot->GetLevel())
+                        continue;
+                    if (proto->RequiredSpell && !bot->HasSpell(proto->RequiredSpell))
+                        continue; // a specialization recipe
+                    std::unordered_map<uint32, uint32> const& from = pass ? inv.bank : inv.bags;
+                    auto itr = from.find(book);
+                    if (itr != from.end() && itr->second)
+                    {
+                        fromBank = pass == 1;
+                        return book;
+                    }
+                }
+            return 0;
+        }
+
+        // Gold to learn the recipe now (0 when known), INF when it cannot be learned at this skill and level. With books (the second pass): a recipe no hub trainer teaches now may come from a recipe item in the bags or tabs, added to withdraw when it is in the tabs.
+        double LearnCost(Recipe const& recipe, std::vector<Step>& steps, std::map<uint32, uint32>* books = nullptr)
         {
             if (Knows(recipe.spell))
                 return 0.0;
@@ -900,16 +942,29 @@ namespace
                     return recipe.trainer->cost;
                 }
             }
+            if (books && recipe.skill == profession.skill)
+            {
+                bool fromBank = false;
+                if (uint32 const book = BookFor(recipe, fromBank))
+                {
+                    Take(fromBank ? inv.bank : inv.bags, book, 1);
+                    if (fromBank)
+                        (*books)[book] += 1;
+                    known.insert(recipe.spell);
+                    steps.push_back({ StepKind::UseBook, recipe.spell, book, 1, 0, {} });
+                    return 0.0;
+                }
+            }
             return INF;
         }
 
         // Could this recipe be cast at the hub now (skill, station, enchant target)?
-        bool Usable(Recipe const& recipe, bool intermediate) const
+        bool Usable(Recipe const& recipe, bool intermediate, bool viaBook = false) const
         {
             if (recipe.skill != profession.skill && !bot->HasSpell(recipe.spell))
                 return false; // other professions only for recipes it already knows (smelting)
             uint32 const ownSkill = recipe.skill == profession.skill ? skill : bot->GetSkillValue(recipe.skill);
-            uint32 const needed = std::max(recipe.minSkill, recipe.trainer && !Knows(recipe.spell) ? recipe.trainer->reqSkill : 0u);
+            uint32 const needed = std::max(recipe.minSkill, !viaBook && recipe.trainer && !Knows(recipe.spell) ? recipe.trainer->reqSkill : 0u);
             if (ownSkill < needed)
                 return false;
             if (!intermediate && ownSkill >= recipe.gray)
@@ -989,120 +1044,132 @@ namespace
             auto skillRecipes = idx.recipesBySkill.find(profession.skill);
             if (skillRecipes == idx.recipesBySkill.end() || skill >= cap)
                 return "";
-            for (uint32 spell : skillRecipes->second)
+            // Trainer recipes (and known ones) first; recipe items from the bags and tabs only when no trainer or known recipe fits at all (as Run).
+            bool trainerPossible = false;
+            for (bool const books : { false, true })
             {
-                Recipe const& recipe = idx.recipes.at(spell);
-                if (!Usable(recipe, false))
-                    continue;
-                std::vector<Step> scratch;
-                std::unordered_set<uint32> const savedKnown = known;
-                double const learn = LearnCost(recipe, scratch);
-                known = savedKnown;
-                if (learn == INF)
-                    continue;
-                uint32 const stop = std::min(recipe.gray, cap);
-                uint32 casts = 0;
-                uint32 reach = skill;
-                while (reach < stop)
+                if (best.spell || (books && trainerPossible))
+                    break;
+                for (uint32 spell : skillRecipes->second)
                 {
-                    double const chance = Chance(model, recipe, reach);
-                    if (chance <= 0.0)
-                        break;
-                    casts += static_cast<uint32>(std::ceil(1.0 / chance));
-                    reach = std::min(stop, reach + model.step);
-                }
-                if (!casts || reach <= skill)
-                    continue;
-                // Missing reagents: what the bags and tabs hold counts once (a local copy), vendor items are bought, and an intermediate the bot makes itself in this profession (a recipe it knows, or can learn now at the hub, with one reagent: Delicate Copper Wire from Copper Bar) is asked for as that reagent, two levels deep. A reagent made by a known recipe of another profession (smelting) gets the "(or <n> <source>)" alternative.
-                std::vector<Need> needs;
-                uint32 missing = 0;
-                std::unordered_map<uint32, uint32> stock;
-                std::function<void(uint32, uint32, uint32)> addNeed = [&](uint32 item, uint32 wanted, uint32 depth)
-                {
-                    if (idx.vendorItems.count(item))
-                        return;
-                    auto stockItr = stock.find(item);
-                    if (stockItr == stock.end())
-                        stockItr = stock.emplace(item, Have(item)).first;
-                    uint32 const used = std::min(stockItr->second, wanted);
-                    stockItr->second -= used;
-                    uint32 const left = wanted - used;
-                    if (!left)
-                        return;
-                    Recipe const* own = nullptr;
-                    Recipe const* other = nullptr;
-                    if (auto producers = idx.producers.find(item); producers != idx.producers.end())
-                        for (uint32 producer : producers->second)
-                        {
-                            Recipe const& made = idx.recipes.at(producer);
-                            if (made.reagents.size() != 1 || !made.createCount)
-                                continue;
-                            if (made.skill == profession.skill && depth < MAX_RESOLVE_DEPTH && skill >= made.minSkill)
+                    Recipe const& recipe = idx.recipes.at(spell);
+                    if (!Usable(recipe, false, books))
+                        continue;
+                    std::vector<Step> scratch;
+                    std::map<uint32, uint32> bookScratch;
+                    std::unordered_set<uint32> const savedKnown = known;
+                    Inventory const savedInv = inv;
+                    double const learn = LearnCost(recipe, scratch, books ? &bookScratch : nullptr);
+                    known = savedKnown;
+                    inv = savedInv;
+                    if (learn == INF)
+                        continue;
+                    if (!books)
+                        trainerPossible = true;
+                    uint32 const stop = std::min(recipe.gray, cap);
+                    uint32 casts = 0;
+                    uint32 reach = skill;
+                    while (reach < stop)
+                    {
+                        double const chance = Chance(model, recipe, reach);
+                        if (chance <= 0.0)
+                            break;
+                        casts += static_cast<uint32>(std::ceil(1.0 / chance));
+                        reach = std::min(stop, reach + model.step);
+                    }
+                    if (!casts || reach <= skill)
+                        continue;
+                    // Missing reagents: what the bags and tabs hold counts once (a local copy), vendor items are bought, and an intermediate the bot makes itself in this profession (a recipe it knows, or can learn now at the hub, with one reagent: Delicate Copper Wire from Copper Bar) is asked for as that reagent, two levels deep. A reagent made by a known recipe of another profession (smelting) gets the "(or <n> <source>)" alternative.
+                    std::vector<Need> needs;
+                    uint32 missing = 0;
+                    std::unordered_map<uint32, uint32> stock;
+                    std::function<void(uint32, uint32, uint32)> addNeed = [&](uint32 item, uint32 wanted, uint32 depth)
+                    {
+                        if (idx.vendorItems.count(item))
+                            return;
+                        auto stockItr = stock.find(item);
+                        if (stockItr == stock.end())
+                            stockItr = stock.emplace(item, Have(item)).first;
+                        uint32 const used = std::min(stockItr->second, wanted);
+                        stockItr->second -= used;
+                        uint32 const left = wanted - used;
+                        if (!left)
+                            return;
+                        Recipe const* own = nullptr;
+                        Recipe const* other = nullptr;
+                        if (auto producers = idx.producers.find(item); producers != idx.producers.end())
+                            for (uint32 producer : producers->second)
                             {
-                                std::vector<Step> learnScratch;
-                                std::unordered_set<uint32> const keepKnown = known;
-                                bool const canMake = LearnCost(made, learnScratch) < INF;
-                                known = keepKnown;
-                                if (canMake && !own)
-                                    own = &made;
+                                Recipe const& made = idx.recipes.at(producer);
+                                if (made.reagents.size() != 1 || !made.createCount)
+                                    continue;
+                                if (made.skill == profession.skill && depth < MAX_RESOLVE_DEPTH && skill >= made.minSkill)
+                                {
+                                    std::vector<Step> learnScratch;
+                                    std::unordered_set<uint32> const keepKnown = known;
+                                    bool const canMake = LearnCost(made, learnScratch) < INF;
+                                    known = keepKnown;
+                                    if (canMake && !own)
+                                        own = &made;
+                                }
+                                else if (made.skill != profession.skill && bot->HasSpell(producer) && !other)
+                                    other = &made;
                             }
-                            else if (made.skill != profession.skill && bot->HasSpell(producer) && !other)
-                                other = &made;
+                        if (own)
+                        {
+                            uint32 const casts = (left + own->createCount - 1) / own->createCount;
+                            addNeed(own->reagents[0].first, casts * own->reagents[0].second, depth + 1);
+                            return;
                         }
-                    if (own)
+                        auto entry = std::find_if(needs.begin(), needs.end(), [item](Need const& n) { return n.item == item; });
+                        if (entry == needs.end())
+                            entry = needs.insert(needs.end(), Need{ item, 0, 0, 0 });
+                        entry->count += left;
+                        if (other)
+                        {
+                            entry->altItem = other->reagents[0].first;
+                            entry->altCount = (entry->count + other->createCount - 1) / other->createCount * other->reagents[0].second;
+                        }
+                        missing += left;
+                    };
+                    for (auto const& [reagent, perCast] : recipe.reagents)
+                        addNeed(reagent, perCast * casts, 0);
+                    for (uint32 totem : recipe.totems)
+                        if (!HasTotem(totem) && !Have(totem) && !idx.vendorItems.count(totem))
+                        {
+                            needs.push_back({ totem, 1, 0, 0 });
+                            ++missing;
+                        }
+                    for (uint32 category : recipe.totemCategories)
                     {
-                        uint32 const casts = (left + own->createCount - 1) / own->createCount;
-                        addNeed(own->reagents[0].first, casts * own->reagents[0].second, depth + 1);
-                        return;
+                        if (HasCategory(category))
+                            continue;
+                        bool atHand = false;
+                        for (auto const& [item, offer] : idx.vendorItems)
+                            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item); proto && proto->TotemCategory == category)
+                                atHand = true;
+                        for (auto const& [item, count] : inv.bank)
+                            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item); count && proto && proto->TotemCategory == category)
+                                atHand = true;
+                        if (atHand)
+                            continue;
+                        if (uint32 const tool = ItemOfCategory(category))
+                        {
+                            needs.push_back({ tool, 1, 0, 0 });
+                            ++missing;
+                        }
                     }
-                    auto entry = std::find_if(needs.begin(), needs.end(), [item](Need const& n) { return n.item == item; });
-                    if (entry == needs.end())
-                        entry = needs.insert(needs.end(), Need{ item, 0, 0, 0 });
-                    entry->count += left;
-                    if (other)
+                    if (needs.empty())
+                        continue; // nothing is missing for it (another check, such as gold, keeps it out)
+                    double const perPoint = double(missing) / double(reach - skill);
+                    if (perPoint < best.perPoint - 1e-9 || (std::abs(perPoint - best.perPoint) <= 1e-9 && recipe.yellow < best.yellow))
                     {
-                        entry->altItem = other->reagents[0].first;
-                        entry->altCount = (entry->count + other->createCount - 1) / other->createCount * other->reagents[0].second;
+                        best.perPoint = perPoint;
+                        best.yellow = recipe.yellow;
+                        best.spell = spell;
+                        best.reach = reach;
+                        best.needs = needs;
                     }
-                    missing += left;
-                };
-                for (auto const& [reagent, perCast] : recipe.reagents)
-                    addNeed(reagent, perCast * casts, 0);
-                for (uint32 totem : recipe.totems)
-                    if (!HasTotem(totem) && !Have(totem) && !idx.vendorItems.count(totem))
-                    {
-                        needs.push_back({ totem, 1, 0, 0 });
-                        ++missing;
-                    }
-                for (uint32 category : recipe.totemCategories)
-                {
-                    if (HasCategory(category))
-                        continue;
-                    bool atHand = false;
-                    for (auto const& [item, offer] : idx.vendorItems)
-                        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item); proto && proto->TotemCategory == category)
-                            atHand = true;
-                    for (auto const& [item, count] : inv.bank)
-                        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item); count && proto && proto->TotemCategory == category)
-                            atHand = true;
-                    if (atHand)
-                        continue;
-                    if (uint32 const tool = ItemOfCategory(category))
-                    {
-                        needs.push_back({ tool, 1, 0, 0 });
-                        ++missing;
-                    }
-                }
-                if (needs.empty())
-                    continue; // nothing is missing for it (another check, such as gold, keeps it out)
-                double const perPoint = double(missing) / double(reach - skill);
-                if (perPoint < best.perPoint - 1e-9 || (std::abs(perPoint - best.perPoint) <= 1e-9 && recipe.yellow < best.yellow))
-                {
-                    best.perPoint = perPoint;
-                    best.yellow = recipe.yellow;
-                    best.spell = spell;
-                    best.reach = reach;
-                    best.needs = needs;
                 }
             }
             if (!best.spell)
@@ -1162,6 +1229,7 @@ namespace
                     uint32 free = 0;
                     double abundance = 0.0;
                     uint32 spell = 0;
+                    uint32 gray = 0;
                     uint32 casts = 0;
                     uint32 gain = 0;
                     std::vector<Step> steps;
@@ -1172,68 +1240,84 @@ namespace
                 auto skillRecipes = idx.recipesBySkill.find(profession.skill);
                 if (skillRecipes != idx.recipesBySkill.end())
                 {
-                    for (uint32 spell : skillRecipes->second)
+                    // Trainer recipes (and known ones) first; recipe items from the bags and tabs only when no trainer or known recipe could raise the skill at all, materials aside (Chris, 2026-12-18).
+                    bool trainerPossible = false;
+                    for (bool const books : { false, true })
                     {
-                        Recipe const& recipe = idx.recipes.at(spell);
-                        if (!Usable(recipe, false))
-                            continue;
-                        double const chance = Chance(model, recipe, skill);
-                        if (chance <= 0.0)
-                            continue;
-                        uint32 const gain = std::min(model.step, maxSkill - skill);
-                        uint32 const casts = static_cast<uint32>(std::ceil(1.0 / chance));
-                        // Abundance: how many times over the bags and tabs hold this recipe's reagents (the scarcest one counts).
-                        double abundance = recipe.reagents.empty() ? 0.0 : INF;
-                        for (auto const& [reagent, perCast] : recipe.reagents)
+                        if (best.spell || (books && trainerPossible))
+                            break;
+                        for (uint32 spell : skillRecipes->second)
                         {
-                            auto bagItr = inv.bags.find(reagent);
-                            auto bankItr = inv.bank.find(reagent);
-                            uint32 const have = (bagItr == inv.bags.end() ? 0 : bagItr->second) + (bankItr == inv.bank.end() ? 0 : bankItr->second);
-                            abundance = std::min(abundance, double(have) / double(perCast * casts));
-                        }
-                        Inventory const saved = inv;
-                        std::unordered_set<uint32> const savedKnown = known;
-                        std::unordered_set<uint32> const savedTools = toolCategories;
-                        std::vector<Step> steps;
-                        std::map<uint32, uint32> withdraw, buy;
-                        double gold = LearnCost(recipe, steps);
-                        uint32 free = 0;
-                        for (auto const& [reagent, perCast] : recipe.reagents)
-                        {
+                            Recipe const& recipe = idx.recipes.at(spell);
+                            if (!Usable(recipe, false, books))
+                                continue;
+                            double const chance = Chance(model, recipe, skill);
+                            if (chance <= 0.0)
+                                continue;
+                            uint32 const gain = std::min(model.step, maxSkill - skill);
+                            uint32 const casts = static_cast<uint32>(std::ceil(1.0 / chance));
+                            // Abundance: how many times over the bags and tabs hold this recipe's reagents (the scarcest one counts).
+                            double abundance = recipe.reagents.empty() ? 0.0 : INF;
+                            for (auto const& [reagent, perCast] : recipe.reagents)
+                            {
+                                auto bagItr = inv.bags.find(reagent);
+                                auto bankItr = inv.bank.find(reagent);
+                                uint32 const have = (bagItr == inv.bags.end() ? 0 : bagItr->second) + (bankItr == inv.bank.end() ? 0 : bankItr->second);
+                                abundance = std::min(abundance, double(have) / double(perCast * casts));
+                            }
+                            Inventory const saved = inv;
+                            std::unordered_set<uint32> const savedKnown = known;
+                            std::unordered_set<uint32> const savedTools = toolCategories;
+                            std::vector<Step> steps;
+                            std::map<uint32, uint32> withdraw, buy;
+                            double gold = LearnCost(recipe, steps, books ? &withdraw : nullptr);
+                            if (!books && gold < INF)
+                                trainerPossible = true;
+                            uint32 free = 0;
+                            for (auto const& [reagent, perCast] : recipe.reagents)
+                            {
+                                if (gold == INF)
+                                    break;
+                                uint32 const before = withdraw[reagent];
+                                auto bagItr = inv.bags.find(reagent);
+                                uint32 const inBags = bagItr == inv.bags.end() ? 0 : bagItr->second;
+                                gold += Resolve(reagent, perCast * casts, 0, steps, withdraw, buy);
+                                free += std::min(inBags, perCast * casts) + (withdraw[reagent] - before);
+                            }
+                            if (gold < INF)
+                                gold += Tools(recipe, 0, steps, withdraw, buy);
+                            Inventory const after = inv;
+                            inv = saved;
+                            known = savedKnown;
+                            toolCategories = savedTools;
                             if (gold == INF)
-                                break;
-                            uint32 const before = withdraw[reagent];
-                            auto bagItr = inv.bags.find(reagent);
-                            uint32 const inBags = bagItr == inv.bags.end() ? 0 : bagItr->second;
-                            gold += Resolve(reagent, perCast * casts, 0, steps, withdraw, buy);
-                            free += std::min(inBags, perCast * casts) + (withdraw[reagent] - before);
-                        }
-                        if (gold < INF)
-                            gold += Tools(recipe, 0, steps, withdraw, buy);
-                        Inventory const after = inv;
-                        inv = saved;
-                        known = savedKnown;
-                        toolCategories = savedTools;
-                        if (gold == INF)
-                            continue;
-                        double const perPoint = gold / gain;
-                        // Cheapest per point; then fewer casts; then the reagents the bags and tabs hold most of.
-                        bool better = perPoint < best.perPoint - 1e-9;
-                        if (!better && std::abs(perPoint - best.perPoint) <= 1e-9)
-                            better = casts < best.casts || (casts == best.casts && abundance > best.abundance);
-                        if (better)
-                        {
-                            best.perPoint = perPoint;
-                            best.gold = gold;
-                            best.free = free;
-                            best.abundance = abundance;
-                            best.spell = spell;
-                            best.casts = casts;
-                            best.gain = gain;
-                            best.steps = steps;
-                            best.withdraw = withdraw;
-                            best.buy = buy;
-                            best.after = after;
+                                continue;
+                            double const perPoint = gold / gain;
+                            // Cheapest per point; then fewer casts; then the reagents the bags and tabs hold most of. Recipe items (second pass): the recipe that stays useful longest (latest gray) first, then the same order.
+                            bool better = false;
+                            if (books && recipe.gray != best.gray)
+                                better = !best.spell || recipe.gray > best.gray;
+                            else
+                            {
+                                better = perPoint < best.perPoint - 1e-9;
+                                if (!better && std::abs(perPoint - best.perPoint) <= 1e-9)
+                                    better = casts < best.casts || (casts == best.casts && abundance > best.abundance);
+                            }
+                            if (better)
+                            {
+                                best.perPoint = perPoint;
+                                best.gold = gold;
+                                best.free = free;
+                                best.abundance = abundance;
+                                best.spell = spell;
+                                best.gray = recipe.gray;
+                                best.casts = casts;
+                                best.gain = gain;
+                                best.steps = steps;
+                                best.withdraw = withdraw;
+                                best.buy = buy;
+                                best.after = after;
+                            }
                         }
                     }
                 }
@@ -1248,7 +1332,7 @@ namespace
                 inv = best.after;
                 for (Step const& step : best.steps)
                 {
-                    if (step.kind == StepKind::Learn)
+                    if (step.kind == StepKind::Learn || step.kind == StepKind::UseBook)
                         known.insert(step.spell);
                     plan.steps.push_back(step);
                 }
@@ -1552,6 +1636,7 @@ namespace
         uint64 moneyBase = 0;                // the bot's gold just before its first gold withdrawal since the last deposit (only gold above it goes back)
         uint32 castFails = 0;                // casts in a row that would not start (a retry follows; MAX_CAST_FAILS of them stop training)
         std::set<uint32> crafted;            // items made since the last deposit
+        std::set<uint32> badBooks;           // recipe items that failed to teach (left out of later plans)
         std::string finalMessage;            // why it ends (empty: at the target)
         std::string waitText;                // Waiting: what it asked for (said again only when it changes)
         std::string pendingWait;             // after the deposit under way, wait with this text
@@ -2141,6 +2226,7 @@ namespace
             Inventory inv = BagInventory();
             inv.bank = snapshot.bank;
             Planner planner(bot, *job.profession, inv);
+            planner.skipBooks = job.badBooks;
             planner.Run();
             Plan& plan = planner.plan;
 
@@ -2152,6 +2238,7 @@ namespace
                 if (plan.outOfMaterials)
                 {
                     Planner lister(bot, *job.profession, inv);
+                    lister.skipBooks = job.badBooks;
                     std::string list = lister.ShoppingList();
                     if (list.empty())
                         return Stop(job, plan.stopReason);
@@ -2273,6 +2360,35 @@ namespace
                     if (!bot->HasSpell(step.offer.learned) && !bot->HasSpell(spell->SpellId))
                         return Stop(job, "I could not train " + SpellText(step.offer.learned));
                     TrainLog(bot, "learned " + SpellText(step.offer.learned) + " for " + ChatHelper::formatMoney(spell->MoneyCost));
+                    return Next(job);
+                }
+                case StepKind::UseBook:
+                {
+                    // Learned with the core's item checks (Player::CanUseItem: skill, level, required spell, reputation), as the recipe item's learning spell would.
+                    if (bot->HasSpell(step.spell))
+                        return Next(job);
+                    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(step.item);
+                    if (!proto || !bot->HasItemCount(step.item, 1, false))
+                    {
+                        job.badBooks.insert(step.item);
+                        return Replan(job, "I do not have " + ItemText(step.item));
+                    }
+                    InventoryResult const result = bot->CanUseItem(proto);
+                    if (result != EQUIP_ERR_OK)
+                    {
+                        job.badBooks.insert(step.item);
+                        return Replan(job, "I cannot use " + ItemText(step.item) + " (error " + std::to_string(static_cast<uint32>(result)) + ")");
+                    }
+                    bot->learnSpell(step.spell);
+                    if (!bot->HasSpell(step.spell))
+                    {
+                        job.badBooks.insert(step.item);
+                        return Replan(job, "I could not learn " + SpellText(step.spell) + " from " + ItemText(step.item));
+                    }
+                    bot->DestroyItemCount(step.item, 1, true);
+                    if (auto taken = job.withdrawn.find(step.item); taken != job.withdrawn.end() && taken->second && --taken->second == 0)
+                        job.withdrawn.erase(taken); // used up, nothing to put back
+                    TrainSay(bot, botAI, "Learned " + SpellText(step.spell) + " from " + ItemText(step.item) + " (no trainer recipe raises " + Name(job) + " past " + std::to_string(Skill(job)) + ").");
                     return Next(job);
                 }
                 case StepKind::Process:
