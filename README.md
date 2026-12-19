@@ -186,9 +186,11 @@ In both, the master's `attack` is a one-off: the bot fights that target with its
 
 Random bots and selfbots keep stock follow and stay.
 
-### Mark (`src/BotMarkTag.cpp`, no keys)
+### Mark and tag (`src/BotMarkTag.cpp`, no keys)
 
-Party chat `mark` (Unbot's Mark button) puts Hunter's Mark on your current target, the only player spell that marks a mob without pulling it. One hunter among your own bots in the group does it: the best mark (highest rank, then most Improved Hunter's Mark points, then the Glyph of Hunter's Mark, then one already in range, then the nearest). It walks into range unless it is on Full Stay, casts even when the mob is already marked (a better mark replaces a weaker one), and says `Hunter's Mark on <target>.`. When no one can, one line: `No hunter in your group can mark <target>.`, `No hunter in your group knows Hunter's Mark.`, or `No hunter in your group can reach <target> to mark it.`. Works in every stance.
+Party chat `mark` (Unbot's Mark button) puts Hunter's Mark on your current target, the only player spell that marks a mob without pulling it. One hunter among your own bots in the group does it: the best mark (highest rank, then most Improved Hunter's Mark points, then the Glyph of Hunter's Mark, then one already in range, then the nearest). It walks into range unless it is on Full Stay, casts even when the mob is already marked (a better mark replaces a weaker one), and says `Hunter's Mark on <target>.`. When no one can, one line: `No hunter in your group can mark <target>.`, `No hunter in your group knows Hunter's Mark.`, or `No hunter in your group can mark <target> right now (...).` (every hunter with it is out of range on Full Stay or out of mana). Works in every stance.
+
+Party chat `tag` (Unbot's Non-damaging Tag button) pulls your current target with a spell that does no damage; nothing happens when anyone in your group is already fighting it. One bot does it, in this order: a tank's own taunt (Taunt in Defensive Stance, Growl in bear form, Dark Command); the debuffs (Faerie Fire, Faerie Fire (Feral) in Cat Form, Curse of Weakness, Curse of Tongues, Curse of the Elements, Curse of Exhaustion, Concussive Shot, Scorpid Sting, Slow); other taunts (Distracting Shot, Taunt, Dark Command, Growl); Death Grip last. Within a step a bot already in range goes first. Left out because they deal damage or are not tags: Hand of Reckoning, Faerie Fire (Feral) in Bear Form, Chains of Ice, Judgements, crowd control, interrupts, dispels, and melee-only spells. Right after the cast the tagger stops attacking (auto attack and Auto Shot off, no target); then its stance decides what it does. It says `Tagged <target> with <spell>.`; when no one can: `No one in your group can tag <target> without damaging it.` or `No one in your group can tag <target> right now (...).` (out of range on Full Stay, wrong form or stance, on cooldown, or out of power).
 
 ## Config
 
@@ -343,7 +345,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
 - `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`. `src/BotSkills.cpp`: `skills`.
-- `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Hold Ground, and Full Stay; `src/BotMarkTag.cpp`: `mark`.
+- `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Hold Ground, and Full Stay; `src/BotMarkTag.cpp`: `mark` and `tag`.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
