@@ -11,7 +11,7 @@
  * dailies unholy on a boss or big boss: with 2+ adds in combat within the Pestilence radius of it, Icy Touch and Plague Strike on the boss while a disease is missing, then Pestilence while an add lacks one, ahead of the rest of the boss rotation; a disease on the boss with 3 s or less left is recast, or refreshed with Pestilence when the bot has Glyph of Disease and both are up. Its Pestilence radius comes from the spell (Glyph of Pestilence included).
  * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again. "dailies offtank" adds Stoneform at the takeover, Horn of Winter on cooldown, Icy Touch and Plague Strike kept up (recast at 3 s or less), Pestilence onto adds lacking them, and Death Strike as the main strike while both diseases are up and the runes are ready.
  * Buffs (Commanding Shout, Mark or Gift of the Wild, Thorns, Horn of Winter) only in combat; BotBuffs.cpp also caps the group buffs at one cast per target per fight.
- * dailies assist class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (playerbots tanks and Unholy dailies death knights); Feral druids (whom stock never gives "cure") remove poisons and curses from the group out of combat only, shifting to caster form first, but never in Prowl, mounted, or in Travel, Aquatic, or a flight form; rogues never stealth.
+ * dailies assist class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (playerbots tanks and Unholy dailies death knights); rogues never stealth.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
  * No playerbots file is edited. The death knight strategies, triggers, and actions are registered into the death knight registry, and the toggles, "dailies assist" (with the quest target, engage, and opener triggers and actions), and "passive follow" into all ten class registries, on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
@@ -144,8 +144,6 @@ namespace
     std::string const T_SUNDER = "tofu dailies big boss sunder";
     std::string const T_THORNS = "tofu dailies thorns on tank";
     std::string const T_STEALTHED = "tofu dailies stealthed";
-    std::string const T_FERAL_POISON = "tofu dailies feral cure poison";
-    std::string const T_FERAL_CURSE = "tofu dailies feral remove curse";
 
     // Actions of this module (stock actions are used by their stock names)
     std::string const A_MIND_FREEZE = "tofu mind freeze";
@@ -165,9 +163,6 @@ namespace
     std::string const A_ERW_FOR_AMZ = "tofu empower rune weapon for amz";
     std::string const A_THORNS = "tofu dailies thorns";
     std::string const A_UNSTEALTH = "tofu dailies unstealth";
-    std::string const A_FERAL_ABOLISH = "tofu dailies abolish poison on party";
-    std::string const A_FERAL_CURE_POISON = "tofu dailies cure poison on party";
-    std::string const A_FERAL_CURSE = "tofu dailies remove curse on party";
 
     // Multipliers
     std::string const M_DEATH_KNIGHT = "tofu dailies death knight";
@@ -1405,41 +1400,6 @@ namespace
         return bot->getClass() == CLASS_ROGUE && botAI->HasAura("stealth", bot);
     }
 
-    // Feral cleansing (Chris, 2026-12-19): out of combat only, never in Prowl, mounted, on a taxi, or in a form that carries it (Travel, Aquatic, Flight, Swift Flight), so that it never drops a form mid-travel or mid-air; then the stock druid trigger decides (a group member in range with that dispel type, as stock "cure").
-    bool FeralCureAllowed(PlayerbotAI* botAI, Player* bot)
-    {
-        if (bot->getClass() != CLASS_DRUID || !bot->IsAlive() || bot->IsInCombat() || botAI->GetState() == BOT_STATE_COMBAT)
-            return false;
-        if (bot->IsMounted() || bot->IsInFlight() || botAI->HasAura("prowl", bot))
-            return false;
-        switch (bot->GetShapeshiftForm())
-        {
-            case FORM_TRAVEL:
-            case FORM_AQUA:
-            case FORM_FLIGHT:
-            case FORM_FLIGHT_EPIC:
-                return false;
-            default:
-                return true;
-        }
-    }
-
-    bool StockTriggerActive(PlayerbotAI* botAI, std::string const& name)
-    {
-        Trigger* trigger = botAI->GetAiObjectContext()->GetTrigger(name);
-        return trigger && trigger->IsActive();
-    }
-
-    bool FeralPoisonWanted(PlayerbotAI* botAI, Player* bot)
-    {
-        return FeralCureAllowed(botAI, bot) && StockTriggerActive(botAI, "party member cure poison");
-    }
-
-    bool FeralCurseWanted(PlayerbotAI* botAI, Player* bot)
-    {
-        return FeralCureAllowed(botAI, bot) && StockTriggerActive(botAI, "party member remove curse");
-    }
-
     // ---------------------------------------------------------------- actions
 
     // A spell action that honors the group lock: skipped while another dailies bot of the group holds it for this target, and takes it when cast.
@@ -1584,31 +1544,6 @@ namespace
         {
             botAI->RemoveAura("stealth");
             return true;
-        }
-    };
-
-    // The stock druid party cures (the group member to dispel from stock "party member to dispel") under this module's own names, so that the caster-form prerequisite in TofuFeralCureNodeFactory applies to these alone and never to a Balance druid's stock cures (which work in Moonkin Form).
-    class TofuFeralCureAction : public CurePartyMemberAction
-    {
-    public:
-        TofuFeralCureAction(PlayerbotAI* botAI, std::string const& name, std::string const& spell, uint32 dispelType)
-            : CurePartyMemberAction(botAI, spell, dispelType), actionName(name) {}
-
-        std::string const getName() override { return actionName; }
-
-    private:
-        std::string actionName;
-    };
-
-    // Caster form first (stock "caster form" removes the shapeshift; a cure in cat or bear form fails with SPELL_FAILED_NOT_SHAPESHIFT, which CanCastSpell still counts as possible, so the prerequisite runs). Abolish Poison falls back to Cure Poison below level 26, as stock.
-    class TofuFeralCureNodeFactory : public NamedObjectFactory<ActionNode>
-    {
-    public:
-        TofuFeralCureNodeFactory()
-        {
-            creators[A_FERAL_ABOLISH] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode(A_FERAL_ABOLISH, { NextAction("caster form") }, { NextAction(A_FERAL_CURE_POISON) }, {}); };
-            creators[A_FERAL_CURE_POISON] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode(A_FERAL_CURE_POISON, { NextAction("caster form") }, {}, {}); };
-            creators[A_FERAL_CURSE] = [](PlayerbotAI* /*botAI*/) -> ActionNode* { return new ActionNode(A_FERAL_CURSE, { NextAction("caster form") }, {}, {}); };
         }
     };
 
@@ -2032,10 +1967,7 @@ namespace
     class TofuDailiesAssistStrategy : public Strategy
     {
     public:
-        TofuDailiesAssistStrategy(PlayerbotAI* botAI) : Strategy(botAI)
-        {
-            actionNodeFactories.Add(new TofuFeralCureNodeFactory());
-        }
+        TofuDailiesAssistStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
         std::string const getName() override { return ASSIST_STRATEGY; }
 
@@ -2062,12 +1994,6 @@ namespace
                         triggers.push_back(new TriggerNode("mark of the wild on party", { NextAction("mark of the wild on party", ACTION_HIGH + 4.0f) }));
                         triggers.push_back(new TriggerNode("mark of the wild", { NextAction("mark of the wild", ACTION_HIGH + 4.0f) }));
                         triggers.push_back(new TriggerNode(T_THORNS, { NextAction(A_THORNS, ACTION_HIGH + 3.0f) }));
-                    }
-                    else if (AiFactory::GetPlayerSpecTab(bot) == DRUID_TAB_FERAL)
-                    {
-                        // Stock "cure" relevances (DruidCureStrategy); the triggers hold them to out of combat.
-                        triggers.push_back(new TriggerNode(T_FERAL_CURSE, { NextAction(A_FERAL_CURSE, 57.0f) }));
-                        triggers.push_back(new TriggerNode(T_FERAL_POISON, { NextAction(A_FERAL_ABOLISH, 51.0f) }));
                     }
                     break;
                 case CLASS_ROGUE:
@@ -2156,8 +2082,6 @@ namespace
             creators[T_SUNDER] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_SUNDER, WarriorBigBossSunder); };
             creators[T_THORNS] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_THORNS, ThornsWanted, 2000); };
             creators[T_STEALTHED] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_STEALTHED, RogueStealthed); };
-            creators[T_FERAL_POISON] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_FERAL_POISON, FeralPoisonWanted, 2000); };
-            creators[T_FERAL_CURSE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_FERAL_CURSE, FeralCurseWanted, 2000); };
         }
     };
 
@@ -2170,9 +2094,6 @@ namespace
             creators[A_OPENER] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesOpenerAction(botAI); };
             creators[A_THORNS] = [](PlayerbotAI* botAI) -> Action* { return new TofuThornsOnTankAction(botAI); };
             creators[A_UNSTEALTH] = [](PlayerbotAI* botAI) -> Action* { return new TofuUnstealthAction(botAI); };
-            creators[A_FERAL_ABOLISH] = [](PlayerbotAI* botAI) -> Action* { return new TofuFeralCureAction(botAI, A_FERAL_ABOLISH, "abolish poison", DISPEL_POISON); };
-            creators[A_FERAL_CURE_POISON] = [](PlayerbotAI* botAI) -> Action* { return new TofuFeralCureAction(botAI, A_FERAL_CURE_POISON, "cure poison", DISPEL_POISON); };
-            creators[A_FERAL_CURSE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFeralCureAction(botAI, A_FERAL_CURSE, "remove curse", DISPEL_CURSE); };
         }
     };
 

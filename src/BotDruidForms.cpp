@@ -8,6 +8,7 @@
  *   Gap close, in combat (feral only): Travel Form when the current target is more than TravelDistance yards away, then its spec form at Feral Charge range when Feral Charge is ready, else in melee range. Any other druid that is in Travel Form in combat shifts to its spec form (or leaves the form).
  *   Spec form, out of combat: tree for Restoration, moonkin for Balance, bear for a bot with the stock "bear" strategy, else cat, when that form is known; after QUIET_MS without a spell other than a form, not while eating or drinking or below the stock medium health and mana (it leaves the form then, so stock food works), not mounted, in Travel, Flight, or Aquatic Form, underwater, or while its master is mounted.
  *   Root break, both engines: rooted, or slowed by SNARE_PCT or more, by an effect a shapeshift removes (Unit::RemoveAurasByShapeShift), and needing to move (in combat: a feral out of melee range of its target, a caster out of SpellDistance; out of combat: following and more than LEAVE_DISTANCE from its master): it cancels its form and casts it again (in caster form: its spec form), at most once every ROOT_BREAK_MS.
+ *   Feral cleanse (Chris, 2026-12-19), out of combat: stock "nc" (every druid) removes curses and poisons from the party with a caster-form step; a feral druid is held back (multiplier 0) when another bot of its group, alive, on its map, and within OTHER_RANGE yards, knows a spell that removes that type (curse: Remove Curse, Remove Lesser Curse, Cleanse Spirit; poison: Cure Poison, Abolish Poison, Cure Toxins, Cleanse Spirit, Purify, Cleanse). A feral druid counts only when it comes before this bot in group order, so of several feral druids the first does it. Real players never count. In combat ferals never cleanse (stock has no "cure" for them).
  *   Multiplier "tofu druid forms": while in Travel Form, stock "check mount state" is 0 (this strategy owns the form); while traveling out of combat or closing a gap in combat, every spell action and every form change other than this strategy's is 0.
  *
  * Keys TofuBotsAdjustments.DruidForms.Enable (registration at startup) and .TravelDistance. No playerbots file is edited.
@@ -85,6 +86,7 @@ namespace
     constexpr uint32 ROOT_BREAK_MS = 3 * IN_MILLISECONDS;
     constexpr int32 SNARE_PCT = 50;
     constexpr uint32 CHECK_MS = 1000;
+    constexpr float OTHER_RANGE = 40.0f;
 
     struct Settings
     {
@@ -579,6 +581,56 @@ namespace
         }
     };
 
+    // ---------------------------------------------------------------- feral cleanse
+
+    // The dispel type of a stock druid cure action, 0 for any other action.
+    uint32 CureType(std::string const& name)
+    {
+        if (name == "remove curse on party" || name == "remove curse")
+            return DISPEL_CURSE;
+        if (name == "abolish poison on party" || name == "cure poison on party" || name == "abolish poison" || name == "cure poison")
+            return DISPEL_POISON;
+        return 0;
+    }
+
+    std::vector<std::string> const& RemoversOf(uint32 dispelType)
+    {
+        static std::vector<std::string> const curse = { "remove curse", "remove lesser curse", "cleanse spirit" };
+        static std::vector<std::string> const poison = { "cure poison", "abolish poison", "cure toxins", "cleanse spirit", "purify", "cleanse" };
+        return dispelType == DISPEL_CURSE ? curse : poison;
+    }
+
+    // Another bot of the group that can remove this dispel type: alive, on the bot's map, within OTHER_RANGE, knowing a remover; a feral druid only when it comes before the bot in group order.
+    bool OtherCanRemove(Player* bot, uint32 dispelType)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        bool passedSelf = false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member)
+                continue;
+            if (member == bot)
+            {
+                passedSelf = true;
+                continue;
+            }
+            if (!member->IsInWorld() || !member->IsInMap(bot) || !member->IsAlive() || !bot->IsWithinDistInMap(member, OTHER_RANGE))
+                continue;
+            PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+            if (!memberAI)
+                continue;
+            if (passedSelf && member->getClass() == CLASS_DRUID && AiFactory::GetPlayerSpecTab(member) == DRUID_TAB_FERAL)
+                continue;
+            for (std::string const& spell : RemoversOf(dispelType))
+                if (memberAI->HasSpell(spell))
+                    return true;
+        }
+        return false;
+    }
+
     // ---------------------------------------------------------------- multiplier
 
     bool IsFormChange(std::string const& name)
@@ -593,9 +645,14 @@ namespace
 
         float GetValue(Action* action) override
         {
-            if (!action || !IsDruidBot(bot) || !InTravelForm(bot))
+            if (!action || !IsDruidBot(bot))
                 return 1.0f;
             std::string const name = action->getName();
+            if (uint32 const dispelType = CureType(name))
+                if (!InCombat(botAI, bot) && IsFeral(bot) && OtherCanRemove(bot, dispelType))
+                    return 0.0f;
+            if (!InTravelForm(bot))
+                return 1.0f;
             if (name == "check mount state")
                 return 0.0f;
             bool const holding = InCombat(botAI, bot) ? WantsGapClose(botAI, bot) : WantsTravel(botAI, bot);
