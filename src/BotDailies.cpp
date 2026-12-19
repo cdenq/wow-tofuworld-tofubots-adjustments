@@ -1549,7 +1549,10 @@ namespace
 
     // ---------------------------------------------------------------- multipliers
 
-    // Death knight variants, the offtank, and dailies nc: no Bone Shield (stock "nc" keeps trying it).
+    // Aggressive (stock "grind") on a dailies bot goes only for quest mobs (Chris, 2026-12-19): stock "attack anything" would also take any mob near the bot when no quest target is found, so it is 0 while dailies runs, and the dailies pull ("tofu dailies engage", quest mobs near the master) is what starts its fights.
+    std::string const STOCK_GRIND_ATTACK = "attack anything";
+
+    // Death knight variants, the offtank, and dailies nc: no Bone Shield (stock "nc" keeps trying it), and no stock grind attack.
     class TofuDeathKnightMultiplier : public Multiplier
     {
     public:
@@ -1557,11 +1560,14 @@ namespace
 
         float GetValue(Action* action) override
         {
-            return action && action->getName() == "bone shield" ? 0.0f : 1.0f;
+            if (!action)
+                return 1.0f;
+            std::string const name = action->getName();
+            return name == "bone shield" || name == STOCK_GRIND_ATTACK ? 0.0f : 1.0f;
         }
     };
 
-    // dailies assist: warriors never Battle Shout (Commanding Shout instead), rogues never Stealth.
+    // dailies assist: warriors never Battle Shout (Commanding Shout instead), rogues never Stealth, and no stock grind attack (quest mobs only).
     class TofuAssistMultiplier : public Multiplier
     {
     public:
@@ -1572,6 +1578,8 @@ namespace
             if (!action || !bot)
                 return 1.0f;
             std::string const name = action->getName();
+            if (name == STOCK_GRIND_ATTACK)
+                return 0.0f;
             if (bot->getClass() == CLASS_WARRIOR && (name == "battle shout" || name == "battle shout taunt"))
                 return 0.0f;
             if (bot->getClass() == CLASS_ROGUE && name == "stealth")
