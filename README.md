@@ -169,9 +169,22 @@ Whisper or party chat `skills` from the bot's master (own bots only). The bot an
 
 At an altbot's or class bot's login, playerbots applies the `co` and `nc` lists it saved at the bot's last strategy change (`PlayerbotRepository::Load`), which drops any Tofu strategy added since. Every 5 s each bot that is not a random bot gets back every `+tofu ...` strategy of `Playerbots.CombatStrategies` and `NonCombatStrategies` it lacks, so new commands (such as `skills`) work on every bot. Log: `TofuBotsAdjustments: put strategy '<name>' back on <bot> (<engine> engine; its saved strategy list did not have it).`
 
-### Passive that takes commands (`src/BotPassive.cpp`, key `TofuBotsAdjustments.Passive.Enable`)
+### Pacifist and Passive stances (`src/BotPassive.cpp`, key `TofuBotsAdjustments.Passive.Enable`)
 
-Stock `passive` ignores every command but a few. With this key the module registers its own strategy under the name `passive` (so Unbot's Passive buttons, `co +passive` and `nc +passive`, keep working): an own bot never starts a fight (no assist, grind, pulls, or attacks and hostile spells of its own), but answers every command (`attack` included, and it fights that target), heals and buffs, and fights back when attacked. Random bots and selfbots keep stock passive.
+Unbot's stance buttons pick one of four stances for a player's own bots: Defensive (stock: fights whatever attacks the bot, its master, or anyone in the group, heals and cures), Aggressive (stock `grind`: also seeks mobs; dailies bots only quest mobs), Pacifist, and Passive. With this key the module adds:
+
+- `pacifist` (new strategy, both engines): never fights, not even when hit (no attacks, no spells on enemies, no area spells or attacking totems and traps around itself; a bot still swinging when it applies stops); still heals, cures, buffs, eats, drinks, loots, and takes every command.
+- `passive` (the stock name, so random bots keep stock passive): does nothing but take commands, follow or stay, and mount; no spells (heals, cures, and buffs included), no eating or drinking.
+
+In both, the master's `attack` is a one-off: the bot fights that target with its normal class strategies (picking no other target) until it dies or can no longer be attacked, then goes back to its stance. Summon to Me, `pull`, `mark`, and `tag` always run. The stock `follow` whisper removes `passive` (stock behavior); Unbot's Follow button does not.
+
+### Movement modes (`src/BotStances.cpp`, key `TofuBotsAdjustments.Stances.Enable`)
+
+- Follow (stock `follow`) plus a reach check: every 2 s a following bot more than 15 yards from its master asks the path finder for a walkable path; with its master on another map, or no path twice in a row, it stops and whispers once `I can't reach you from here, so I'm staying put. Summon me or come back.`, and follows again by itself once a path exists. Skipped on taxis, transports, and vehicles, while the master flies, or while the bot can fly.
+- Hold Ground (new strategy `hold ground`, both engines; off while the bot also has `follow`): the spot is where the bot stood when it came on. Within 10 yards of it the bot moves as stock lets it (steps up to melee, backs off to cast or shoot, dodges, walks to heal); it never flees, never reaches or charges a target farther than 10 yards plus that reach from the spot, and walks back to the spot (out of combat at once, in combat when it is more than 13 yards off).
+- Full Stay (the stock name `stay`): none of the bot's own movement (no dodging, backing off, reaching, going behind, formation moves, or walking to loot) and no Charge, Intercept, Intervene, Feral Charge, Shadowstep, Blink, or Disengage; it attacks what is in reach or range and turns to face its target. Knocked off its spot, it walks back to it (stock `move to position`). Summon to Me, commands, and the Tofu fishing, training, and errand trips still move it.
+
+Random bots and selfbots keep stock follow and stay.
 
 ## Config
 
@@ -297,7 +310,7 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Tools.Enable` | 0 | The `buy tools` command (read at startup to register) |
 | `TofuBotsAdjustments.Tools.SearchRange` | 1500 | Yards from the bot to the farthest vendor it walks to (at least 50) |
 
-### Profession training, harvest, and passive
+### Profession training, harvest, stances, and movement
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -305,9 +318,10 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Professions.GuildBankTabs` | "1,2" | Guild bank tabs it takes from and puts back into |
 | `TofuBotsAdjustments.Harvest.Enable` | 0 | The `harvest` command (read at startup to register) |
 | `TofuBotsAdjustments.Harvest.Range` | 40 | Yards around the bot (5 to 100) |
-| `TofuBotsAdjustments.Passive.Enable` | 0 | Passive that takes commands (startup only) |
+| `TofuBotsAdjustments.Passive.Enable` | 0 | Pacifist and Passive stances (startup only) |
+| `TofuBotsAdjustments.Stances.Enable` | 0 | Follow reach check, Hold Ground, and Full Stay (startup only) |
 
-All keys except `TofuBotSpells.*` and `Passive.Enable` are re-read on `.reload config`.
+All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re-read on `.reload config`.
 
 ## Install
 
@@ -325,7 +339,7 @@ All keys except `TofuBotSpells.*` and `Passive.Enable` are re-read on `.reload c
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
 - `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`. `src/BotSkills.cpp`: `skills`.
-- `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: passive that takes commands.
+- `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Hold Ground, and Full Stay.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.

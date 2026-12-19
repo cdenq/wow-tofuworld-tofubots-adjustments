@@ -579,16 +579,31 @@ TofuBotsAdjustments.Harvest.Range = 40
 ################################################################################
 # Passive
 #
-# The stock "passive" strategy (Unbot's Passive buttons) made like a pet's passive stance for a player's own bots: they never start a fight (no assist, grind, pulls, or attacks of their own), but answer every command (attack included), heal and buff, and fight back when attacked. Random bots keep stock passive, which ignores most commands. Read at startup only (a restart changes it).
+# The Pacifist and Passive stances for a player's own bots (Unbot's Pacifist and Passive buttons). Pacifist (new strategy "pacifist"): never fights, not even when hit, but heals, cures, buffs, eats, drinks, loots, and takes every command. Passive (the stock name "passive"): does nothing but take commands, follow or stay, and mount (no spells, no eating or drinking). In both, "attack" is a one-off: the bot fights that target with its normal strategies until it dies, then goes back to its stance; Summon to Me, mark, and tag always run. Random bots keep stock passive, which ignores most commands. Read at startup only (a restart changes it).
 ################################################################################
 
 #
 #    TofuBotsAdjustments.Passive.Enable
-#        Description: Passive that takes commands for own bots.
-#        Default:     0 - (Disabled, stock passive)
+#        Description: Pacifist and Passive stances for own bots.
+#        Default:     0 - (Disabled, stock passive, no pacifist)
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.Passive.Enable = 0
+
+
+################################################################################
+# Movement modes
+#
+# Follow, Hold Ground, and Full Stay for a player's own bots (Unbot's Follow, Hold Ground, and Full Stay buttons). Follow: stock follow, plus a check every 2 s: a bot that cannot walk to its master (another map, or no path) stops and whispers once that it can't reach him, and follows again by itself when it can. Hold Ground (new strategy "hold ground"): stays within 10 yards of the spot where it was told to, moving as stock lets it inside that leash (melee, backing off, dodging, walking to heal), never fleeing, and walks back to its spot. Full Stay (the stock name "stay"): never takes a step (no dodging, backing off, reaching, or movement spells), only turns to face; Summon to Me and the fishing and training trips still move it. Random bots keep stock stay and follow. Read at startup only (a restart changes it).
+################################################################################
+
+#
+#    TofuBotsAdjustments.Stances.Enable
+#        Description: Follow reach check, Hold Ground, and Full Stay for own bots.
+#        Default:     0 - (Disabled, stock follow and stay)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Stances.Enable = 0
 
 
 ################################################################################
