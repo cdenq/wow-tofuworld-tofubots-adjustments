@@ -8,7 +8,7 @@
  *   qsync          the quest check (BotQuestTally.cpp): compares every own bot of the master in his group with his quest log and posts, in the Playerbots channel, what each bot lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that he does not. It changes nothing. However many bots hear it, the check runs once.
  *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
- *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle. Stock follow moves the bot's body, not the vehicle.
+ *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle, at the bot's formation slot (its distance and angle from the leader's facing), so vehicles keep the formation while moving; with no slot (melee) at VEHICLE_FOLLOW_DISTANCE and a random angle. Stock follow moves the bot's body, not the vehicle.
  *   spell mirror   when the master casts a spell from a vehicle he drives, each bot of his in another vehicle that has the same spell casts it on the same target or position.
  *   spell list     when the bot takes a vehicle seat that can cast, it whispers the vehicle's spells once (the "vcast ?" text); again after it changes vehicle.
  *
@@ -44,6 +44,7 @@
 #include "Multiplier.h"
 #include "ChatHelper.h"
 #include "Event.h"
+#include "Formations.h"
 #include "MovementActions.h"
 #include "NewRpgBaseAction.h"
 #include "NamedObjectContext.h"
@@ -73,6 +74,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <list>
 #include <mutex>
@@ -122,7 +124,9 @@ namespace
     constexpr int32 SCORE_DATA = 8;
     constexpr int32 SCORE_OBJECTIVE = 4;
     constexpr int32 SCORE_LOGGED = 2;
-    constexpr float VEHICLE_FOLLOW_DISTANCE = 6.0f;
+    constexpr float VEHICLE_FOLLOW_DISTANCE = 6.0f;      // vehicle follow with no formation slot (melee)
+    constexpr float VEHICLE_SLOT_MOVE = 1.0f;            // vehicle follow: re-issue the follow when the slot's distance moves more than this many yards
+    constexpr float VEHICLE_SLOT_TURN = static_cast<float>(M_PI) / 18.0f; // or its angle more than 10 degrees
     constexpr uint8 VEHICLE_BAR_SLOTS = 6;
 
     struct Settings
@@ -180,7 +184,15 @@ namespace
     std::mutex stateLock;
     std::unordered_map<ObjectGuid, Job> jobs;
     std::unordered_map<ObjectGuid, std::vector<MirrorCast>> mirrors;
-    std::unordered_map<ObjectGuid, ObjectGuid> vehicleLeaders;
+    // The follow a bot's vehicle was last given: whom it follows, and at what distance and angle from his facing.
+    struct VehicleFollow
+    {
+        ObjectGuid leader;
+        float distance = 0.0f;
+        float angle = 0.0f;
+        bool slotted = false;   // from a formation slot; false = VEHICLE_FOLLOW_DISTANCE at a random angle
+    };
+    std::unordered_map<ObjectGuid, VehicleFollow> vehicleLeaders;
     std::unordered_map<ObjectGuid, ObjectGuid> announcedVehicles; // bot -> the vehicle whose spells it last whispered
     std::unordered_map<ObjectGuid, LanceSwap> lanceSwaps;
 
@@ -1781,7 +1793,7 @@ namespace
         }
     };
 
-    // Drives the bot's vehicle after the master, or after the master's vehicle.
+    // Drives the bot's vehicle after the master, or after the master's vehicle, at the bot's formation slot.
     class TofuVehicleFollowAction : public Action
     {
     public:
@@ -1797,18 +1809,48 @@ namespace
             if (!leader)
                 leader = master;
 
-            ObjectGuid previous;
+            // The slot the formation gives this bot (computed from the master, who sits where his vehicle is), as a distance and an angle from the leader's facing, so the core follow holds it while the leader moves and turns. Melee has no slot.
+            VehicleFollow wanted;
+            wanted.leader = leader->GetGUID();
+            if (Formation* formation = AI_VALUE(Formation*, "formation"))
             {
-                std::lock_guard<std::mutex> guard(stateLock);
-                previous = vehicleLeaders[bot->GetGUID()];
+                WorldLocation const slot = formation->GetLocation();
+                if (!Formation::IsNullLocation(slot) && slot.GetMapId() == leader->GetMapId())
+                {
+                    // MoveFollow keeps the follower at its own combat reach plus the range from the leader, so take the vehicle's reach off.
+                    wanted.distance = std::max(0.0f, leader->GetExactDist2d(slot.GetPositionX(), slot.GetPositionY()) - vehicle->GetCombatReach());
+                    wanted.angle = leader->GetRelativeAngle(slot.GetPositionX(), slot.GetPositionY());
+                    wanted.slotted = true;
+                }
             }
-            bool const following = vehicle->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE && previous == leader->GetGUID();
-            if (!following)
+
+            VehicleFollow previous;
             {
-                vehicle->GetMotionMaster()->Clear();
-                vehicle->GetMotionMaster()->MoveFollow(leader, VEHICLE_FOLLOW_DISTANCE, frand(0.0f, 2.0f * static_cast<float>(M_PI)));
                 std::lock_guard<std::mutex> guard(stateLock);
-                vehicleLeaders[bot->GetGUID()] = leader->GetGUID();
+                auto it = vehicleLeaders.find(bot->GetGUID());
+                if (it != vehicleLeaders.end())
+                    previous = it->second;
+            }
+
+            bool same = vehicle->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE && previous.leader == wanted.leader && previous.slotted == wanted.slotted;
+            if (same && wanted.slotted)
+            {
+                float const turn = std::fabs(Position::NormalizeOrientation(wanted.angle - previous.angle));
+                same = std::fabs(wanted.distance - previous.distance) <= VEHICLE_SLOT_MOVE && std::min(turn, 2.0f * static_cast<float>(M_PI) - turn) <= VEHICLE_SLOT_TURN;
+            }
+            if (same)
+                return true;
+
+            if (!wanted.slotted)
+            {
+                wanted.distance = VEHICLE_FOLLOW_DISTANCE;
+                wanted.angle = frand(0.0f, 2.0f * static_cast<float>(M_PI));
+            }
+            vehicle->GetMotionMaster()->Clear();
+            vehicle->GetMotionMaster()->MoveFollow(leader, wanted.distance, wanted.angle);
+            {
+                std::lock_guard<std::mutex> guard(stateLock);
+                vehicleLeaders[bot->GetGUID()] = wanted;
             }
             // Returns true so stock follow, which would move the bot's body instead of the vehicle, does not run this tick.
             return true;
