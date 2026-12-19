@@ -1,0 +1,439 @@
+/*
+ * mod-tofubots-adjustments (Tofu Worldview): "mark" for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-19.
+ *
+ * A group command (Unbot's Mark button sends it in party chat) on the master's current target: one bot does it, chosen by the first bot that hears the command (the pick is shared for PICK_WINDOW_MS, so the other bots do nothing).
+ *  - Hunter's Mark is the only player spell that marks a mob without pulling it (Spell.dbc read 2026-12-19: every class spell on an enemy with "no initial aggro" or "no threat"; the rest are procs, attacks, crowd control, or Mark of Blood). So the pick looks only at the hunters among the master's own bots in the group, on his map: none gives "No hunter in your group can mark <target>."; none with Hunter's Mark gives "No hunter in your group knows Hunter's Mark.". The best mark wins: highest rank, then most Improved Hunter's Mark points, then the Glyph of Hunter's Mark, then a hunter already in range, then the nearest. A hunter on Full Stay ("stay") out of range is skipped ("No hunter in your group can reach <target> to mark it." when none is left). It always casts, also on a mob that is already marked, so a better mark replaces a weaker one.
+ *  - The chosen bot gets a job ("tofu mark tag job"): it walks into range (not on Full Stay), casts, and says "Hunter's Mark on <target>."; after JOB_TIMEOUT_MS without a cast it gives up and says so.
+ * No playerbots file is edited and there is no conf key: the strategy "tofu mark tag" is registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
+ */
+
+#include "Group.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Timer.h"
+
+#include "Action.h"
+#include "ChatCommandTrigger.h"
+#include "Event.h"
+#include "MovementActions.h"
+#include "NamedObjectContext.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
+#include "Strategy.h"
+#include "Trigger.h"
+
+#include "DKAiObjectContext.h"
+#include "DruidAiObjectContext.h"
+#include "HunterAiObjectContext.h"
+#include "MageAiObjectContext.h"
+#include "PaladinAiObjectContext.h"
+#include "PriestAiObjectContext.h"
+#include "RogueAiObjectContext.h"
+#include "ShamanAiObjectContext.h"
+#include "WarlockAiObjectContext.h"
+#include "WarriorAiObjectContext.h"
+
+#include "TofuBotsCommon.h"
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    // ---------------------------------------------------------------- names and numbers
+
+    char const* const STRATEGY_NAME = "tofu mark tag";
+    char const* const STRATEGY_ENTRY = "+tofu mark tag";
+    char const* const CMD_MARK = "mark";
+    char const* const A_MARK = "tofu mark";
+    char const* const T_JOB = "tofu mark tag job";
+    char const* const A_JOB = "tofu mark tag job";
+    char const* const STAY = "stay"; // Full Stay
+
+    constexpr uint32 PICK_WINDOW_MS = 3000; // one pick per master and command within this time
+    constexpr uint32 JOB_TIMEOUT_MS = 15000;
+    constexpr float APPROACH_MARGIN = 4.0f; // walks to this much inside the spell's range
+
+    // Spell IDs read from Spell.dbc and SkillLineAbility.dbc, 2026-12-19.
+    uint32 const HUNTERS_MARK[] = { 1130, 14323, 14324, 14325, 53338 };    // ranks 1 to 5
+    uint32 const IMPROVED_HUNTERS_MARK[] = { 19421, 19422, 19423 };        // talent ranks 1 to 3
+    constexpr uint32 GLYPH_OF_HUNTERS_MARK = 56829;
+
+    enum class Kind
+    {
+        Mark
+    };
+
+    // ---------------------------------------------------------------- shared state
+
+    struct Job
+    {
+        Kind kind = Kind::Mark;
+        ObjectGuid target;
+        uint32 spellId = 0;
+        uint32 startMs = 0;
+    };
+
+    std::mutex stateLock;
+    std::map<std::pair<ObjectGuid, int>, uint32> picks; // (master, kind) to the time of the pick
+    std::unordered_map<ObjectGuid, Job> jobs;            // by bot
+
+    // True for the first bot to hear this master's command within PICK_WINDOW_MS; it makes the pick for the group.
+    bool ClaimPick(Player* master, Kind kind)
+    {
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto const key = std::make_pair(master->GetGUID(), static_cast<int>(kind));
+        auto it = picks.find(key);
+        if (it != picks.end() && getMSTimeDiff(it->second, now) < PICK_WINDOW_MS)
+            return false;
+        picks[key] = now;
+        return true;
+    }
+
+    void GiveJob(Player* bot, Job const& job)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        jobs[bot->GetGUID()] = job;
+    }
+
+    bool PeekJob(Player* bot, Job& out)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = jobs.find(bot->GetGUID());
+        if (it == jobs.end())
+            return false;
+        out = it->second;
+        return true;
+    }
+
+    void DropJob(Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        jobs.erase(bot->GetGUID());
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    bool IsOwnBotOf(Player* bot, Player* master)
+    {
+        if (!bot || !master || bot == master || !TofuBots::IsClientPlayer(master))
+            return false;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        return botAI && botAI->GetMaster() == master && TofuBots::IsOwnBot(bot);
+    }
+
+    uint32 HighestKnown(Player* bot, uint32 const* ids, size_t count, size_t* rank = nullptr)
+    {
+        for (size_t i = count; i > 0; --i)
+            if (bot->HasSpell(ids[i - 1]))
+            {
+                if (rank)
+                    *rank = i;
+                return ids[i - 1];
+            }
+        if (rank)
+            *rank = 0;
+        return 0;
+    }
+
+    float SpellRange(uint32 spellId, Player* caster)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        return info ? info->GetMaxRange(false, caster) : 0.0f;
+    }
+
+    std::string SpellName(uint32 spellId)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        return info ? info->SpellName[0] : "my spell";
+    }
+
+    bool InRange(Player* bot, Unit* target, float range) { return bot->GetDistance(target) <= range && bot->IsWithinLOSInMap(target); }
+
+    bool OnFullStay(Player* bot)
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        return botAI && botAI->HasStrategy(STAY, BOT_STATE_NON_COMBAT);
+    }
+
+    // The master's own bots in his group that are alive and on the target's map.
+    std::vector<Player*> GroupBots(Player* master, Unit* target)
+    {
+        std::vector<Player*> bots;
+        Group* group = master->GetGroup();
+        if (!group)
+            return bots;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld() || !member->IsAlive() || member->GetMapId() != target->GetMapId() || member->GetInstanceId() != target->GetInstanceId())
+                continue;
+            if (IsOwnBotOf(member, master))
+                bots.push_back(member);
+        }
+        return bots;
+    }
+
+    // ---------------------------------------------------------------- mark
+
+    struct MarkCandidate
+    {
+        Player* bot = nullptr;
+        uint32 spellId = 0;
+        size_t rank = 0;
+        size_t improved = 0;
+        bool glyph = false;
+        bool inRange = false;
+        float distance = 0.0f;
+    };
+
+    // Picks the hunter for the master's "mark" and gives it the job, or tells the master why no one can.
+    void PickMark(PlayerbotAI* tellerAI, Player* master, Unit* target)
+    {
+        std::vector<MarkCandidate> candidates;
+        bool anyHunter = false;
+        for (Player* bot : GroupBots(master, target))
+        {
+            if (bot->getClass() != CLASS_HUNTER)
+                continue;
+            anyHunter = true;
+            MarkCandidate c;
+            c.bot = bot;
+            c.spellId = HighestKnown(bot, HUNTERS_MARK, std::size(HUNTERS_MARK), &c.rank);
+            if (!c.spellId)
+                continue;
+            HighestKnown(bot, IMPROVED_HUNTERS_MARK, std::size(IMPROVED_HUNTERS_MARK), &c.improved);
+            c.glyph = bot->HasAura(GLYPH_OF_HUNTERS_MARK);
+            c.inRange = InRange(bot, target, SpellRange(c.spellId, bot));
+            c.distance = bot->GetDistance(target);
+            if (!c.inRange && OnFullStay(bot))
+                continue;
+            candidates.push_back(c);
+        }
+        std::string const name = target->GetName();
+        if (!anyHunter)
+        {
+            tellerAI->TellMaster("No hunter in your group can mark " + name + ".");
+            return;
+        }
+        if (candidates.empty())
+        {
+            bool known = false;
+            for (Player* bot : GroupBots(master, target))
+                if (bot->getClass() == CLASS_HUNTER && HighestKnown(bot, HUNTERS_MARK, std::size(HUNTERS_MARK)))
+                    known = true;
+            tellerAI->TellMaster(known ? "No hunter in your group can reach " + name + " to mark it." : "No hunter in your group knows Hunter's Mark.");
+            return;
+        }
+        std::sort(candidates.begin(), candidates.end(), [](MarkCandidate const& a, MarkCandidate const& b)
+        {
+            if (a.rank != b.rank)
+                return a.rank > b.rank;
+            if (a.improved != b.improved)
+                return a.improved > b.improved;
+            if (a.glyph != b.glyph)
+                return a.glyph;
+            if (a.inRange != b.inRange)
+                return a.inRange;
+            return a.distance < b.distance;
+        });
+        Job job;
+        job.kind = Kind::Mark;
+        job.target = target->GetGUID();
+        job.spellId = candidates.front().spellId;
+        job.startMs = getMSTime();
+        GiveJob(candidates.front().bot, job);
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    class TofuMarkAction : public Action
+    {
+    public:
+        TofuMarkAction(PlayerbotAI* botAI) : Action(botAI, A_MARK) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = botAI->GetMaster();
+            if (!IsOwnBotOf(bot, master) || event.getOwner() != master || bot->GetMapId() != master->GetMapId())
+                return false;
+            if (!ClaimPick(master, Kind::Mark))
+                return true;
+            Unit* target = ObjectAccessor::GetUnit(*master, master->GetTarget());
+            if (!target || !target->IsAlive() || !master->IsValidAttackTarget(target))
+            {
+                botAI->TellMaster("Target what you want marked first.");
+                return true;
+            }
+            PickMark(botAI, master, target);
+            return true;
+        }
+    };
+
+    class TofuJobTrigger : public Trigger
+    {
+    public:
+        TofuJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, T_JOB) {}
+
+        bool IsActive() override
+        {
+            Job job;
+            return bot && PeekJob(bot, job);
+        }
+    };
+
+    class TofuJobAction : public MovementAction
+    {
+    public:
+        TofuJobAction(PlayerbotAI* botAI) : MovementAction(botAI, A_JOB) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            Job job;
+            if (!bot || !PeekJob(bot, job))
+                return false;
+            Unit* target = ObjectAccessor::GetUnit(*bot, job.target);
+            if (!target || !target->IsAlive() || !bot->IsAlive() || !bot->IsValidAttackTarget(target))
+            {
+                DropJob(bot);
+                return false;
+            }
+            std::string const name = target->GetName();
+            if (getMSTimeDiff(job.startMs, getMSTime()) > JOB_TIMEOUT_MS)
+            {
+                DropJob(bot);
+                botAI->TellMaster("I could not use " + SpellName(job.spellId) + " on " + name + " in time.");
+                return false;
+            }
+            float const range = SpellRange(job.spellId, bot);
+            if (!InRange(bot, target, range))
+            {
+                if (OnFullStay(bot))
+                {
+                    DropJob(bot);
+                    botAI->TellMaster("I can't reach " + name + " from here.");
+                    return false;
+                }
+                return MoveNear(target, std::max(range - APPROACH_MARGIN, 1.0f));
+            }
+            if (bot->isMoving())
+                bot->StopMoving();
+            if (bot->IsMounted())
+                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            if (!botAI->CastSpell(job.spellId, target))
+                return false; // tried again on the next tick until the timeout
+            DropJob(bot);
+            botAI->TellMaster("Hunter's Mark on " + name + ".");
+            return true;
+        }
+    };
+
+    // ---------------------------------------------------------------- registration
+
+    class TofuMarkTagStrategy : public Strategy
+    {
+    public:
+        TofuMarkTagStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return STRATEGY_NAME; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            triggers.push_back(new TriggerNode(CMD_MARK, { NextAction(A_MARK, ACTION_PASSTHROUGH) }));
+            // above stock reach and attack actions, below emergencies and heals
+            triggers.push_back(new TriggerNode(T_JOB, { NextAction(A_JOB, ACTION_INTERRUPT + 5.0f) }));
+        }
+    };
+
+    class TofuMarkTagStrategyContext : public NamedObjectContext<Strategy>
+    {
+    public:
+        TofuMarkTagStrategyContext()
+        {
+            creators[STRATEGY_NAME] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuMarkTagStrategy(botAI); };
+        }
+    };
+
+    class TofuMarkTagTriggerContext : public NamedObjectContext<Trigger>
+    {
+    public:
+        TofuMarkTagTriggerContext()
+        {
+            creators[CMD_MARK] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_MARK); };
+            creators[T_JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuJobTrigger(botAI); };
+        }
+    };
+
+    class TofuMarkTagActionContext : public NamedObjectContext<Action>
+    {
+    public:
+        TofuMarkTagActionContext()
+        {
+            creators[A_MARK] = [](PlayerbotAI* botAI) -> Action* { return new TofuMarkAction(botAI); };
+            creators[A_JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuJobAction(botAI); };
+        }
+    };
+
+    void AppendStrategy(std::string& list)
+    {
+        if (list.find(STRATEGY_ENTRY) != std::string::npos)
+            return;
+        if (!list.empty() && list.back() != ',')
+            list += ",";
+        list += STRATEGY_ENTRY;
+    }
+
+    template <class Ctx>
+    void RegisterIn()
+    {
+        Ctx::sharedStrategyContexts.Add(new TofuMarkTagStrategyContext());
+        Ctx::sharedTriggerContexts.Add(new TofuMarkTagTriggerContext());
+        Ctx::sharedActionContexts.Add(new TofuMarkTagActionContext());
+    }
+}
+
+class TofuBotMarkTag_WorldScript : public WorldScript
+{
+public:
+    TofuBotMarkTag_WorldScript() : WorldScript("TofuBotMarkTag_WorldScript", { WORLDHOOK_ON_UPDATE }) {}
+
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        if (!registered)
+        {
+            registered = true;
+            RegisterIn<WarriorAiObjectContext>();
+            RegisterIn<PaladinAiObjectContext>();
+            RegisterIn<DruidAiObjectContext>();
+            RegisterIn<DKAiObjectContext>();
+            RegisterIn<HunterAiObjectContext>();
+            RegisterIn<MageAiObjectContext>();
+            RegisterIn<PriestAiObjectContext>();
+            RegisterIn<RogueAiObjectContext>();
+            RegisterIn<ShamanAiObjectContext>();
+            RegisterIn<WarlockAiObjectContext>();
+            LOG_INFO("module", "TofuBotsAdjustments: mark command enabled (the group's best Hunter's Mark on the master's target).");
+        }
+        AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
+        AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+    }
+
+private:
+    bool registered = false;
+};
+
+void AddSC_tofubots_mark_tag()
+{
+    new TofuBotMarkTag_WorldScript();
+}

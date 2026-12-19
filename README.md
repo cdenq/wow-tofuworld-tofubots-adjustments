@@ -186,6 +186,10 @@ In both, the master's `attack` is a one-off: the bot fights that target with its
 
 Random bots and selfbots keep stock follow and stay.
 
+### Mark (`src/BotMarkTag.cpp`, no keys)
+
+Party chat `mark` (Unbot's Mark button) puts Hunter's Mark on your current target, the only player spell that marks a mob without pulling it. One hunter among your own bots in the group does it: the best mark (highest rank, then most Improved Hunter's Mark points, then the Glyph of Hunter's Mark, then one already in range, then the nearest). It walks into range unless it is on Full Stay, casts even when the mob is already marked (a better mark replaces a weaker one), and says `Hunter's Mark on <target>.`. When no one can, one line: `No hunter in your group can mark <target>.`, `No hunter in your group knows Hunter's Mark.`, or `No hunter in your group can reach <target> to mark it.`. Works in every stance.
+
 ## Config
 
 Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_adjustments.conf` and set the values you want. Values from the old modules' `.conf` files can be copied over as they are.
@@ -339,7 +343,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
 - `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`. `src/BotSkills.cpp`: `skills`.
-- `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Hold Ground, and Full Stay.
+- `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Hold Ground, and Full Stay; `src/BotMarkTag.cpp`: `mark`.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
 - `conf/mod_tofubots_adjustments.conf.dist`: every setting, one section per feature.
