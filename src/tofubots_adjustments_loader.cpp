@@ -22,6 +22,7 @@ void AddSC_tofubots_passive();
 void AddSC_tofubots_skills();
 void AddSC_tofubots_strategy_sync();
 void AddSC_tofubots_buffs();
+void AddSC_tofubots_druid_forms();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -45,4 +46,5 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_skills();
     AddSC_tofubots_strategy_sync();
     AddSC_tofubots_buffs();
+    AddSC_tofubots_druid_forms();
 }

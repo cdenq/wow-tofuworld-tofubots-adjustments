@@ -589,3 +589,25 @@ TofuBotsAdjustments.Harvest.Range = 40
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.Passive.Enable = 0
+
+
+################################################################################
+# Druid forms
+#
+# Every druid bot (altbots, class bots, autonomous alts, and random bots): out of combat it takes Travel Form to catch up with its master when it is more than TravelDistance yards behind him and he is on foot (or, with no master, when its path is that long and it has no mount), and when he is mounted or in Travel Form and it has no mount it can use there; it leaves Travel Form within 10 yards. In combat a feral druid takes Travel Form to reach a target more than TravelDistance yards away and shifts to cat or bear at Feral Charge range (or in melee range). Out of combat each druid goes back to its spec's form (tree, moonkin, bear, or cat) 5 seconds after its last spell, and leaves it below the stock medium health or mana so it can eat and drink. A rooted or heavily slowed druid that needs to move shifts out of its form and back in to break the root. Registration at startup; TravelDistance reloads.
+################################################################################
+
+#
+#    TofuBotsAdjustments.DruidForms.Enable
+#        Description: Druid bot forms (travel, spec form, root breaks).
+#        Default:     0 - (Disabled, stock forms)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.DruidForms.Enable = 0
+
+#
+#    TofuBotsAdjustments.DruidForms.TravelDistance
+#        Description: Yards a druid bot must still cover before it takes Travel Form (15 to 100).
+#        Default:     30
+
+TofuBotsAdjustments.DruidForms.TravelDistance = 30
