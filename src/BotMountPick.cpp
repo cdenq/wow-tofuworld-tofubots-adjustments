@@ -175,16 +175,46 @@ namespace TofuBots::MountPick
                 Consider(ground, spellId, groundSpeed, false);
         }
 
-        // Druid forms, after the mounts so a mount keeps a tie: flight forms where the druid may fly (Cold Weather Flying in Northrend and the old-world permission, as for flying mounts), Travel Form only when it has no ground mount.
+        // Druid forms (Chris, 2026-12-20): to fly, the fastest flight form the druid may take here comes before every flying mount (Cold Weather Flying in Northrend and the old-world permission apply as for flying mounts); on the ground the order is a ground mount, then a flying mount on the ground, then Travel Form (flight forms give no ground speed, so they are never a ground choice).
         if (bot->getClass() != CLASS_DRUID)
             return;
+        if (uint32 const form = BestFlightForm(bot))
+        {
+            flyer.spellId = form;
+            flyer.speed = form == SPELL_SWIFT_FLIGHT_FORM ? SWIFT_FLIGHT_FORM_SPEED : FLIGHT_FORM_SPEED;
+            flyer.isFlyer = true;
+            flyer.isForm = true;
+        }
         SpellInfo const* info = nullptr;
-        if (FormUsable(bot, SPELL_SWIFT_FLIGHT_FORM, info) && CanFlyHere(bot, info))
-            Consider(flyer, SPELL_SWIFT_FLIGHT_FORM, SWIFT_FLIGHT_FORM_SPEED, true, true);
-        if (FormUsable(bot, SPELL_FLIGHT_FORM, info) && CanFlyHere(bot, info))
-            Consider(flyer, SPELL_FLIGHT_FORM, FLIGHT_FORM_SPEED, true, true);
         if (!ground.spellId && FormUsable(bot, SPELL_TRAVEL_FORM, info))
             Consider(ground, SPELL_TRAVEL_FORM, TRAVEL_FORM_SPEED, false, true);
+    }
+
+    uint32 BestFlightForm(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_DRUID)
+            return 0;
+        SpellInfo const* info = nullptr;
+        if (FormUsable(bot, SPELL_SWIFT_FLIGHT_FORM, info) && CanFlyHere(bot, info))
+            return SPELL_SWIFT_FLIGHT_FORM;
+        if (FormUsable(bot, SPELL_FLIGHT_FORM, info) && CanFlyHere(bot, info))
+            return SPELL_FLIGHT_FORM;
+        return 0;
+    }
+
+    uint32 FormSpellOf(Player* bot)
+    {
+        switch (bot->GetShapeshiftForm())
+        {
+            case FORM_TRAVEL:
+                return SPELL_TRAVEL_FORM;
+            case FORM_FLIGHT:
+                return SPELL_FLIGHT_FORM;
+            case FORM_FLIGHT_EPIC:
+                return SPELL_SWIFT_FLIGHT_FORM;
+            default:
+                return 0;
+        }
     }
 
     SpellCastResult CastMount(Player* bot, uint32 spellId)

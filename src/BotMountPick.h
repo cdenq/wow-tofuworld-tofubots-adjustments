@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): choosing and casting a bot's mount, shared by bot mount (BotMount.cpp) and passive follow (BotPassiveFollow.cpp).
  *
- * ChooseMounts picks the fastest flyer the bot may fly where it stands and the fastest mount it may ride on the ground there, from the mounts it knows; scaling mounts (Invincible, Celestial Steed, and others, whose base spell carries no speed aura) are ranked by the bot's riding skill. Druid forms count too: Swift Flight Form and Flight Form as flyers, Travel Form as a ground mount only for a druid with no ground mount. CastMount casts instantly (TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_GCD), so follow movement cannot interrupt it; the cast's own location, combat, and flying checks still run.
+ * ChooseMounts picks the fastest flyer the bot may fly where it stands and the fastest mount it may ride on the ground there, from the mounts it knows; scaling mounts (Invincible, Celestial Steed, and others, whose base spell carries no speed aura) are ranked by the bot's riding skill. Druid forms count too: the fastest flight form comes before every flying mount (Chris, 2026-12-20), and Travel Form is a ground mount only for a druid with no ground mount (flying mounts count on the ground at their ground speed). CastMount casts instantly (TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_GCD), so follow movement cannot interrupt it; the cast's own location, combat, and flying checks still run.
  */
 
 #ifndef TOFUBOTS_MOUNT_PICK_H
@@ -33,6 +33,12 @@ namespace TofuBots::MountPick
 
     // Whether the bot may take off where it stands with this spell: not in water, area flyable without the no-fly flag, no battlefield forbidding flight, and Player::canFlyInZone (its OnPlayerCanFlyInZone hooks and Cold Weather Flying).
     bool CanFlyHere(Player* bot, SpellInfo const* info);
+
+    // A druid's fastest flight form it may take and fly here (Swift Flight Form, else Flight Form), 0 when none.
+    uint32 BestFlightForm(Player* bot);
+
+    // The travel or flight form spell the bot is in (Travel Form, Flight Form, Swift Flight Form), 0 otherwise.
+    uint32 FormSpellOf(Player* bot);
 
     // The fastest flyer the bot may fly here (flyer.spellId 0 when none), and the fastest mount it may ride on the ground here (ground.spellId 0 when none).
     void ChooseMounts(Player* bot, MountChoice& flyer, MountChoice& ground);

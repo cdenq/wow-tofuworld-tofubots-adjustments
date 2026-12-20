@@ -1081,6 +1081,9 @@ namespace
     // Uses the item through the client's use-item packet, so item scripts and the core's checks run as for a player.
     void UseItemWithTargets(Player* bot, Item* item, uint32 spellId, SpellCastTargets& targets)
     {
+        // A druid leaves its form when the item's spell works only in caster form (playerbots fork, PlayerbotAI::TofuLeaveDruidFormFor).
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+            botAI->TofuLeaveDruidFormFor(sSpellMgr->GetSpellInfo(spellId));
         WorldPacket packet(CMSG_USE_ITEM);
         uint8 const castCount = 1;
         uint32 const glyphIndex = 0;
@@ -1686,9 +1689,11 @@ namespace
             bot->StopMoving();
             if (job.needsLance && !bot->HasAura(SPELL_LANCE_EQUIPPED))
                 return Fail("I need a lance equipped to ride " + target->GetName() + ".");
-            // Mounted players cannot click vehicles.
+            // Mounted players cannot click vehicles; a druid leaves its form first (Chris, 2026-12-20; the core's vehicle entry removes mounts, not forms), and druid forms puts its spec form back after it gets out.
             if (bot->IsMounted())
                 bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
+                bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
             NoteLanceClick(bot->GetGUID());
             target->HandleSpellClick(bot);
             if (!bot->GetVehicle())

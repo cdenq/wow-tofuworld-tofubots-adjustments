@@ -6,6 +6,7 @@
  * Here, while a real player is mounted, his own bots in his group (same map, within TofuBotsAdjustments.Mount.Range yards) are checked once a second, and at once on the tick after his mount aura is applied:
  *   - an unmounted bot mounts its fastest usable flyer when he flies (any SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED aura on him), else its fastest ground mount;
  *   - a bot on a ground mount while he flies swaps to its fastest usable flyer, if it has one that works where it stands.
+ *   - a druid bot in Travel Form or a flight form matches him (Chris, 2026-12-20): when he flies, its fastest flight form, else a flying mount; on the ground, a ground mount, else a flying mount on the ground, else Travel Form. A druid still in the air under a master on the ground lands first. An unmounted druid gets the same order through the mount pick (flight forms before flying mounts).
  * Mounts are chosen and cast by BotMountPick.h (instant cast, so the bot's follow movement cannot interrupt it; the cast's own location, combat, and flying checks still run). Dismounting stays with stock playerbots (the playerbots fork keeps a following bot mounted until it is within 10 yards of its dismounted master).
  * With bot mount on, every bot also gets strategy "tofu follow fly" (BotPassiveFollow.cpp), so a bot on a flyer takes off within half a second of its master and lands with him.
  *
@@ -171,6 +172,45 @@ namespace
             LOG_INFO("module", "TofuBotsAdjustments: {} could not swap to flyer {} ({}) (cast result {}); back on {} ({}).", member->GetName(), flyer.spellId, SpellName(flyer.spellId), uint32(result), used, SpellName(used));
     }
 
+    // A druid bot in Travel Form or a flight form while the master rides (Chris, 2026-12-20): it matches him. When he flies: its fastest flight form, else a flying mount. On the ground: a ground mount, else a flying mount on the ground, else Travel Form (flight forms give no ground speed). A druid flying in a flight form under a master on the ground lands first (take-off and landing, "tofu follow fly").
+    void ReformDruid(Player* master, Player* member, PlayerbotAI* ai, bool masterFlying)
+    {
+        uint32 const current = TofuBots::MountPick::FormSpellOf(member);
+        if (!current)
+            return;
+        if (!member->IsAlive() || member->IsInCombat() || ai->GetState() == BOT_STATE_COMBAT || member->IsInFlight() || member->GetVehicle() || member->InArena() || !member->IsOutdoors())
+            return;
+        if (member->GetExactDist(master) > settings.range || member->IsNonMeleeSpellCast(false))
+            return;
+        if (!ai->HasStrategy("mount", BOT_STATE_NON_COMBAT) || ai->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            return;
+        if (!masterFlying && member->HasUnitMovementFlag(MOVEMENTFLAG_FLYING))
+            return;
+
+        MountChoice flyer;
+        MountChoice ground;
+        ChooseMounts(member, flyer, ground);
+        uint32 const want = (masterFlying && flyer.spellId) ? flyer.spellId : ground.spellId;
+        if (!want || want == current)
+            return;
+
+        ai->RemoveShapeshift();
+        SpellCastResult result = CastMount(member, want);
+        uint32 used = want;
+        if (result != SPELL_CAST_OK && want == flyer.spellId && ground.spellId && ground.spellId != want)
+        {
+            used = ground.spellId;
+            result = CastMount(member, used);
+        }
+
+        if (!settings.log)
+            return;
+        if (result == SPELL_CAST_OK)
+            LOG_INFO("module", "TofuBotsAdjustments: {} changed {} ({}) for {} ({}) to ride with {} (master flying {}).", member->GetName(), current, SpellName(current), used, SpellName(used), master->GetName(), masterFlying ? 1 : 0);
+        else if (LogFailureNow(member->GetGUID()))
+            LOG_INFO("module", "TofuBotsAdjustments: {} could not change {} ({}) for {} ({}) (cast result {}).", member->GetName(), current, SpellName(current), used, SpellName(used), uint32(result));
+    }
+
     void CheckBots(Player* master)
     {
         Group* group = master->GetGroup();
@@ -193,7 +233,9 @@ namespace
 
             if (!member->IsMounted())
             {
-                if (CanMountWithMaster(master, member, ai, false))
+                if (member->getClass() == CLASS_DRUID && TofuBots::MountPick::FormSpellOf(member))
+                    ReformDruid(master, member, ai, masterFlying);
+                else if (CanMountWithMaster(master, member, ai, false))
                     MountBot(master, member, ai, masterFlying);
             }
             else if (masterFlying && !member->HasIncreaseMountedFlightSpeedAura() && CanMountWithMaster(master, member, ai, true))
