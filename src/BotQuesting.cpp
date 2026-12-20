@@ -6,6 +6,7 @@
  *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispers the vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ...".
  *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          the quest check (BotQuestTally.cpp): compares every own bot of the master in his group with his quest log and posts, in the Playerbots channel, what each bot lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that he does not. It changes nothing. However many bots hear it, the check runs once.
+ *   qhard [all]    hard sync (BotQuestTally.cpp): the bot drops every quest in its log and on its hidden quest shelf, then takes every quest of the master's log and shelf it can, with his progress and quest items; "qhard all" does it for every own bot of his in his group. One report in the Playerbots channel.
  *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle, at the bot's formation slot (its distance and angle from the leader's facing), so vehicles keep the formation while moving; with no slot (melee) at VEHICLE_FOLLOW_DISTANCE and a random angle. Stock follow moves the bot's body, not the vehicle.
@@ -93,12 +94,14 @@ namespace
     std::string const CMD_QITEM = "qitem";
     std::string const CMD_QSYNC = "qsync";
     std::string const CMD_QNPC = "qnpc";
+    std::string const CMD_QHARD = "qhard";
 
     std::string const ACT_RIDE = "tofu ride";
     std::string const ACT_VCAST = "tofu vcast";
     std::string const ACT_QITEM = "tofu qitem";
     std::string const ACT_QSYNC = "tofu qsync";
     std::string const ACT_QNPC = "tofu qnpc";
+    std::string const ACT_QHARD = "tofu qhard";
     std::string const QNPC_JOB = "tofu qnpc job";
     std::string const JOB = "tofu quest job";
     std::string const VEHICLE_FOLLOW = "tofu vehicle follow";
@@ -1447,6 +1450,27 @@ namespace
         }
     };
 
+    // qhard: asks the quest tally to hard sync this bot, or with "all" every own bot of the master in his group (one run and one report however many bots heard it).
+    class TofuQHardAction : public Action
+    {
+    public:
+        TofuQHardAction(PlayerbotAI* botAI) : Action(botAI, ACT_QHARD) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = CommandingMaster(bot, botAI, event);
+            if (!master)
+                return false;
+            if (!TofuBots::QuestTally::Enabled())
+            {
+                botAI->TellMaster("Hard sync is off (TofuBotsAdjustments.QuestTally.Enable).");
+                return false;
+            }
+            TofuBots::QuestTally::RequestHardSync(master, bot, event.getParam().find("all") != std::string::npos);
+            return true;
+        }
+    };
+
     // qnpc: takes the quest giver the master targets as this bot's errand.
     class TofuQNpcAction : public Action
     {
@@ -1958,6 +1982,7 @@ namespace
             triggers.push_back(new TriggerNode(CMD_VCAST, { NextAction(ACT_VCAST, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_QITEM, { NextAction(ACT_QITEM, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_QSYNC, { NextAction(ACT_QSYNC, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_QHARD, { NextAction(ACT_QHARD, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_QNPC, { NextAction(ACT_QNPC, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(QNPC_JOB, { NextAction(QNPC_JOB, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(VEHICLE_MIRROR, { NextAction(VEHICLE_MIRROR, ACTION_EMERGENCY + 6.0f) }));
@@ -1991,6 +2016,7 @@ namespace
             creators[CMD_VCAST] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_VCAST); };
             creators[CMD_QITEM] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QITEM); };
             creators[CMD_QSYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QSYNC); };
+            creators[CMD_QHARD] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QHARD); };
             creators[CMD_QNPC] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_QNPC); };
             creators[QNPC_JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuQNpcJobTrigger(botAI); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuQuestJobTrigger(botAI); };
@@ -2010,6 +2036,7 @@ namespace
             creators[ACT_VCAST] = [](PlayerbotAI* botAI) -> Action* { return new TofuVCastAction(botAI); };
             creators[ACT_QITEM] = [](PlayerbotAI* botAI) -> Action* { return new TofuQItemAction(botAI); };
             creators[ACT_QSYNC] = [](PlayerbotAI* botAI) -> Action* { return new TofuQSyncAction(botAI); };
+            creators[ACT_QHARD] = [](PlayerbotAI* botAI) -> Action* { return new TofuQHardAction(botAI); };
             creators[ACT_QNPC] = [](PlayerbotAI* botAI) -> Action* { return new TofuQNpcAction(botAI); };
             creators[QNPC_JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuQNpcJobAction(botAI); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuQuestJobAction(botAI); };
@@ -2072,7 +2099,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride with lances, vcast, qitem, qsync quest check, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride with lances, vcast, qitem, qsync quest check, qhard hard sync, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
     }
 
 private:

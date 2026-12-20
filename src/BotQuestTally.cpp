@@ -12,6 +12,10 @@
  *
  * Quest check (qsync): compares each own bot's quest log with the master's; a bot matches his quest only with that quest or an equivalent (the same title in the same zone, an Alliance and Horde pair of player_factionchange_quests, or a listed copy), in its log or turned in (a daily, weekly, or monthly this period); a bot whose class or race cannot take his quest works toward an equivalent it can take, else the line "<quest> cannot be taken by A, B (class or race)." names it; a chain step it needs is named as its own copy. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra, one line for each set of bots with the same extras ("All N bots have quests you do not: ...", "A, B (2/N) have ...", "A has ..."); a step every checked bot shares (more than one) names "all N bots" instead of the names. Then "Quest check: x/y bots match your quest log."
  *
+ * Hard sync (qhard): each bot drops every quest in its log and on its hidden quest shelf, then takes every quest of the master's log and shelf it can (CanTakeQuest; its own class or race copy where his is not for it), with his kill, object, and player-kill counts and the quest items he holds (made up for it). Whispered "qhard" syncs that bot, "qhard all" every own bot in his group; requests within HARD_SYNC_GATHER_MS make one run with one report: a line per set of bots with the same result (quests dropped, his quests taken out of how many, the bots), the quests a set could not take with why, then "Hard sync done: x/y bots match your quests."
+ *
+ * Shelf mirror (mod-tofu-quest-shelf's listener, while QuestTally.Enable is 1): when the master shelves a quest, his multibox alts shelve their copy (with its progress) instead of abandoning it; when he takes one back, they take theirs back; when he drops one from his shelf, they drop theirs. "Shelved <quest>: x/y." counts the alts that had it.
+ *
  * Hooks run on the master's map thread and only queue; rounds and checks run on the world thread at the top of every world update, when no map is updating.
  */
 
@@ -35,6 +39,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 
+#include "TofuQuestShelf.h"
 #include "TofuQuestVersions.h"
 
 #include "BotChannel.h"
@@ -55,6 +60,8 @@ namespace
     constexpr uint32 CHECK_REPEAT_MS = 3000;      // one qsync check per master in this time, however many bots heard the command
     constexpr uint32 GIVER_TIMEOUT_MS = 45000;
     constexpr int MAX_CHAIN_DEPTH = 8;
+    constexpr uint32 HARD_SYNC_GATHER_MS = 2000;  // qhard: bots that hear one party command within this time sync in one run
+    constexpr uint32 HARD_SYNC_REPEAT_MS = 5000;  // qhard: requests this soon after a run are dropped (late hearers of the same command)
 
     struct Settings
     {
@@ -121,6 +128,25 @@ namespace
     std::unordered_map<ObjectGuid, std::unordered_map<ObjectGuid, bool>> giverReports;
     std::vector<ObjectGuid> checkRequests;
     std::unordered_map<ObjectGuid, uint32> lastCheckMs;
+
+    // qhard: per master, the bots that asked (or all of his bots) and when the first asked; and when his last run was.
+    struct HardSyncRequest
+    {
+        uint32 firstMs = 0;
+        bool all = false;
+        std::vector<ObjectGuid> bots;
+    };
+    std::unordered_map<ObjectGuid, HardSyncRequest> hardSyncRequests;
+    std::unordered_map<ObjectGuid, uint32> lastHardSyncMs;
+
+    // Shelf mirror: the master's shelf changes, queued on his map thread for the world thread.
+    struct ShelfEvent
+    {
+        ObjectGuid master;
+        uint32 questId = 0;
+        TofuQuestShelf::Event event = TofuQuestShelf::Event::Shelved;
+    };
+    std::vector<ShelfEvent> shelfEvents;
 
     // ---------------------------------------------------------------- helpers
 
@@ -942,6 +968,362 @@ namespace
                 it = getMSTimeDiff(it->second, now) >= CHECK_REPEAT_MS ? lastCheckMs.erase(it) : std::next(it);
     }
 
+    // ---------------------------------------------------------------- hard sync (qhard)
+
+    // Bot names for a line: "all N bots" when the set is every bot of the run (more than one), else the names.
+    std::string NamesText(std::vector<std::string> const& names, std::size_t botCount)
+    {
+        if (botCount > 1 && names.size() == botCount)
+            return "all " + std::to_string(botCount) + " bots";
+        std::string out;
+        for (std::string const& name : names)
+            out += (out.empty() ? "" : ", ") + name;
+        return out;
+    }
+
+    // As WorldSession::HandleQuestLogRemoveQuest, without the script hook (no multibox or tally reaction to a bot) and the quest tracker row. False when its source item cannot be taken back (equipped): the quest stays.
+    bool DropFromLog(Player* bot, uint16 slot)
+    {
+        uint32 const questId = bot->GetQuestSlotQuestId(slot);
+        if (!questId)
+            return false;
+        if (!bot->TakeQuestSourceItem(questId, false))
+            return false;
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+        {
+            if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
+                bot->RemoveTimedQuest(questId);
+            if (quest->HasFlag(QUEST_FLAGS_FLAGS_PVP))
+            {
+                bot->pvpInfo.IsHostile = bot->pvpInfo.IsInHostileArea || bot->HasPvPForcingQuest();
+                bot->UpdatePvPState();
+            }
+        }
+        bot->AbandonQuest(questId);
+        bot->RemoveActiveQuest(questId);
+        bot->RemoveTimedAchievement(ACHIEVEMENT_TIMED_TYPE_QUEST, questId);
+        bot->SetQuestSlot(slot, 0);
+        return true;
+    }
+
+    // The quest items of the bot's quest that the master holds for his: up to his count (bags and bank) and the quest's need, made up for the bot.
+    void GiveQuestItems(Player* master, Player* bot, Quest const* his, Quest const* target)
+    {
+        for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+        {
+            uint32 const itemId = target->RequiredItemId[i];
+            if (!itemId || !target->RequiredItemCount[i])
+                continue;
+            bool hisToo = false;
+            for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
+                hisToo = hisToo || his->RequiredItemId[j] == itemId;
+            if (!hisToo)
+                continue;
+            uint32 const want = std::min<uint32>(master->GetItemCount(itemId, true), target->RequiredItemCount[i]);
+            uint32 const have = bot->GetItemCount(itemId, true);
+            if (want > have)
+                bot->AddItem(itemId, want - have);
+        }
+    }
+
+    // The master's kill, object, and player-kill counts and explored flag onto the bot's quest in its log (only objectives his quest shares), then the completion check.
+    void CopyProgress(Player* master, Player* bot, Quest const* his, Quest const* target)
+    {
+        uint32 const hisId = his->GetQuestId();
+        uint32 const targetId = target->GetQuestId();
+        QuestStatusMap const& masterMap = master->getQuestStatusMap();
+        auto const mine = masterMap.find(hisId);
+        QuestStatusMap& botMap = bot->getQuestStatusMap();
+        auto theirs = botMap.find(targetId);
+        uint16 const slot = bot->FindQuestSlot(targetId);
+        if (mine == masterMap.end() || theirs == botMap.end() || slot >= MAX_QUEST_LOG_SIZE)
+            return;
+        QuestStatusData const& from = mine->second;
+        QuestStatusData& to = theirs->second;
+        for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+        {
+            if (!target->RequiredNpcOrGo[i] || target->RequiredNpcOrGo[i] != his->RequiredNpcOrGo[i])
+                continue;
+            uint16 const count = std::min<uint16>(from.CreatureOrGOCount[i], uint16(target->RequiredNpcOrGoCount[i]));
+            if (count > to.CreatureOrGOCount[i])
+            {
+                to.CreatureOrGOCount[i] = count;
+                bot->SetQuestSlotCounter(slot, i, count);
+            }
+        }
+        if (target->GetPlayersSlain() && target->GetPlayersSlain() == his->GetPlayersSlain() && from.PlayerCount > to.PlayerCount)
+        {
+            to.PlayerCount = std::min<uint16>(from.PlayerCount, uint16(target->GetPlayersSlain()));
+            bot->SetQuestSlotCounter(slot, QUEST_PVP_KILL_SLOT, to.PlayerCount);
+        }
+        // A quest a script completes by event has no explored flag to copy: his completion stands for it.
+        if (from.Explored || (target == his && from.Status == QUEST_STATUS_COMPLETE && his->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT)))
+            to.Explored = true;
+        bot->GetQuestStatusSaveMap()[targetId] = true;
+        GiveQuestItems(master, bot, his, target);
+        if (bot->GetQuestStatus(targetId) != QUEST_STATUS_COMPLETE && bot->CanCompleteQuest(targetId))
+            bot->CompleteQuest(targetId);
+    }
+
+    // The quest the bot takes for one of the master's: his, else its own class or race copy. Sets why when none.
+    Quest const* TargetFor(Player* bot, Quest const* his, std::string& why)
+    {
+        if (!ClassOrRaceBlocks(bot, his))
+            return his;
+        if (Quest const* other = EquivalentForBot(bot, his))
+            return other;
+        why = "wrong class or race";
+        return nullptr;
+    }
+
+    struct HardSyncResult
+    {
+        std::string name;
+        uint32 dropped = 0;
+        uint32 took = 0;
+        std::vector<std::string> missing; // "<quest> (why)"
+    };
+
+    HardSyncResult HardSyncBot(Player* master, Player* bot, std::vector<Quest const*> const& log, std::vector<TofuQuestShelf::Entry> const& shelf)
+    {
+        HardSyncResult result;
+        result.name = bot->GetName();
+
+        // Drop everything: its hidden shelf, then its log.
+        result.dropped += TofuQuestShelf::Clear(bot);
+        for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            if (DropFromLog(bot, slot))
+                ++result.dropped;
+
+        for (Quest const* his : log)
+        {
+            std::string why;
+            Quest const* target = TargetFor(bot, his, why);
+            if (target && !InLog(bot, target->GetQuestId()))
+            {
+                if (!bot->CanTakeQuest(target, false) || !bot->SatisfyQuestLog(false) || !bot->CanAddQuest(target, false))
+                    why = BlockReason(bot, target);
+                else
+                {
+                    bot->AddQuestAndCheckCompletion(target, nullptr);
+                    if (!InLog(bot, target->GetQuestId()))
+                        why = "the server did not add it";
+                    else
+                        CopyProgress(master, bot, his, target);
+                }
+            }
+            if (why.empty())
+                ++result.took;
+            else
+                result.missing.push_back(QuestLink(his) + " (" + why + ")");
+        }
+
+        for (TofuQuestShelf::Entry const& entry : shelf)
+        {
+            Quest const* his = sObjectMgr->GetQuestTemplate(entry.quest);
+            if (!his)
+                continue;
+            std::string why;
+            Quest const* target = TargetFor(bot, his, why);
+            if (target && !bot->CanTakeQuest(target, false))
+                why = BlockReason(bot, target);
+            if (!why.empty())
+            {
+                result.missing.push_back(QuestLink(his) + " (" + why + ")");
+                continue;
+            }
+            // His progress when it is the same quest; its own copy starts at zero.
+            TofuQuestShelf::Entry copy;
+            copy.quest = target->GetQuestId();
+            if (target == his)
+                copy = entry;
+            GiveQuestItems(master, bot, his, target);
+            TofuQuestShelf::Put(bot, copy);
+            ++result.took;
+        }
+        return result;
+    }
+
+    void RunHardSync(Player* master, std::vector<Player*> const& bots)
+    {
+        if (bots.empty())
+        {
+            TofuBots::Channel::MasterLine(master, "Hard sync: none of your bots is in your group.");
+            return;
+        }
+
+        std::vector<Quest const*> log;
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            if (uint32 const questId = master->GetQuestSlotQuestId(slot))
+                if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+                    log.push_back(quest);
+        std::vector<TofuQuestShelf::Entry> const shelf = TofuQuestShelf::Enabled() ? TofuQuestShelf::Get(master) : std::vector<TofuQuestShelf::Entry>();
+        std::size_t const total = log.size() + shelf.size();
+
+        // Bots with the same quests missing (and so the same count taken) share a line.
+        struct Group
+        {
+            std::vector<std::string> missing;
+            std::vector<std::string> names;
+            uint32 dropped = 0;
+            uint32 took = 0;
+        };
+        std::vector<Group> groups;
+        uint32 matching = 0;
+        for (Player* bot : bots)
+        {
+            HardSyncResult result = HardSyncBot(master, bot, log, shelf);
+            LOG_INFO("module", "TofuBotsAdjustments: hard sync of {} for {}: dropped {}, took {}/{}.", result.name, master->GetName(), result.dropped, result.took, total);
+            if (result.missing.empty())
+                ++matching;
+            auto group = std::find_if(groups.begin(), groups.end(), [&result](Group const& known) { return known.missing == result.missing; });
+            if (group == groups.end())
+            {
+                groups.push_back({ result.missing, { result.name }, result.dropped, result.took });
+                continue;
+            }
+            group->names.push_back(result.name);
+            group->dropped += result.dropped;
+        }
+
+        // Full sets first, then the sets that miss something.
+        std::stable_sort(groups.begin(), groups.end(), [](Group const& a, Group const& b) { return a.missing.empty() && !b.missing.empty(); });
+        for (Group const& group : groups)
+        {
+            std::string const head = "Hard sync: dropped " + std::to_string(group.dropped) + " quests, took " + std::to_string(group.took) + "/" + std::to_string(total) + " of your quests: " + NamesText(group.names, bots.size()) + ".";
+            if (group.missing.empty())
+            {
+                TofuBots::Channel::MasterLine(master, head);
+                continue;
+            }
+            for (std::string const& text : TofuBots::Channel::ListLines(head + " Not taken:", group.missing))
+                TofuBots::Channel::MasterLine(master, text);
+        }
+        TofuBots::Channel::MasterLine(master, "Hard sync done: " + std::to_string(matching) + "/" + std::to_string(bots.size()) + " bots match your quests.");
+    }
+
+    void ProcessHardSyncs(uint32 now)
+    {
+        std::vector<std::pair<ObjectGuid, HardSyncRequest>> ready;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            for (auto it = hardSyncRequests.begin(); it != hardSyncRequests.end();)
+            {
+                if (getMSTimeDiff(it->second.firstMs, now) < HARD_SYNC_GATHER_MS)
+                {
+                    ++it;
+                    continue;
+                }
+                lastHardSyncMs[it->first] = now;
+                ready.emplace_back(it->first, std::move(it->second));
+                it = hardSyncRequests.erase(it);
+            }
+            if (lastHardSyncMs.size() > 256)
+                for (auto it = lastHardSyncMs.begin(); it != lastHardSyncMs.end();)
+                    it = getMSTimeDiff(it->second, now) >= HARD_SYNC_REPEAT_MS ? lastHardSyncMs.erase(it) : std::next(it);
+        }
+        for (auto& [masterGuid, request] : ready)
+        {
+            Player* master = ObjectAccessor::FindPlayer(masterGuid);
+            if (!master || !master->IsInWorld())
+                continue;
+            std::vector<Player*> bots;
+            for (Player* bot : OwnBotsOf(master))
+                if (request.all || std::find(request.bots.begin(), request.bots.end(), bot->GetGUID()) != request.bots.end())
+                    bots.push_back(bot);
+            RunHardSync(master, bots);
+        }
+    }
+
+    // ---------------------------------------------------------------- shelf mirror
+
+    // The bot's copy of the master's quest: his, else an equivalent (its class or faction copy) that passes the test.
+    template <typename Test>
+    uint32 CopyOf(uint32 questId, Test test)
+    {
+        if (test(questId))
+            return questId;
+        for (uint32 otherId : EquivalentsOf(questId))
+            if (test(otherId))
+                return otherId;
+        return 0;
+    }
+
+    void ProcessShelfEvents()
+    {
+        std::vector<ShelfEvent> events;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            events.swap(shelfEvents);
+        }
+        for (ShelfEvent const& shelfEvent : events)
+        {
+            Player* master = ObjectAccessor::FindPlayer(shelfEvent.master);
+            if (!master || !master->IsInWorld())
+                continue;
+            uint32 had = 0, done = 0;
+            std::vector<std::string> failed;
+            for (Player* bot : TofuAutonomousAlt::MultiboxAltsOf(master))
+            {
+                switch (shelfEvent.event)
+                {
+                    case TofuQuestShelf::Event::Shelved:
+                    {
+                        uint32 const copy = CopyOf(shelfEvent.questId, [bot](uint32 id) { return InLog(bot, id); });
+                        if (!copy)
+                            break;
+                        ++had;
+                        std::string const why = TofuQuestShelf::Shelve(bot, copy);
+                        if (why.empty())
+                            ++done;
+                        else
+                            failed.push_back(std::string(bot->GetName()) + " (" + why + ")");
+                        break;
+                    }
+                    case TofuQuestShelf::Event::TakenBack:
+                    case TofuQuestShelf::Event::Dropped:
+                    {
+                        std::vector<TofuQuestShelf::Entry> const botShelf = TofuQuestShelf::Get(bot);
+                        uint32 const copy = CopyOf(shelfEvent.questId, [&botShelf](uint32 id)
+                        {
+                            return std::any_of(botShelf.begin(), botShelf.end(), [id](TofuQuestShelf::Entry const& e) { return e.quest == id; });
+                        });
+                        if (!copy)
+                            break;
+                        ++had;
+                        if (shelfEvent.event == TofuQuestShelf::Event::Dropped)
+                        {
+                            if (TofuQuestShelf::Drop(bot, copy))
+                                ++done;
+                        }
+                        else if (TofuQuestShelf::TakeBack(bot, copy).empty())
+                            ++done;
+                        // A bot that cannot take it back yet (full log) keeps it on its shelf; the accept tally names it.
+                        break;
+                    }
+                }
+            }
+            // Taking back is an accept: the accept tally already counts it.
+            if (shelfEvent.event == TofuQuestShelf::Event::TakenBack || !had)
+                continue;
+            std::string const verb = shelfEvent.event == TofuQuestShelf::Event::Shelved ? "Shelved " : "Dropped from the shelf ";
+            TofuBots::Channel::MasterLine(master, verb + QuestLink(shelfEvent.questId) + ": " + std::to_string(done) + "/" + std::to_string(had) + ".");
+            if (!failed.empty())
+                for (std::string const& text : TofuBots::Channel::ListLines("Failed:", failed))
+                    TofuBots::Channel::MasterLine(master, text);
+        }
+    }
+
+    // The quest shelf's listener: the master's map thread, so it only queues. Declining lets the shelf fire the abandon hook (multibox drops the quest from the alts), as before.
+    bool OnShelfChange(Player* player, uint32 questId, TofuQuestShelf::Event event)
+    {
+        if (!settings.enable || !player || !TofuBots::IsClientPlayer(player))
+            return false;
+        std::lock_guard<std::mutex> guard(lock);
+        shelfEvents.push_back({ player->GetGUID(), questId, event });
+        return true;
+    }
+
     // A real player playing through a client, in a group: his quest events start rounds.
     bool IsTalliedMaster(Player* player)
     {
@@ -962,6 +1344,23 @@ namespace TofuBots::QuestTally
             return;
         std::lock_guard<std::mutex> guard(lock);
         checkRequests.push_back(master->GetGUID());
+    }
+
+    void RequestHardSync(Player* master, Player* bot, bool all)
+    {
+        if (!settings.enable || !master || !bot)
+            return;
+        uint32 const now = getMSTime();
+        ObjectGuid const guid = master->GetGUID();
+        std::lock_guard<std::mutex> guard(lock);
+        auto last = lastHardSyncMs.find(guid);
+        if (last != lastHardSyncMs.end() && getMSTimeDiff(last->second, now) < HARD_SYNC_REPEAT_MS)
+            return;
+        auto found = hardSyncRequests.find(guid);
+        if (found == hardSyncRequests.end())
+            found = hardSyncRequests.emplace(guid, HardSyncRequest{ now, false, {} }).first;
+        found->second.all = found->second.all || all;
+        found->second.bots.push_back(bot->GetGUID());
     }
 
     void StartGiverRound(Player* master, ObjectGuid giver, std::string const& giverName)
@@ -1017,6 +1416,8 @@ public:
     void OnStartup() override
     {
         LOG_INFO("module", "TofuBotsAdjustments: quest tally {} (wait {} s; accepts, turn-ins, and abandons by mod-autonomous-altbots multibox).", settings.enable ? "enabled" : "disabled", settings.waitMs / IN_MILLISECONDS);
+        TofuQuestShelf::SetListener(&OnShelfChange);
+        LOG_INFO("module", "TofuBotsAdjustments: hard sync (qhard) and quest shelf mirror {} (multibox alts shelve, take back, and drop with their master).", settings.enable ? "enabled" : "disabled");
     }
 
     // World thread, no map updating: rounds may read and change bots on any map.
@@ -1024,6 +1425,8 @@ public:
     {
         uint32 const now = getMSTime();
         ProcessChecks(now);
+        ProcessHardSyncs(now);
+        ProcessShelfEvents();
 
         std::vector<Round> work;
         {

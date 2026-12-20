@@ -21,6 +21,9 @@ namespace TofuBots::QuestTally
     // qsync: compare every own bot of the master in his group with his quest log and post what each is missing and how to catch up. Any thread; runs on the world thread, at most once per master in 3 seconds.
     void RequestCheck(Player* master);
 
+    // qhard: the bot drops its quests and takes the master's (log and shelf). all: every own bot of his in his group. Requests within 2 s make one run and one report. Any thread.
+    void RequestHardSync(Player* master, Player* bot, bool all);
+
     // qnpc: a bot of the master starts or joins the round for this quest giver (the first bot to get the command starts it). Any thread.
     void StartGiverRound(Player* master, ObjectGuid giver, std::string const& giverName);
 
