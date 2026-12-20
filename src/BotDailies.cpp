@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree for Frost and Unholy, and "dailies assist" (the stock spec strategies plus grind-mode quest pulls) for everyone else; and the "passive follow" toggle.
  *
- * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; every other bot (healer specs and Blood death knights included) keeps its stock spec strategies (assist, attack, heal the group at the stock thresholds, mount and dismount with its master as stock and bot mount do) and gets "dailies assist" in both engines: in grind mode (the stock "grind" non-combat strategy, set by the master) out of combat it attacks the nearest quest target, and in combat it opens on a quest target out of melee range with a class ranged opener once; it also takes off and lands with its master (TofuBots::PassiveFollow::FLY). The master's whisper "passive follow" is a second toggle, exclusive with dailies and gathering, that runs "passive follow" on any class (BotPassiveFollow.cpp: stays on its fastest mount, follows, never starts a fight, fights back only when on foot in combat). The toggles are stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
+ * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; every other bot (healer specs and Blood death knights included) keeps its stock spec strategies (assist, attack, heal the group at the stock thresholds, mount and dismount with its master as stock and bot mount do) and gets "dailies assist" in both engines: in grind mode (the stock "grind" non-combat strategy, set by the master) out of combat it attacks the nearest quest target, and in combat it opens on a quest target out of melee range with a class ranged opener once; it also takes off and lands with its master (strategy "tofu follow fly", which every bot has, BotPassiveFollow.cpp). The master's whisper "passive follow" is a second toggle, exclusive with dailies and gathering, that runs "passive follow" on any class (BotPassiveFollow.cpp: stays on its fastest mount, follows, never starts a fight, fights back only when on foot in combat). The toggles are stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
  *
  * Big boss: an elite, rare elite, boss, or rare of at least BigBossLevel with more than BigBossMinHealth maximum health; a big boss also counts as elite for every elite rule.
  * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter on cooldown in combat; no Bone Shield (stock "nc" keeps trying it); a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
@@ -1985,8 +1985,7 @@ namespace
             triggers.push_back(new TriggerNode(T_QUEST_TARGET, { NextAction(A_ENGAGE, 4.5f) }));
             // In combat: above stock reach melee and reach spell, as the death knight grind pull.
             triggers.push_back(new TriggerNode(T_OPENER, { NextAction(A_OPENER, ACTION_HIGH + 6.0f) }));
-            // BotPassiveFollow.cpp's take-off and landing step, as in passive follow.
-            triggers.push_back(new TriggerNode(TofuBots::PassiveFollow::FLY, { NextAction(TofuBots::PassiveFollow::FLY, ACTION_MOVE + 6.0f) }));
+            // Take-off and landing: strategy "tofu follow fly", which every bot has (BotPassiveFollow.cpp).
 
             // Class rules (the class is fixed; the spec is read when the strategies are built, which a talent change redoes).
             Player* bot = botAI->GetBot();
@@ -2268,6 +2267,7 @@ private:
     {
         AppendToggleStrategy(sPlayerbotAIConfig.CombatStrategies);
         AppendToggleStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+        TofuBots::PassiveFollow::AppendFly();
     }
 
     bool registered = false;

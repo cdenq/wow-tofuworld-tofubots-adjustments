@@ -6,7 +6,8 @@
  * Here, while a real player is mounted, his own bots in his group (same map, within TofuBotsAdjustments.Mount.Range yards) are checked once a second, and at once on the tick after his mount aura is applied:
  *   - an unmounted bot mounts its fastest usable flyer when he flies (any SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED aura on him), else its fastest ground mount;
  *   - a bot on a ground mount while he flies swaps to its fastest usable flyer, if it has one that works where it stands.
- * Mounts are chosen and cast by BotMountPick.h (instant cast, so the bot's follow movement cannot interrupt it; the cast's own location, combat, and flying checks still run). Dismounting stays with stock playerbots.
+ * Mounts are chosen and cast by BotMountPick.h (instant cast, so the bot's follow movement cannot interrupt it; the cast's own location, combat, and flying checks still run). Dismounting stays with stock playerbots (the playerbots fork keeps a following bot mounted until it is within 10 yards of its dismounted master).
+ * With bot mount on, every bot also gets strategy "tofu follow fly" (BotPassiveFollow.cpp), so a bot on a flyer takes off within half a second of its master and lands with him.
  *
  * Runs on the master's map thread (PlayerScript::OnPlayerUpdate and UnitScript::OnAuraApply); only bots on the master's map are touched.
  */
@@ -24,6 +25,7 @@
 #include "Timer.h"
 
 #include "BotMountPick.h"
+#include "BotPassiveFollow.h"
 
 #include <mutex>
 #include <unordered_map>
@@ -210,13 +212,34 @@ namespace
 class TofuBotsMountWorldScript : public WorldScript
 {
 public:
-    TofuBotsMountWorldScript() : WorldScript("TofuBotsMountWorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD }) { }
+    TofuBotsMountWorldScript() : WorldScript("TofuBotsMountWorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD, WORLDHOOK_ON_UPDATE }) { }
 
     void OnAfterConfigLoad(bool /*reload*/) override
     {
         LoadSettings();
         LOG_INFO("server.loading", "TofuBotsAdjustments: bot mount {} (range {:.0f} yards, check every {} ms, log {}).", settings.enable ? "enabled" : "disabled", settings.range, CHECK_INTERVAL_MS, settings.log ? 1 : 0);
     }
+
+    // Take-off and landing for every bot that follows a master (strategy "tofu follow fly", BotPassiveFollow.cpp): registered on the first world tick when bot mount is on at startup, then kept in playerbots' strategy lists every tick.
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        if (!flyChecked)
+        {
+            flyChecked = true;
+            flyOn = settings.enable;
+            if (flyOn)
+            {
+                TofuBots::PassiveFollow::RegisterFly();
+                LOG_INFO("module", "TofuBotsAdjustments: take-off and landing with the master for every bot (strategy tofu follow fly).");
+            }
+        }
+        if (flyOn)
+            TofuBots::PassiveFollow::AppendFly();
+    }
+
+private:
+    bool flyChecked = false;
+    bool flyOn = false;
 };
 
 // The master's mount aura: check his bots on his next update (by then a scaling mount's variant, which carries the flight speed, is applied too).

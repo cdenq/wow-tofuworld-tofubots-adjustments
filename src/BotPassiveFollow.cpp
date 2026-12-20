@@ -5,7 +5,7 @@
  *   - Mount: out of combat and outdoors, an unmounted bot casts its fastest flyer usable where it stands, else its fastest ground mount (BotFollowCommon.h and BotMountPick.h, instant cast); a bot on a ground mount that can now fly swaps to its flyer. It stays mounted while its master walks. It waits while loot is available to it (stock looting dismounts the bot), then mounts.
  *   - Never starts a fight: multiplier "tofu passive follow" zeroes the stock actions that choose a target (dps assist, dps aoe, tank assist, attack anything, attack enemy player) and the dailies pulls, opener, and engage at all times, and out of combat every other AttackAction but its own defend (attack my target, melee) and every spell cast on another unit that is hostile or in combat (so it never heals or buffs its way into its master's fight).
  *   - Keeps riding when attacked: while mounted (or in a druid travel or flight form, which stock mounting gives druid bots when the master flies), the multiplier also zeroes stock "check mount state" (which dismounts a bot whose master is on foot or that has a target close by), every AttackAction, every spell cast, and the stock reach actions.
- *   - Takes off and lands with its master: trigger and action "tofu follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air, at the bot's formation slot (distance and angle from the master's facing; the stock follow angle spread bots over a full circle with the last one straight in front of the master). Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off. Other strategies may use the same trigger and action by name (TofuBots::PassiveFollow::FLY).
+ *   - Takes off and lands with its master (since 2026-12-20 through strategy "tofu follow fly", which every bot gets, not only passive follow): trigger and action "tofu follow fly" (a MovementAction) run the stock flight-flag step (MovementAction::UpdateMovementState) when the bot rides a flyer and its master is in the air but the bot is not, when its master is on the ground and the bot is flying within a yard of the ground, or when it flies with no flyer under it; after a take-off it restarts its follow of the master so the path is rebuilt in the air, at the bot's formation slot (distance and angle from the master's facing; the stock follow angle spread bots over a full circle with the last one straight in front of the master). Stock runs that step only inside its own movement actions, and stock "follow" moves only when the bot is more than Playerbots.FollowDistance from its master measured flat (2D), so a bot riding under a flying master never took off. Other strategies may use the same trigger and action by name (TofuBots::PassiveFollow::FLY).
  *   - Big boss mode: while TofuBots::Dailies::InBigBossFight (a living elite above TofuBotsAdjustments.Dailies.BigBossLevel is fighting the bot, its master, or a group member nearby), the multiplier zeroes nothing and the mount trigger is off, so the bot's own class and spec strategies fight as they would without passive follow (stock "check mount state" dismounts it); afterwards it is back to follow mode and mounts once combat ends. Ordinary bosses (elites at or below BigBossLevel) stay in follow mode.
  *   - Fights back on foot: in combat, unmounted, with no current target, trigger "tofu passive follow defend" targets the nearest living attacker of the bot (Unit::getAttackers) with action "tofu passive follow defend", an AttackAction; from then on its class strategies (heals included) run as usual. When combat ends it mounts again on the next check.
  *
@@ -313,8 +313,7 @@ namespace
             // Above stock follow and loot; the mount trigger is false in combat and the defend trigger out of it, so each engine runs the one that applies.
             triggers.push_back(new TriggerNode(T_MOUNT, { NextAction(A_MOUNT, ACTION_MOVE + 5.0f) }));
             triggers.push_back(new TriggerNode(T_DEFEND, { NextAction(A_DEFEND, ACTION_RAID) }));
-            // Above the mount action; it changes only movement flags, so it never keeps another action from its turn for long.
-            triggers.push_back(new TriggerNode(T_FLY, { NextAction(A_FLY, ACTION_MOVE + 6.0f) }));
+            // Take-off and landing come from strategy "tofu follow fly", which every bot has (TofuFollowFlyStrategy).
         }
 
         void InitMultipliers(std::vector<Multiplier*>& multipliers) override
@@ -322,6 +321,78 @@ namespace
             multipliers.push_back(new TofuFollowMultiplier(botAI));
         }
     };
+
+    // Every bot: take off and land with the master (the trigger needs a master on the bot's map and a flyer under the bot, so it is idle for everyone else).
+    class TofuFollowFlyStrategy : public Strategy
+    {
+    public:
+        TofuFollowFlyStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return TofuBots::PassiveFollow::FLY_STRATEGY; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override
+        {
+            // Above stock follow and the passive follow mount action; it changes only movement flags (and restarts the follow after a take-off), so it never keeps another action from its turn for long.
+            triggers.push_back(new TriggerNode(T_FLY, { NextAction(A_FLY, ACTION_MOVE + 6.0f) }));
+        }
+    };
+
+    class FlyStrategyContext : public NamedObjectContext<Strategy>
+    {
+    public:
+        FlyStrategyContext()
+        {
+            creators[TofuBots::PassiveFollow::FLY_STRATEGY] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuFollowFlyStrategy(botAI); };
+        }
+    };
+
+    class FlyTriggerContext : public NamedObjectContext<Trigger>
+    {
+    public:
+        FlyTriggerContext()
+        {
+            creators[T_FLY] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFollowFlyTrigger(botAI); };
+        }
+    };
+
+    class FlyActionContext : public NamedObjectContext<Action>
+    {
+    public:
+        FlyActionContext()
+        {
+            creators[A_FLY] = [](PlayerbotAI* botAI) -> Action* { return new TofuFollowFlyAction(botAI); };
+        }
+    };
+
+    template <class Ctx>
+    void RegisterFlyIn()
+    {
+        Ctx::sharedStrategyContexts.Add(new FlyStrategyContext());
+        Ctx::sharedTriggerContexts.Add(new FlyTriggerContext());
+        Ctx::sharedActionContexts.Add(new FlyActionContext());
+    }
+
+    std::string const FLY_ENTRY = "+" + TofuBots::PassiveFollow::FLY_STRATEGY;
+
+    void AppendFlyTo(std::string& list)
+    {
+        size_t start = 0;
+        while (start <= list.size())
+        {
+            size_t const end = list.find(',', start);
+            std::string const item = list.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            if (item == FLY_ENTRY)
+                return;
+            if (end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+        if (!list.empty() && list.back() != ',')
+            list += ",";
+        list += FLY_ENTRY;
+    }
+
+    bool flyRegistered = false;
 
     class FollowStrategyContext : public NamedObjectContext<Strategy>
     {
@@ -339,7 +410,6 @@ namespace
         {
             creators[T_MOUNT] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFollowMountTrigger(botAI); };
             creators[T_DEFEND] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFollowDefendTrigger(botAI); };
-            creators[T_FLY] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFollowFlyTrigger(botAI); };
         }
     };
 
@@ -350,7 +420,6 @@ namespace
         {
             creators[A_MOUNT] = [](PlayerbotAI* botAI) -> Action* { return new TofuFollowMountAction(botAI); };
             creators[A_DEFEND] = [](PlayerbotAI* botAI) -> Action* { return new TofuFollowDefendAction(botAI); };
-            creators[A_FLY] = [](PlayerbotAI* botAI) -> Action* { return new TofuFollowFlyAction(botAI); };
         }
     };
 
@@ -370,8 +439,37 @@ namespace TofuBots::PassiveFollow
         logging.store(log);
     }
 
+    void RegisterFly()
+    {
+        // World thread only (the first world tick of bot mount or dailies), before any bot logs in.
+        if (flyRegistered)
+            return;
+        flyRegistered = true;
+        RegisterFlyIn<WarriorAiObjectContext>();
+        RegisterFlyIn<PaladinAiObjectContext>();
+        RegisterFlyIn<DruidAiObjectContext>();
+        RegisterFlyIn<DKAiObjectContext>();
+        RegisterFlyIn<HunterAiObjectContext>();
+        RegisterFlyIn<MageAiObjectContext>();
+        RegisterFlyIn<PriestAiObjectContext>();
+        RegisterFlyIn<RogueAiObjectContext>();
+        RegisterFlyIn<ShamanAiObjectContext>();
+        RegisterFlyIn<WarlockAiObjectContext>();
+    }
+
+    void AppendFly()
+    {
+        if (!flyRegistered)
+            return;
+        AppendFlyTo(sPlayerbotAIConfig.CombatStrategies);
+        AppendFlyTo(sPlayerbotAIConfig.NonCombatStrategies);
+        AppendFlyTo(sPlayerbotAIConfig.RandomBotCombatStrategies);
+        AppendFlyTo(sPlayerbotAIConfig.RandomBotNonCombatStrategies);
+    }
+
     void Register()
     {
+        RegisterFly();
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();
         RegisterIn<DruidAiObjectContext>();
