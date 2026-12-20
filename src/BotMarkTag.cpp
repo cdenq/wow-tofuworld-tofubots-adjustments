@@ -3,7 +3,7 @@
  *
  * A group command (Unbot's Mark button sends it in party chat) on the master's current target: one bot does it, chosen by the first bot that hears the command (the pick is shared for PICK_WINDOW_MS, so the other bots do nothing).
  *  - Hunter's Mark is the only player spell that marks a mob without pulling it (Spell.dbc read 2026-12-19: every class spell on an enemy with "no initial aggro" or "no threat"; the rest are procs, attacks, crowd control, or Mark of Blood). So the pick looks only at the hunters among the master's own bots in the group, on his map: none gives "No hunter in your group can mark <target>."; none with Hunter's Mark gives "No hunter in your group knows Hunter's Mark.". The best mark wins: highest rank, then most Improved Hunter's Mark points, then the Glyph of Hunter's Mark, then a hunter already in range, then the nearest. A hunter on Full Stay ("stay") out of range, or without the mana, is skipped ("No hunter in your group can mark <target> right now (...)." when none is left). It always casts, also on a mob that is already marked, so a better mark replaces a weaker one.
- *  - "tag" (Unbot's Non-damaging Tag button) pulls the master's target with a spell that does no damage (Spell.dbc read 2026-12-19; left out: Hand of Reckoning and Faerie Fire (Feral) in Bear Form, whose tooltips say they deal damage, Chains of Ice (Frost Fever), Judgements, crowd control, interrupts, dispels, and melee-only spells). Nothing happens when a member of the master's group is already in combat with it. Order: a tank's own taunt (Taunt in Defensive Stance, Growl in bear form, Dark Command) when the group has one; then the debuffs (Faerie Fire, Faerie Fire (Feral) in Cat Form, Curse of Weakness, Curse of Tongues, Curse of the Elements, Curse of Exhaustion, Concussive Shot, Scorpid Sting, Slow); then other taunts (Distracting Shot, Taunt, Dark Command, Growl); Death Grip last. Within a step a bot already in range first, then the list order, then the nearest. Right after the cast the tagger stops attacking (auto attack and Auto Shot off, no target), and again on its next tick; then its stance decides (Aggressive attacks, Defensive fights once the mob hits anyone in the group, Pacifist and Passive stay out). When no one can: "No one in your group can tag <target> without damaging it." or "No one in your group can tag <target> right now (...).".
+ *  - "tag" (Unbot's Non-damaging Tag button) pulls the master's target with a spell that does no damage (Spell.dbc read 2026-12-19; left out: Hand of Reckoning and Faerie Fire (Feral) in Bear Form, whose tooltips say they deal damage, Chains of Ice (Frost Fever), Judgements, crowd control, interrupts, dispels, and melee-only spells). Nothing happens when a member of the master's group is already in combat with it. Order: a tank's own taunt (Taunt in Defensive Stance, Growl in bear form, Dark Command) when the group has one; then the debuffs (Faerie Fire, Faerie Fire (Feral) in Cat Form, Curse of Weakness, Curse of Tongues, Curse of the Elements, Curse of Exhaustion, Concussive Shot, Scorpid Sting, Slow); then other taunts (Distracting Shot, Taunt, Dark Command, Growl); Death Grip last. Within a step a bot already in range first, then the list order, then the nearest. Right after the cast the tagger stops attacking (auto attack and Auto Shot off, no target), and again on its next tick; then its stance decides (Aggressive attacks, Defensive fights once the mob hits anyone in the group, Pacifist and Passive stay out). Bots on Passive are never picked (Chris, 2026-12-20; Pacifist, Defensive, and Aggressive bots are); when only Passive bots could: "No one in your group can tag <target>: bots set to Passive don't tag.". When no one can: "No one in your group can tag <target> without damaging it." or "No one in your group can tag <target> right now (...).". "mark" picks hunters on any stance.
  *  - The chosen bot gets a job ("tofu mark tag job"): it walks into range (not on Full Stay), casts, and says "Hunter's Mark on <target>." or "Tagged <target> with <spell>."; after JOB_TIMEOUT_MS without a cast it gives up and says so.
  * No playerbots file is edited and there is no conf key: the strategy "tofu mark tag" is registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
@@ -232,6 +232,13 @@ namespace
         return botAI && botAI->HasStrategy(STAY, BOT_STATE_NON_COMBAT);
     }
 
+    // On the Passive stance (BotPassive.cpp; the stock name, so this also matches stock passive).
+    bool OnPassive(Player* bot)
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        return botAI && (botAI->HasStrategy("passive", BOT_STATE_NON_COMBAT) || botAI->HasStrategy("passive", BOT_STATE_COMBAT));
+    }
+
     // The master's own bots in his group that are alive and on the target's map.
     std::vector<Player*> GroupBots(Player* master, Unit* target)
     {
@@ -375,8 +382,15 @@ namespace
             return;
         std::vector<TagCandidate> candidates;
         bool anyKnown = false;
+        bool anyPassive = false;
         for (Player* bot : GroupBots(master, target))
         {
+            // Passive bots never tag (Chris, 2026-12-20); Pacifist, Defensive, and Aggressive bots do.
+            if (OnPassive(bot))
+            {
+                anyPassive = true;
+                continue;
+            }
             bool const tank = PlayerbotAI::IsTank(bot);
             bool const stays = OnFullStay(bot);
             for (size_t i = 0; i < TAG_SPELLS.size(); ++i)
@@ -403,6 +417,11 @@ namespace
             }
         }
         std::string const name = target->GetName();
+        if (candidates.empty() && !anyKnown && anyPassive)
+        {
+            tellerAI->TellMaster("No one in your group can tag " + name + ": bots set to Passive don't tag.");
+            return;
+        }
         if (candidates.empty())
         {
             tellerAI->TellMaster(anyKnown ? "No one in your group can tag " + name + " right now (out of range on Full Stay, wrong form or stance, on cooldown, or out of power)." : "No one in your group can tag " + name + " without damaging it.");
