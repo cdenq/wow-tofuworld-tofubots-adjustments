@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): group buffs only in combat, at most once per target per fight, for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
+ * mod-tofubots-adjustments (Tofu Worldview): group buffs only in combat, at most once per target per fight, for a player's own bots (altbots, class bots, autonomous alts while grouped with him) while they are on dailies (the "dailies" toggle, with TofuBotsAdjustments.Dailies.Enable at 1). Every other bot buffs as stock (Chris, 2026-12-20).
  *
  * Why (Chris, 2026-12-18): paladin and druid bots recast Greater Blessings, Mark or Gift of the Wild, and Thorns on every buff check out of combat (every 4 s and 8 s in the 2026-12-18 Playerbots.log, each cast OK), so they keep seeing someone as unbuffed; the cause is not found yet. Buffing only in combat and capping the casts per target hides the loop.
  *
@@ -11,7 +11,7 @@
  *   horn: "horn of winter" (combat only, no cap: death knights cast it for runic power)
  * Out of combat every one of these actions is zeroed. In combat a capped action runs only when its target has not had a spell of that group from this bot in this fight (the flags clear when the bot enters combat) and not in the last CAP_MS.
  *
- * Stock playerbots has the paladin and druid buff triggers in the non-combat strategies only, so strategy "tofu buffs" (combat engine) adds them for the combat engine by class; "tofu buffs nc" (non-combat engine) carries only the multiplier. Both are registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick (random bots use the RandomBot lists and never get them). No playerbots file is edited and there is no conf key.
+ * Stock playerbots has the paladin and druid buff triggers in the non-combat strategies only, so strategy "tofu buffs" (combat engine) adds them for the combat engine by class, each wrapped in a "tofu buffs <stock trigger>" trigger that fires only for a bot on dailies; "tofu buffs nc" (non-combat engine) carries only the multiplier. Both are registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick (random bots use the RandomBot lists and never get them). No playerbots file is edited and there is no conf key.
  */
 #include "Log.h"
 #include "Player.h"
@@ -38,7 +38,10 @@
 #include "ShamanAiObjectContext.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
+#include "BotToggles.h"
+#include "Config.h"
 #include "TofuBotsCommon.h"
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -54,6 +57,11 @@ namespace
     char const* const COMBAT_ENTRY = "+tofu buffs";
     char const* const NC_ENTRY = "+tofu buffs nc";
     char const* const MULTIPLIER_NAME = "tofu buffs";
+    char const* const TRIGGER_PREFIX = "tofu buffs ";
+    char const* const DAILIES_TOGGLE = "dailies"; // BotDailies.cpp TOGGLE
+
+    // TofuBotsAdjustments.Dailies.Enable, re-read on every config load (BotDailies.cpp reads the same key).
+    std::atomic<bool> dailiesEnabled{ false };
 
     constexpr uint32 CAP_MS = 60 * IN_MILLISECONDS;
 
@@ -124,7 +132,9 @@ namespace
         Player* master = botAI->GetMaster();
         if (!master || master == bot || !TofuBots::IsClientPlayer(master))
             return false;
-        return TofuBots::IsOwnBot(bot);
+        if (!TofuBots::IsOwnBot(bot))
+            return false;
+        return dailiesEnabled.load() && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), DAILIES_TOGGLE);
     }
 
     bool CapAllows(Player* bot, BuffGroup group, Unit* target)
@@ -162,7 +172,61 @@ namespace
         }
     };
 
-    // Combat engine: the stock non-combat buff triggers, by class, plus the multiplier.
+    // A stock buff trigger that fires only for a bot on dailies (IsBuffBot), checked every checkMs like the stock one.
+    class TofuBuffsDailiesTrigger : public Trigger
+    {
+    public:
+        TofuBuffsDailiesTrigger(PlayerbotAI* botAI, std::string const& stockName, int32 checkMs) : Trigger(botAI, TRIGGER_PREFIX + stockName, checkMs), stockName(stockName) {}
+
+        bool IsActive() override
+        {
+            if (!IsBuffBot(bot))
+                return false;
+            Trigger* stock = context->GetTrigger(stockName);
+            return stock && stock->IsActive();
+        }
+
+        bool IsBuffTrigger() override { return true; }
+
+    private:
+        std::string const stockName;
+    };
+
+    // Stock trigger names and their stock check intervals (playerbots fork 7a13c78: BlessingNeededTrigger, DruidTriggers.h).
+    struct WrappedTrigger
+    {
+        char const* stockName;
+        int32 checkMs;
+    };
+
+    WrappedTrigger const WRAPPED_TRIGGERS[] = {
+        { "blessing needed", 4 * IN_MILLISECONDS },
+        { "mark of the wild", 8 * IN_MILLISECONDS },
+        { "mark of the wild on party", 8 * IN_MILLISECONDS },
+        { "thorns on main tank", 4 * IN_MILLISECONDS },
+        { "thorns", 4 * IN_MILLISECONDS },
+    };
+
+    std::string Wrapped(char const* stockName)
+    {
+        return TRIGGER_PREFIX + std::string(stockName);
+    }
+
+    class TofuBuffsTriggerContext : public NamedObjectContext<Trigger>
+    {
+    public:
+        TofuBuffsTriggerContext()
+        {
+            for (WrappedTrigger const& wrapped : WRAPPED_TRIGGERS)
+            {
+                std::string const stockName = wrapped.stockName;
+                int32 const checkMs = wrapped.checkMs;
+                creators[Wrapped(wrapped.stockName)] = [stockName, checkMs](PlayerbotAI* botAI) -> Trigger* { return new TofuBuffsDailiesTrigger(botAI, stockName, checkMs); };
+            }
+        }
+    };
+
+    // Combat engine: the stock non-combat buff triggers (wrapped for dailies bots), by class, plus the multiplier.
     class TofuBuffsStrategy : public Strategy
     {
     public:
@@ -176,13 +240,13 @@ namespace
             switch (bot ? bot->getClass() : 0)
             {
                 case CLASS_PALADIN:
-                    triggers.push_back(new TriggerNode("blessing needed", { NextAction("cast blessing", ACTION_HIGH + 1.0f) }));
+                    triggers.push_back(new TriggerNode(Wrapped("blessing needed"), { NextAction("cast blessing", ACTION_HIGH + 1.0f) }));
                     break;
                 case CLASS_DRUID:
-                    triggers.push_back(new TriggerNode("mark of the wild", { NextAction("mark of the wild", ACTION_HIGH + 1.2f) }));
-                    triggers.push_back(new TriggerNode("mark of the wild on party", { NextAction("mark of the wild on party", ACTION_HIGH + 1.1f) }));
-                    triggers.push_back(new TriggerNode("thorns on main tank", { NextAction("thorns on main tank", ACTION_HIGH + 1.0f) }));
-                    triggers.push_back(new TriggerNode("thorns", { NextAction("thorns", ACTION_HIGH + 0.9f) }));
+                    triggers.push_back(new TriggerNode(Wrapped("mark of the wild"), { NextAction("mark of the wild", ACTION_HIGH + 1.2f) }));
+                    triggers.push_back(new TriggerNode(Wrapped("mark of the wild on party"), { NextAction("mark of the wild on party", ACTION_HIGH + 1.1f) }));
+                    triggers.push_back(new TriggerNode(Wrapped("thorns on main tank"), { NextAction("thorns on main tank", ACTION_HIGH + 1.0f) }));
+                    triggers.push_back(new TriggerNode(Wrapped("thorns"), { NextAction("thorns", ACTION_HIGH + 0.9f) }));
                     break;
                 default:
                     break;
@@ -243,13 +307,19 @@ namespace
     void RegisterIn()
     {
         Ctx::sharedStrategyContexts.Add(new TofuBuffsStrategyContext());
+        Ctx::sharedTriggerContexts.Add(new TofuBuffsTriggerContext());
     }
 }
 
 class TofuBotBuffs_WorldScript : public WorldScript
 {
 public:
-    TofuBotBuffs_WorldScript() : WorldScript("TofuBotBuffs_WorldScript", { WORLDHOOK_ON_UPDATE }) {}
+    TofuBotBuffs_WorldScript() : WorldScript("TofuBotBuffs_WorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD, WORLDHOOK_ON_UPDATE }) {}
+
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        dailiesEnabled.store(sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Dailies.Enable", false, false));
+    }
 
     void OnUpdate(uint32 /*diff*/) override
     {
@@ -266,7 +336,7 @@ public:
             RegisterIn<RogueAiObjectContext>();
             RegisterIn<ShamanAiObjectContext>();
             RegisterIn<WarlockAiObjectContext>();
-            LOG_INFO("module", "TofuBotsAdjustments: group buffs in combat only (blessings, Mark and Gift of the Wild, Thorns, Commanding Shout at most once per target per fight and per {} s; Horn of Winter in combat only).", CAP_MS / IN_MILLISECONDS);
+            LOG_INFO("module", "TofuBotsAdjustments: group buffs in combat only for bots on dailies (blessings, Mark and Gift of the Wild, Thorns, Commanding Shout at most once per target per fight and per {} s; Horn of Winter in combat only).", CAP_MS / IN_MILLISECONDS);
         }
         AppendStrategy(sPlayerbotAIConfig.CombatStrategies, COMBAT_ENTRY);
         AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies, NC_ENTRY);
