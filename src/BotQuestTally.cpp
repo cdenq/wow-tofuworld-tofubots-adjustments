@@ -10,7 +10,7 @@
  *
  * qnpc rounds and the quest check use every own bot of his (TofuBots::IsOwnBot), as the qnpc and qsync commands do.
  *
- * Quest check (qsync): compares each own bot's quest log with the master's; a bot matches his quest only with that quest or an equivalent (the same title in the same zone, an Alliance and Horde pair of player_factionchange_quests, or a listed copy), in its log or turned in (a daily, weekly, or monthly this period); a bot whose class or race cannot take his quest works toward an equivalent it can take, else the line "<quest> cannot be taken by A, B (class or race)." names it; a chain step it needs is named as its own copy. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra. Then "Quest check: x/y bots match your quest log."
+ * Quest check (qsync): compares each own bot's quest log with the master's; a bot matches his quest only with that quest or an equivalent (the same title in the same zone, an Alliance and Horde pair of player_factionchange_quests, or a listed copy), in its log or turned in (a daily, weekly, or monthly this period); a bot whose class or race cannot take his quest works toward an equivalent it can take, else the line "<quest> cannot be taken by A, B (class or race)." names it; a chain step it needs is named as its own copy. For each quest he has that a bot lacks, it walks the chain backwards, one line per step, bots that share a step on one line: "<quest> not available for A, B. Requires <earlier quest>." down to the first quest the bots can act on: "<quest> available for A: pick it up from <giver> (<zone>).", "<quest> complete for A: turn it in to <giver> (<zone>).", "<quest> in progress for A: finish it.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken. Quests a bot has that he does not are listed as extra, one line for each set of bots with the same extras ("All N bots have quests you do not: ...", "A, B (2/N) have ...", "A has ..."); a step every checked bot shares (more than one) names "all N bots" instead of the names. Then "Quest check: x/y bots match your quest log."
  *
  * Hooks run on the master's map thread and only queue; rounds and checks run on the world thread at the top of every world update, when no map is updating.
  */
@@ -643,8 +643,8 @@ namespace
         return links;
     }
 
-    // "<quest> not available for A, B. Requires <quest>." and the like, the names split over lines that fit in one chat message.
-    std::vector<std::string> LinkLines(Link const& link, std::vector<std::string> const& names)
+    // "<quest> not available for A, B. Requires <quest>." and the like, the names split over lines that fit in one chat message; when every checked bot (more than one) shares the step, "all N bots" replaces the names.
+    std::vector<std::string> LinkLines(Link const& link, std::vector<std::string> const& names, std::size_t botCount)
     {
         Quest const* quest = sObjectMgr->GetQuestTemplate(link.questId);
         std::string const questText = quest ? QuestLink(quest) : QuestLink(link.questId);
@@ -674,6 +674,11 @@ namespace
                 break;
         }
         std::vector<std::string> lines;
+        if (botCount > 1 && names.size() == botCount)
+        {
+            lines.push_back(head + "all " + std::to_string(botCount) + " bots" + tail);
+            return lines;
+        }
         std::string list;
         for (std::string const& name : names)
         {
@@ -880,11 +885,37 @@ namespace
         }
 
         for (auto const& [link, names] : gaps)
-            for (std::string const& text : LinkLines(link, names))
+            for (std::string const& text : LinkLines(link, names, bots.size()))
                 TofuBots::Channel::MasterLine(master, text);
-        for (auto const& [botName, quests] : extras)
-            for (std::string const& text : TofuBots::Channel::ListLines(botName + " has quests you do not:", quests))
+
+        // Bots with the same extra quests share one line: "All N bots have ...", "A, B (2/N) have ...", or "A has ...".
+        std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>> extraGroups; // sorted quest texts, bot names
+        for (auto& entry : extras)
+        {
+            std::vector<std::string>& quests = entry.second;
+            std::sort(quests.begin(), quests.end());
+            auto group = std::find_if(extraGroups.begin(), extraGroups.end(), [&quests](auto const& known) { return known.first == quests; });
+            if (group == extraGroups.end())
+                extraGroups.push_back({ quests, { entry.first } });
+            else
+                group->second.push_back(entry.first);
+        }
+        for (auto const& [quests, names] : extraGroups)
+        {
+            std::string prefix;
+            if (names.size() == 1)
+                prefix = names.front() + " has quests you do not:";
+            else if (names.size() == bots.size())
+                prefix = "All " + std::to_string(names.size()) + " bots have quests you do not:";
+            else
+            {
+                for (std::string const& name : names)
+                    prefix += (prefix.empty() ? "" : ", ") + name;
+                prefix += " (" + std::to_string(names.size()) + "/" + std::to_string(bots.size()) + ") have quests you do not:";
+            }
+            for (std::string const& text : TofuBots::Channel::ListLines(prefix, quests))
                 TofuBots::Channel::MasterLine(master, text);
+        }
 
         TofuBots::Channel::MasterLine(master, "Quest check: " + std::to_string(matching) + "/" + std::to_string(bots.size()) + " bots match your quest log.");
     }
