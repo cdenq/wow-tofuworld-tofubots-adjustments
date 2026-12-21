@@ -5,7 +5,8 @@
  *
  * Strategy "tofu druid forms" (both engines, all ten class registries, rules only for druids; appended to the altbot and random bot strategy lists every tick):
  *   Travel, out of combat, for a druid the riding table does not decide for (no master on its map, or not in his group): Travel Form when it has no real mount it can use there and more than TravelDistance yards to go (to its master, else to the end of its current path), until LEAVE_DISTANCE; never during a profession or fishing loop.
- *   Gap close, in combat (feral only): Travel Form when the current target is more than TravelDistance yards away, then its spec form at Feral Charge range when Feral Charge is ready, else in melee range. Any other druid that is in Travel Form in combat shifts to its spec form at once, whatever its mana, or leaves the form when it cannot pay for the shift.
+ *   Aquatic Form, out of combat (Chris, 2026-12-21): when it swims beside a master in the water, after QUIET_MS without a spell other than a form (stock takes it only fully underwater). The core ends the form when the druid leaves the water.
+ *   Gap close, in combat (feral only): Travel Form, or Aquatic Form when it swims, when the current target is more than TravelDistance yards away, then its spec form at Feral Charge range when Feral Charge is ready, else in melee range. Any other druid that is in Travel or Aquatic Form in combat shifts to its spec form at once, whatever its mana, or leaves the form when it cannot pay for the shift (stock leaves Aquatic Form only above its medium mana).
  *   Spec form, out of combat: tree for Restoration, moonkin for Balance, bear for a bot with the stock "bear" strategy, else cat, when that form is known; after QUIET_MS without a spell other than a form, not while eating or drinking or below the stock medium health and mana (it leaves the form then, so stock food works), not mounted, in Travel, Flight, or Aquatic Form, swimming, or while its master rides.
  *   Root break, both engines: rooted, or slowed by SNARE_PCT or more, by an effect a shapeshift removes (Unit::RemoveAurasByShapeShift), and needing to move (in combat: a feral out of melee range of its target, a caster out of SpellDistance; out of combat: following and more than LEAVE_DISTANCE from its master): it cancels its form and casts it again (in caster form: its spec form), at most once every ROOT_BREAK_MS.
  *   Feral cleanse (Chris, 2026-12-19), out of combat: stock "nc" (every druid) removes curses and poisons from the party with a caster-form step; a feral druid is held back (multiplier 0) when another bot of its group, alive, on its map, and within OTHER_RANGE yards, knows a spell that removes that type (curse: Remove Curse, Remove Lesser Curse, Cleanse Spirit; poison: Cure Poison, Abolish Poison, Cure Toxins, Cleanse Spirit, Purify, Cleanse). A feral druid counts only when it comes before this bot in group order, so of several feral druids the first does it. Real players never count. In combat ferals never cleanse (stock has no "cure" for them).
@@ -71,6 +72,7 @@ namespace
     std::string const T_GAP_CLOSE = "tofu druid gap close";
     std::string const T_GAP_END = "tofu druid gap end";
     std::string const T_SPEC_FORM = "tofu druid spec form";
+    std::string const T_AQUATIC = "tofu druid aquatic";
     std::string const T_REST = "tofu druid rest";
     std::string const T_ROOT_BREAK = "tofu druid root break";
     std::string const M_FORMS = "tofu druid forms";
@@ -178,7 +180,8 @@ namespace
 
     bool InTravelForm(Player* bot) { return bot->GetShapeshiftForm() == FORM_TRAVEL; }
 
-    bool InGapForm(Player* bot) { return InTravelForm(bot); }
+    // Travel or Aquatic Form: the forms that close a gap in combat.
+    bool InGapForm(Player* bot) { return InTravelForm(bot) || bot->GetShapeshiftForm() == FORM_AQUA; }
 
     bool InMovementForm(Player* bot)
     {
@@ -316,6 +319,17 @@ namespace
         return !HasRealMount(bot);  // stock check mount state mounts it for long moves
     }
 
+    // Out of combat, swimming beside a master in the water.
+    bool WantsAquatic(PlayerbotAI* botAI, Player* bot)
+    {
+        if (InCombat(botAI, bot) || !Swims(bot) || InMovementForm(bot) || !CommonTravelChecks(botAI, bot))
+            return false;
+        Player* master = MasterHere(botAI, bot);
+        if (!master || !Follows(botAI) || TofuBots::Riding::MainRideOf(master) != TofuBots::RideTable::MainRide::Water)
+            return false;
+        return Since(lastSpellMs, bot) >= QUIET_MS && CanShift(botAI, bot, SpellIdOf(botAI, AQUATIC_FORM));
+    }
+
     Unit* CurrentTarget(PlayerbotAI* botAI)
     {
         Unit* target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
@@ -333,11 +347,11 @@ namespace
         return false;
     }
 
-    // The form that closes a gap where the bot is: Travel Form outdoors and out of the water; 0 for none.
+    // The form that closes a gap where the bot is: Aquatic Form when it swims, else Travel Form outdoors; 0 for none.
     uint32 GapFormSpell(PlayerbotAI* botAI, Player* bot)
     {
         if (Swims(bot))
-            return 0;
+            return SpellIdOf(botAI, AQUATIC_FORM);
         return bot->IsOutdoors() ? SpellIdOf(botAI, TRAVEL_FORM) : 0;
     }
 
@@ -681,6 +695,7 @@ namespace
             triggers.push_back(new TriggerNode(T_TRAVEL, { NextAction(T_TRAVEL, ACTION_MOVE + 4.0f) }));
             triggers.push_back(new TriggerNode(T_LEAVE_TRAVEL, { NextAction(T_LEAVE_TRAVEL, ACTION_MOVE + 4.0f) }));
             triggers.push_back(new TriggerNode(T_REST, { NextAction(T_REST, 4.5f) }));
+            triggers.push_back(new TriggerNode(T_AQUATIC, { NextAction(T_AQUATIC, 1.6f) }));
             triggers.push_back(new TriggerNode(T_SPEC_FORM, { NextAction(T_SPEC_FORM, 1.5f) }));
         }
 
@@ -713,6 +728,7 @@ namespace
             creators[T_SPEC_FORM] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_SPEC_FORM, WantsSpecForm, CHECK_MS); };
             creators[T_REST] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_REST, WantsRest, CHECK_MS); };
             creators[T_ROOT_BREAK] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_ROOT_BREAK, WantsRootBreak, 1); };
+            creators[T_AQUATIC] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_AQUATIC, WantsAquatic, CHECK_MS); };
         }
     };
 
@@ -728,6 +744,7 @@ namespace
             creators[T_SPEC_FORM] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidShiftAction(botAI, T_SPEC_FORM, SpecFormSpell); };
             creators[T_REST] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidRestAction(botAI); };
             creators[T_ROOT_BREAK] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidRootBreakAction(botAI); };
+            creators[T_AQUATIC] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidShiftAction(botAI, T_AQUATIC, [](PlayerbotAI* ai, Player*) { return SpellIdOf(ai, AQUATIC_FORM); }); };
         }
     };
 
