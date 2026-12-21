@@ -1,11 +1,12 @@
 /*
  * mod-tofubots-adjustments, quest tally (Tofu Worldview): bookkeeping of a real player's quests against his own bots (altbots, class bots, and autonomous alts grouped with him; never random bots or selfbots), posted in the Playerbots channel (BotChannel.cpp).
  *
- * Rounds: when the master accepts, turns in, or abandons a quest, a round starts for the bots mod-autonomous-altbots' multibox acts on for him (TofuAutonomousAlt::MultiboxAltsOf: his own bots in his party or raid, any map). The tally only reports: multibox does every accept (after shares), turn-in, and abandon. Each bot that does the same says so (its own line), and when the round closes one summary line with the count of bots that did it out of the bots that could, plus a "Failed:" line naming the rest.
+ * Rounds: when the master shares, accepts, turns in, or abandons a quest, a round starts for his bots (a share: every own bot in his group, TofuBots::IsOwnBot; the rest: the bots mod-autonomous-altbots' multibox acts on for him, TofuAutonomousAlt::MultiboxAltsOf, his own bots in his party or raid, any map). The tally only reports: multibox does every accept (after shares), turn-in, and abandon. Reports follow the report standard (playerbots fork TofuBotReport.h; claude/reference/bot-reports.md): while a round is open its quest is an open event (TofuBotReport::Open), so every line a bot says about it is held back by the channel and written to Server.log; when the round closes one summary posts: "<Action> <quest>: <done>/<eligible> bots: <names>." ("all <n> bots" when all did it), then one line per other result with its bots, results other modules left (multibox: why a turn-in failed, its equipped upgrades) included.
+ *   share     done when the bot accepted the quest while the round was open (its own accept hook); a bot that already held it is outside the count ("Already had it"); failed with the reason after WaitSeconds. Started from the master's CMSG_PUSHQUESTTOPARTY (the channel's packet watch), skipped while an accept or share round for that quest is open (multibox and Jamba share right after an accept).
  *   accept    done when the bot has the quest (a share such as Jamba's, or multibox's accept fallback after Multibox.AcceptFallbackSeconds); failed with the reason when it still lacks it WaitSeconds after the fallback time.
- *   turn in   done when the bot no longer has the quest in its log (multibox turns it in and says "Turned in ..."); a bot that had turned it in before (today for a daily) is left out of the count and named in the summary's "had already turned it in"; failed when it never had it ("I never had ...") or still has it after WaitSeconds (multibox's own line already says why, so the tally adds none). The summary waits at least 2 s after the turn-in, so it comes after the bots' own lines.
- *   abandon   counts only bots that had the quest; done when it is gone from the log (multibox abandons it).
- *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, failed when it gives up or after GiverTimeoutMs.
+ *   turn in   done when the bot no longer has the quest in its log (multibox turns it in); a bot that had turned it in before (today for a daily) is outside the count ("Already turned it in earlier"); failed when it never had it ("Never had it") or still has it after WaitSeconds (with multibox's reason, else "Not turned in").
+ *   abandon   counts only bots that had the quest ("Did not have it" for the others, outside the count); done when it is gone from the log (multibox abandons it).
+ *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, with what it did as lines of the summary ("Turned in <quest>: a, b."), failed with its reason when it gives up or after GiverTimeoutMs.
  * Bots whose class or race can never take the quest are left out of the count and named in the summary as such, unless the quest has listed class and faction copies (TofuQuestVersions, mod-autonomous-altbots' Multibox.QuestVersions): then the bot's own copy counts in its place (accepted, turned in, or abandoned), and the summary says how many bots did it with their own copy.
  *
  * qnpc rounds and the quest check use every own bot of his (TofuBots::IsOwnBot), as the qnpc and qsync commands do.
@@ -39,12 +40,14 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 
+#include "TofuBotReport.h"
 #include "TofuQuestShelf.h"
 #include "TofuQuestVersions.h"
 
 #include "BotChannel.h"
 #include "TofuBotsCommon.h"
 
+#include <unordered_set>
 #include <algorithm>
 #include <cstdlib>
 #include <map>
@@ -84,7 +87,8 @@ namespace
         Accept,
         TurnIn,
         Abandon,
-        Giver
+        Giver,
+        Share // the master shared a quest he holds (his CMSG_PUSHQUESTTOPARTY, seen by the channel's packet watch)
     };
 
     enum class BotResult
@@ -106,6 +110,7 @@ namespace
         uint32 ownQuestId = 0; // turn in and abandon: the bot's own class or faction copy of the round's quest (TofuQuestVersions), read once; 0 = his copy
         bool ownCopy = false; // done with its own copy
         BotResult result = BotResult::Pending;
+        std::string reason; // why it failed, a short result phrase (TofuBotReport)
     };
 
     struct Round
@@ -125,7 +130,22 @@ namespace
     std::vector<Round> rounds;
     // qnpc: the master's open giver round (giver, start) and his bots' reports, kept apart from the rounds so a report never waits on the world thread.
     std::unordered_map<ObjectGuid, std::pair<ObjectGuid, uint32>> activeGivers;
-    std::unordered_map<ObjectGuid, std::unordered_map<ObjectGuid, bool>> giverReports;
+    struct GiverReport
+    {
+        bool ok = false;
+        std::vector<std::string> labels; // done: what it did there (notes); failed: why (first label)
+    };
+    std::unordered_map<ObjectGuid, std::unordered_map<ObjectGuid, GiverReport>> giverReports;
+
+    // Quest rounds not yet posted (master, quest, kind), for the share check from the network thread, and the bots that accepted a shared quest while its share round was open.
+    struct OpenRound
+    {
+        ObjectGuid master;
+        uint32 questId = 0;
+        Kind kind = Kind::Accept;
+    };
+    std::vector<OpenRound> openRounds;
+    std::map<std::pair<ObjectGuid, uint32>, std::unordered_set<ObjectGuid>> shareAccepts;
     std::vector<ObjectGuid> checkRequests;
     std::unordered_map<ObjectGuid, uint32> lastCheckMs;
 
@@ -172,7 +192,7 @@ namespace
     // The bots a quest round counts: exactly those multibox accepts, turns in, and abandons for (any map).
     std::vector<Player*> RoundBotsOf(Player* master, Kind kind)
     {
-        if (kind == Kind::Giver)
+        if (kind == Kind::Giver || kind == Kind::Share)
             return OwnBotsOf(master);
         return TofuAutonomousAlt::MultiboxAltsOf(master);
     }
@@ -314,10 +334,36 @@ namespace
             round.bots.push_back(EntryFor(bot));
     }
 
+    // How long an open quest round holds back its bots' own lines: past the round's longest wait, and a little after it posts.
+    constexpr uint32 HOLD_AFTER_POST_MS = 3000;
+
+    uint32 HoldMs()
+    {
+        return settings.waitMs + TofuAutonomousAlt::MultiboxAcceptFallbackMs() + 10000;
+    }
+
     void QueueRound(Round round)
     {
+        if (round.kind != Kind::Giver)
+            TofuBotReport::Open(round.master, TofuBotReport::QuestKey(round.questId), HoldMs());
         std::lock_guard<std::mutex> guard(lock);
+        if (round.kind != Kind::Giver)
+            openRounds.push_back({ round.master, round.questId, round.kind });
         rounds.push_back(std::move(round));
+    }
+
+    // The round posted: its bots' late lines are held a little longer, then pass again. World thread.
+    void EndRound(Round const& round)
+    {
+        if (round.kind == Kind::Giver)
+            return;
+        TofuBotReport::Open(round.master, TofuBotReport::QuestKey(round.questId), HOLD_AFTER_POST_MS);
+        std::lock_guard<std::mutex> guard(lock);
+        auto it = std::find_if(openRounds.begin(), openRounds.end(), [&round](OpenRound const& open) { return open.master == round.master && open.questId == round.questId && open.kind == round.kind; });
+        if (it != openRounds.end())
+            openRounds.erase(it);
+        if (round.kind == Kind::Share)
+            shareAccepts.erase({ round.master, round.questId });
     }
 
     // The master's hook (his map thread): reads "had" now for bots on his map, so a turn-in or abandon that multibox runs first does not hide it.
@@ -361,7 +407,7 @@ namespace
         return bot->GetQuestRewardStatus(quest->GetQuestId()) || (quest->IsDaily() && !bot->SatisfyQuestDay(quest, false)) || (quest->IsWeekly() && !bot->SatisfyQuestWeek(quest, false)) || (quest->IsMonthly() && !bot->SatisfyQuestMonth(quest, false));
     }
 
-    // Updates one bot of a quest round; returns its line to say, if any. World thread.
+    // Updates one bot of a quest round. Its result goes into the summary (no line of its own); returns "" always. World thread.
     std::string Evaluate(Round& round, BotEntry& entry, Player* bot, Quest const* masterQuest, bool timeUp)
     {
         // The bot's own listed copy (TofuQuestVersions) stands in for his quest when its class or race cannot have his. An accept reads it at every tick (the copy it takes may change); a turn-in or abandon keeps the one read first.
@@ -385,6 +431,36 @@ namespace
         }
         switch (round.kind)
         {
+            case Kind::Share:
+            {
+                bool accepted;
+                {
+                    std::lock_guard<std::mutex> guard(lock);
+                    auto it = shareAccepts.find({ round.master, round.questId });
+                    accepted = it != shareAccepts.end() && it->second.count(entry.guid);
+                }
+                if (accepted)
+                {
+                    entry.result = BotResult::Done;
+                    return "";
+                }
+                if (ClassOrRaceBlocks(bot, quest))
+                {
+                    entry.result = BotResult::Excluded;
+                    return "";
+                }
+                if (!timeUp)
+                    return "";
+                if (InLog(bot, questId))
+                {
+                    entry.result = BotResult::Excluded;
+                    entry.reason = "Already had it";
+                    return "";
+                }
+                entry.result = BotResult::Failed;
+                entry.reason = BlockReason(bot, quest);
+                return "";
+            }
             case Kind::Accept:
             {
                 if (InLog(bot, questId) || (bot->GetQuestRewardStatus(questId) && !quest->IsRepeatable()))
@@ -400,7 +476,7 @@ namespace
                 if (timeUp)
                 {
                     entry.result = BotResult::Failed;
-                    return "Could not accept " + QuestLink(quest) + ": " + BlockReason(bot, quest) + ".";
+                    entry.reason = BlockReason(bot, quest);
                 }
                 return "";
             }
@@ -428,16 +504,20 @@ namespace
                         return "";
                     }
                     entry.result = BotResult::Failed;
-                    return "I never had " + QuestLink(quest) + " in my quest log, so I could not turn it in.";
+                    entry.reason = "Never had it";
+                    return "";
                 }
                 if (!InLog(bot, questId))
                 {
                     entry.result = BotResult::Done;
                     return "";
                 }
-                // Multibox already said why it kept the quest (gold, bags, items, a repeat limit), so no second line.
+                // Multibox leaves why it kept the quest (gold, bags, items, a repeat limit) in the report; else this one.
                 if (timeUp)
+                {
                     entry.result = BotResult::Failed;
+                    entry.reason = "Not turned in";
+                }
                 return "";
             }
             case Kind::Abandon:
@@ -445,17 +525,18 @@ namespace
                 if (!entry.had)
                 {
                     entry.result = BotResult::Excluded;
+                    entry.reason = "Did not have it";
                     return "";
                 }
                 if (!InLog(bot, questId))
                 {
                     entry.result = BotResult::Done;
-                    return "Abandoned " + QuestLink(quest) + ".";
+                    return "";
                 }
                 if (timeUp)
                 {
                     entry.result = BotResult::Failed;
-                    return "I could not abandon " + QuestLink(quest) + ".";
+                    entry.reason = "Could not abandon it";
                 }
                 return "";
             }
@@ -464,56 +545,83 @@ namespace
         }
     }
 
+    // The round's summary in the report standard (TofuBotReport::Format): results left by other modules (multibox's reasons and upgrade notes) win over the tally's own reading for a bot that did not get it done.
     void PostSummary(Round const& round, Player* master)
     {
-        uint32 done = 0, counted = 0, excluded = 0, already = 0, ownCopies = 0;
-        std::vector<std::string> failed;
+        std::vector<TofuBotReport::BotResult> left;
+        std::vector<TofuBotReport::Note> notes;
+        if (round.kind != Kind::Giver)
+            TofuBotReport::Take(round.master, TofuBotReport::QuestKey(round.questId), left, notes);
+
+        std::vector<TofuBotReport::BotResult> results;
+        uint32 counted = 0;
         for (BotEntry const& entry : round.bots)
         {
+            TofuBotReport::BotResult r;
+            r.bot = entry.name;
             if (entry.result == BotResult::Excluded)
             {
-                ++(entry.alreadyDone ? already : excluded);
-                continue;
+                r.counted = false;
+                r.result = entry.alreadyDone ? "Already turned it in earlier" : (entry.reason.empty() ? "Not eligible (class or race)" : entry.reason);
             }
-            ++counted;
-            if (entry.result == BotResult::Done)
+            else if (entry.result == BotResult::Done)
             {
-                ++done;
+                ++counted;
                 if (entry.ownCopy)
-                    ++ownCopies;
+                    notes.push_back({ "Did it with their own version", entry.name, "" });
             }
             else
-                failed.push_back(entry.name);
+            {
+                ++counted;
+                r.result = entry.reason.empty() ? "No answer" : entry.reason;
+                auto other = std::find_if(left.begin(), left.end(), [&entry](TofuBotReport::BotResult const& l) { return l.bot == entry.name && !l.result.empty(); });
+                if (other != left.end())
+                {
+                    r.result = other->result;
+                    r.detail = other->detail;
+                }
+            }
+            results.push_back(r);
         }
 
-        std::string verb;
-        std::string what;
+        std::string action;
+        std::string subject = QuestLink(round.questId);
         switch (round.kind)
         {
-            case Kind::Accept: verb = "Accepted "; break;
-            case Kind::TurnIn: verb = "Turned in "; break;
-            case Kind::Abandon: verb = "Abandoned "; break;
-            case Kind::Giver: verb = "Quest giver "; break;
+            case Kind::Accept: action = "Accepted"; break;
+            case Kind::Share: action = "Shared"; break;
+            case Kind::TurnIn: action = "Turned in"; break;
+            case Kind::Abandon: action = "Abandoned"; break;
+            case Kind::Giver: action = "Quest giver"; subject = round.giverName; break;
         }
-        what = round.kind == Kind::Giver ? round.giverName : QuestLink(round.questId);
 
-        std::string line;
-        if (round.kind == Kind::Abandon && counted == 0)
-            line = verb + what + ": none of your bots had it.";
-        else
+        if (round.kind == Kind::Giver)
         {
-            line = verb + what + ": " + std::to_string(done) + "/" + std::to_string(counted) + (round.kind == Kind::Giver ? " bots done." : ".");
-            if (excluded && round.kind != Kind::Abandon)
-                line += " " + std::to_string(excluded) + " cannot take it (class or race).";
-            if (already)
-                line += " " + std::to_string(already) + " had already turned it in.";
-            if (ownCopies)
-                line += " " + std::to_string(ownCopies) + (ownCopies == 1 ? " did it with its own version." : " did it with their own version.");
+            std::unordered_map<ObjectGuid, GiverReport> reports;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                reports = giverReports[round.master];
+            }
+            for (std::size_t i = 0; i < round.bots.size(); ++i)
+            {
+                auto it = reports.find(round.bots[i].guid);
+                if (it == reports.end())
+                    continue;
+                if (it->second.ok)
+                    for (std::string const& label : it->second.labels)
+                        notes.push_back({ label, round.bots[i].name, "" });
+                else if (!it->second.labels.empty())
+                    results[i].result = it->second.labels.front();
+            }
         }
-        TofuBots::Channel::MasterLine(master, line);
-        if (!failed.empty())
-            for (std::string const& text : TofuBots::Channel::ListLines("Failed:", failed))
-                TofuBots::Channel::MasterLine(master, text);
+
+        if (round.kind == Kind::Abandon && counted == 0)
+        {
+            TofuBots::Channel::MasterLine(master, "Abandoned " + subject + ": none of your bots had it.");
+            return;
+        }
+        for (std::string const& line : TofuBotReport::Format(action, subject, results, notes))
+            TofuBots::Channel::MasterLine(master, line);
     }
 
     // Returns true when the round is over. World thread.
@@ -531,7 +639,7 @@ namespace
         if (round.kind == Kind::Giver)
         {
             bool const timeUp = elapsed >= GIVER_TIMEOUT_MS;
-            std::unordered_map<ObjectGuid, bool> reports;
+            std::unordered_map<ObjectGuid, GiverReport> reports;
             {
                 std::lock_guard<std::mutex> guard(lock);
                 reports = giverReports[round.master];
@@ -543,9 +651,12 @@ namespace
                     continue;
                 auto it = reports.find(entry.guid);
                 if (it != reports.end())
-                    entry.result = it->second ? BotResult::Done : BotResult::Failed;
+                    entry.result = it->second.ok ? BotResult::Done : BotResult::Failed;
                 else if (timeUp)
+                {
                     entry.result = BotResult::Failed;
+                    entry.reason = "Did not get there in time";
+                }
                 else
                     open = true;
             }
@@ -559,7 +670,7 @@ namespace
         if (!quest)
             return true;
 
-        // An accept waits for multibox's accept fallback too (0 when that is off).
+        // An accept waits for multibox's accept fallback too (0 when that is off); a share waits waitMs for the bots to answer.
         bool const timeUp = elapsed >= settings.waitMs + (round.kind == Kind::Accept ? TofuAutonomousAlt::MultiboxAcceptFallbackMs() : 0);
         bool open = false;
         for (BotEntry& entry : round.bots)
@@ -570,11 +681,10 @@ namespace
             if (!bot || !bot->IsInWorld())
             {
                 entry.result = BotResult::Failed;
+                entry.reason = "Offline";
                 continue;
             }
-            std::string const line = Evaluate(round, entry, bot, quest, timeUp);
-            if (!line.empty())
-                TofuBots::Channel::BotLine(bot, master, line);
+            Evaluate(round, entry, bot, quest, timeUp);
             if (entry.result == BotResult::Pending)
                 open = true;
         }
@@ -669,57 +779,29 @@ namespace
         return links;
     }
 
-    // "<quest> not available for A, B. Requires <quest>." and the like, the names split over lines that fit in one chat message; when every checked bot (more than one) shares the step, "all N bots" replaces the names.
+    // One quest check line in the report standard: "<quest> <state>, <what to do>: <bots>." ("all <n> bots" when every checked bot shares the step).
     std::vector<std::string> LinkLines(Link const& link, std::vector<std::string> const& names, std::size_t botCount)
     {
         Quest const* quest = sObjectMgr->GetQuestTemplate(link.questId);
         std::string const questText = quest ? QuestLink(quest) : QuestLink(link.questId);
-        std::string head;
-        std::string tail;
+        std::string needs = link.needs;
+        while (!needs.empty() && (needs.back() == '.' || needs.back() == ' '))
+            needs.pop_back();
+        if (!needs.empty())
+            needs[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(needs[0])));
+        std::string label;
         switch (link.kind)
         {
-            case LinkKind::NotAvailable:
-                head = questText + " not available for ";
-                tail = ". " + link.needs;
-                break;
-            case LinkKind::PickUp:
-                head = questText + " available for ";
-                tail = ": pick it up" + (quest ? GiverText(quest, true) : std::string()) + ".";
-                break;
-            case LinkKind::TurnIn:
-                head = questText + " complete for ";
-                tail = ": turn it in" + (quest ? GiverText(quest, false) : std::string()) + ".";
-                break;
-            case LinkKind::Finish:
-                head = questText + " in progress for ";
-                tail = ": finish it.";
-                break;
-            case LinkKind::CannotTake:
-                head = questText + " cannot be taken by ";
-                tail = " (class or race).";
-                break;
+            case LinkKind::NotAvailable: label = questText + " not available, " + needs; break;
+            case LinkKind::PickUp: label = questText + " available, pick it up" + (quest ? GiverText(quest, true) : std::string()); break;
+            case LinkKind::TurnIn: label = questText + " complete, turn it in" + (quest ? GiverText(quest, false) : std::string()); break;
+            case LinkKind::Finish: label = questText + " in progress, finish it"; break;
+            case LinkKind::CannotTake: label = questText + " cannot be taken (class or race)"; break;
         }
-        std::vector<std::string> lines;
-        if (botCount > 1 && names.size() == botCount)
-        {
-            lines.push_back(head + "all " + std::to_string(botCount) + " bots" + tail);
-            return lines;
-        }
-        std::string list;
+        std::vector<std::pair<std::string, std::string>> named;
         for (std::string const& name : names)
-        {
-            std::string const piece = list.empty() ? name : ", " + name;
-            if (!list.empty() && head.size() + list.size() + piece.size() + tail.size() > 240)
-            {
-                lines.push_back(head + list + tail);
-                list = name;
-                continue;
-            }
-            list += piece;
-        }
-        if (!list.empty())
-            lines.push_back(head + list + tail);
-        return lines;
+            named.push_back({ name, "" });
+        return TofuBotReport::ResultLines(label, named, botCount);
     }
 
     // Equivalent quests for the quest check: the same title in the same zone or sort (LogTitle and QuestSortID; class, race, giver, and faction copies such as the Argent Tournament valiant and champion dailies), the Alliance and Horde pairs of player_factionchange_quests, and the listed copies of TofuQuestVersions. Built once on the world thread (qsync runs there).
@@ -819,7 +901,7 @@ namespace
         std::vector<Player*> const bots = OwnBotsOf(master);
         if (bots.empty())
         {
-            TofuBots::Channel::MasterLine(master, "Quest check: none of your bots is in your group.");
+            TofuBots::Channel::MasterLine(master, "Checked quests: none of your bots is in your group.");
             return;
         }
 
@@ -843,8 +925,8 @@ namespace
             gaps.push_back({ link, { botName } });
         };
 
-        uint32 matching = 0;
-        std::vector<std::pair<std::string, std::vector<std::string>>> extras;
+        std::vector<std::pair<std::string, std::string>> matchingNames;
+        std::vector<std::pair<std::string, std::vector<std::string>>> extras; // quest text -> bots that hold it
         for (Player* bot : bots)
         {
             bool match = true;
@@ -904,46 +986,40 @@ namespace
             if (!extra.empty())
             {
                 match = false;
-                extras.push_back({ bot->GetName(), extra });
+                for (std::string const& text : extra)
+                {
+                    auto it = std::find_if(extras.begin(), extras.end(), [&text](auto const& e) { return e.first == text; });
+                    if (it == extras.end())
+                        extras.push_back({ text, { bot->GetName() } });
+                    else
+                        it->second.push_back(bot->GetName());
+                }
             }
             if (match)
-                ++matching;
+                matchingNames.push_back({ bot->GetName(), "" });
         }
+
+        // First the count, then one line per step or extra quest with its bots (TofuBotReport standard).
+        std::string const head = "Checked quests: " + std::to_string(matchingNames.size()) + "/" + std::to_string(bots.size()) + (bots.size() == 1 ? " bot matches" : " bots match") + " your quest log";
+        if (matchingNames.empty())
+            TofuBots::Channel::MasterLine(master, head + ".");
+        else if (matchingNames.size() == bots.size() && bots.size() > 1)
+            TofuBots::Channel::MasterLine(master, "Checked quests: all " + std::to_string(bots.size()) + " bots match your quest log.");
+        else
+            for (std::string const& text : TofuBotReport::ResultLines(head, matchingNames))
+                TofuBots::Channel::MasterLine(master, text);
 
         for (auto const& [link, names] : gaps)
             for (std::string const& text : LinkLines(link, names, bots.size()))
                 TofuBots::Channel::MasterLine(master, text);
-
-        // Bots with the same extra quests share one line: "All N bots have ...", "A, B (2/N) have ...", or "A has ...".
-        std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>> extraGroups; // sorted quest texts, bot names
-        for (auto& entry : extras)
+        for (auto const& [text, names] : extras)
         {
-            std::vector<std::string>& quests = entry.second;
-            std::sort(quests.begin(), quests.end());
-            auto group = std::find_if(extraGroups.begin(), extraGroups.end(), [&quests](auto const& known) { return known.first == quests; });
-            if (group == extraGroups.end())
-                extraGroups.push_back({ quests, { entry.first } });
-            else
-                group->second.push_back(entry.first);
+            std::vector<std::pair<std::string, std::string>> named;
+            for (std::string const& name : names)
+                named.push_back({ name, "" });
+            for (std::string const& line : TofuBotReport::ResultLines(text + " not in your log", named, bots.size()))
+                TofuBots::Channel::MasterLine(master, line);
         }
-        for (auto const& [quests, names] : extraGroups)
-        {
-            std::string prefix;
-            if (names.size() == 1)
-                prefix = names.front() + " has quests you do not:";
-            else if (names.size() == bots.size())
-                prefix = "All " + std::to_string(names.size()) + " bots have quests you do not:";
-            else
-            {
-                for (std::string const& name : names)
-                    prefix += (prefix.empty() ? "" : ", ") + name;
-                prefix += " (" + std::to_string(names.size()) + "/" + std::to_string(bots.size()) + ") have quests you do not:";
-            }
-            for (std::string const& text : TofuBots::Channel::ListLines(prefix, quests))
-                TofuBots::Channel::MasterLine(master, text);
-        }
-
-        TofuBots::Channel::MasterLine(master, "Quest check: " + std::to_string(matching) + "/" + std::to_string(bots.size()) + " bots match your quest log.");
     }
 
     void ProcessChecks(uint32 now)
@@ -1081,7 +1157,7 @@ namespace
         std::string name;
         uint32 dropped = 0;
         uint32 took = 0;
-        std::vector<std::string> missing; // "<quest> (why)"
+        std::vector<std::pair<std::string, std::string>> missing; // quest link, why
     };
 
     HardSyncResult HardSyncBot(Player* master, Player* bot, std::vector<Quest const*> const& log, std::vector<TofuQuestShelf::Entry> const& shelf)
@@ -1115,7 +1191,7 @@ namespace
             if (why.empty())
                 ++result.took;
             else
-                result.missing.push_back(QuestLink(his) + " (" + why + ")");
+                result.missing.push_back({ QuestLink(his), why });
         }
 
         for (TofuQuestShelf::Entry const& entry : shelf)
@@ -1129,7 +1205,7 @@ namespace
                 why = BlockReason(bot, target);
             if (!why.empty())
             {
-                result.missing.push_back(QuestLink(his) + " (" + why + ")");
+                result.missing.push_back({ QuestLink(his), why });
                 continue;
             }
             // His progress when it is the same quest; its own copy starts at zero.
@@ -1148,7 +1224,7 @@ namespace
     {
         if (bots.empty())
         {
-            TofuBots::Channel::MasterLine(master, "Hard sync: none of your bots is in your group.");
+            TofuBots::Channel::MasterLine(master, "Hard synced: none of your bots is in your group.");
             return;
         }
 
@@ -1160,46 +1236,41 @@ namespace
         std::vector<TofuQuestShelf::Entry> const shelf = TofuQuestShelf::Enabled() ? TofuQuestShelf::Get(master) : std::vector<TofuQuestShelf::Entry>();
         std::size_t const total = log.size() + shelf.size();
 
-        // Bots with the same quests missing (and so the same count taken) share a line.
-        struct Group
-        {
-            std::vector<std::string> missing;
-            std::vector<std::string> names;
-            uint32 dropped = 0;
-            uint32 took = 0;
-        };
-        std::vector<Group> groups;
-        uint32 matching = 0;
+        // Report standard: who took all of his quests, then one line per quest not taken and why, then how many each dropped.
+        std::vector<std::pair<std::string, std::string>> tookAll;
+        std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> notTaken; // "<quest> not taken, <why>" -> bots
+        std::vector<std::pair<std::string, std::string>> dropped;
         for (Player* bot : bots)
         {
             HardSyncResult result = HardSyncBot(master, bot, log, shelf);
             LOG_INFO("module", "TofuBotsAdjustments: hard sync of {} for {}: dropped {}, took {}/{}.", result.name, master->GetName(), result.dropped, result.took, total);
+            dropped.push_back({ result.name, std::to_string(result.dropped) });
             if (result.missing.empty())
-                ++matching;
-            auto group = std::find_if(groups.begin(), groups.end(), [&result](Group const& known) { return known.missing == result.missing; });
-            if (group == groups.end())
+                tookAll.push_back({ result.name, "" });
+            for (auto const& [quest, why] : result.missing)
             {
-                groups.push_back({ result.missing, { result.name }, result.dropped, result.took });
-                continue;
+                std::string const label = quest + " not taken, " + why;
+                auto it = std::find_if(notTaken.begin(), notTaken.end(), [&label](auto const& g) { return g.first == label; });
+                if (it == notTaken.end())
+                    notTaken.push_back({ label, { { result.name, "" } } });
+                else
+                    it->second.push_back({ result.name, "" });
             }
-            group->names.push_back(result.name);
-            group->dropped += result.dropped;
         }
-
-        // Full sets first, then the sets that miss something.
-        std::stable_sort(groups.begin(), groups.end(), [](Group const& a, Group const& b) { return a.missing.empty() && !b.missing.empty(); });
-        for (Group const& group : groups)
-        {
-            std::string const head = "Hard sync: dropped " + std::to_string(group.dropped) + " quests, took " + std::to_string(group.took) + "/" + std::to_string(total) + " of your quests: " + NamesText(group.names, bots.size()) + ".";
-            if (group.missing.empty())
-            {
-                TofuBots::Channel::MasterLine(master, head);
-                continue;
-            }
-            for (std::string const& text : TofuBots::Channel::ListLines(head + " Not taken:", group.missing))
-                TofuBots::Channel::MasterLine(master, text);
-        }
-        TofuBots::Channel::MasterLine(master, "Hard sync done: " + std::to_string(matching) + "/" + std::to_string(bots.size()) + " bots match your quests.");
+        std::string const head = "Hard synced, took all " + std::to_string(total) + " of your quests: " + std::to_string(tookAll.size()) + "/" + std::to_string(bots.size()) + (bots.size() == 1 ? " bot" : " bots");
+        if (tookAll.empty())
+            TofuBots::Channel::MasterLine(master, head + ".");
+        else if (tookAll.size() == bots.size() && bots.size() > 1)
+            TofuBots::Channel::MasterLine(master, "Hard synced, took all " + std::to_string(total) + " of your quests: all " + std::to_string(bots.size()) + " bots.");
+        else
+            for (std::string const& line : TofuBotReport::ResultLines(head, tookAll))
+                TofuBots::Channel::MasterLine(master, line);
+        std::stable_sort(notTaken.begin(), notTaken.end(), [](auto const& a, auto const& b) { return a.second.size() > b.second.size(); });
+        for (auto const& [label, names] : notTaken)
+            for (std::string const& line : TofuBotReport::ResultLines(label, names, bots.size()))
+                TofuBots::Channel::MasterLine(master, line);
+        for (std::string const& line : TofuBotReport::ResultLines("Quests dropped", dropped))
+            TofuBots::Channel::MasterLine(master, line);
     }
 
     void ProcessHardSyncs(uint32 now)
@@ -1261,8 +1332,8 @@ namespace
             Player* master = ObjectAccessor::FindPlayer(shelfEvent.master);
             if (!master || !master->IsInWorld())
                 continue;
-            uint32 had = 0, done = 0;
-            std::vector<std::string> failed;
+            uint32 had = 0;
+            std::vector<TofuBotReport::BotResult> results;
             for (Player* bot : TofuAutonomousAlt::MultiboxAltsOf(master))
             {
                 switch (shelfEvent.event)
@@ -1274,10 +1345,7 @@ namespace
                             break;
                         ++had;
                         std::string const why = TofuQuestShelf::Shelve(bot, copy);
-                        if (why.empty())
-                            ++done;
-                        else
-                            failed.push_back(std::string(bot->GetName()) + " (" + why + ")");
+                        results.push_back({ bot->GetName(), why, "", true });
                         break;
                     }
                     case TofuQuestShelf::Event::TakenBack:
@@ -1292,12 +1360,9 @@ namespace
                             break;
                         ++had;
                         if (shelfEvent.event == TofuQuestShelf::Event::Dropped)
-                        {
-                            if (TofuQuestShelf::Drop(bot, copy))
-                                ++done;
-                        }
-                        else if (TofuQuestShelf::TakeBack(bot, copy).empty())
-                            ++done;
+                            results.push_back({ bot->GetName(), TofuQuestShelf::Drop(bot, copy) ? "" : "Not on its shelf", "", true });
+                        else
+                            TofuQuestShelf::TakeBack(bot, copy);
                         // A bot that cannot take it back yet (full log) keeps it on its shelf; the accept tally names it.
                         break;
                     }
@@ -1306,11 +1371,9 @@ namespace
             // Taking back is an accept: the accept tally already counts it.
             if (shelfEvent.event == TofuQuestShelf::Event::TakenBack || !had)
                 continue;
-            std::string const verb = shelfEvent.event == TofuQuestShelf::Event::Shelved ? "Shelved " : "Dropped from the shelf ";
-            TofuBots::Channel::MasterLine(master, verb + QuestLink(shelfEvent.questId) + ": " + std::to_string(done) + "/" + std::to_string(had) + ".");
-            if (!failed.empty())
-                for (std::string const& text : TofuBots::Channel::ListLines("Failed:", failed))
-                    TofuBots::Channel::MasterLine(master, text);
+            std::string const action = shelfEvent.event == TofuQuestShelf::Event::Shelved ? "Shelved" : "Dropped from the shelf";
+            for (std::string const& line : TofuBotReport::Format(action, QuestLink(shelfEvent.questId), results))
+                TofuBots::Channel::MasterLine(master, line);
         }
     }
 
@@ -1325,6 +1388,21 @@ namespace
     }
 
     // A real player playing through a client, in a group: his quest events start rounds.
+    // A bot whose master has an open share round for the quest accepted it: the share reached it. Bot's map thread.
+    void NoteShareAccept(Player* bot, uint32 questId)
+    {
+        if (!settings.enable || !bot || !TofuBots::IsOwnBot(bot))
+            return;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        Player* master = botAI ? botAI->GetMaster() : nullptr;
+        if (!master)
+            return;
+        std::lock_guard<std::mutex> guard(lock);
+        auto it = shareAccepts.find({ master->GetGUID(), questId });
+        if (it != shareAccepts.end())
+            it->second.insert(bot->GetGUID());
+    }
+
     bool IsTalliedMaster(Player* player)
     {
         return settings.enable && TofuBots::IsClientPlayer(player) && player->GetGroup();
@@ -1384,12 +1462,32 @@ namespace TofuBots::QuestTally
         rounds.push_back(std::move(round));
     }
 
-    void ReportGiver(Player* master, Player* bot, bool ok)
+    void ReportGiver(Player* master, Player* bot, bool ok, std::vector<std::string> const& labels)
     {
         if (!settings.enable || !master || !bot)
             return;
         std::lock_guard<std::mutex> guard(lock);
-        giverReports[master->GetGUID()].emplace(bot->GetGUID(), ok);
+        giverReports[master->GetGUID()].emplace(bot->GetGUID(), GiverReport{ ok, labels });
+    }
+
+    void RequestShare(ObjectGuid master, uint32 questId)
+    {
+        if (!settings.enable || master.IsEmpty() || !questId)
+            return;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            // An accept (multibox and Jamba share right after it) or an earlier share of the same quest is still open: it reports this.
+            for (OpenRound const& open : openRounds)
+                if (open.master == master && open.questId == questId && (open.kind == Kind::Accept || open.kind == Kind::Share))
+                    return;
+            shareAccepts[{ master, questId }];
+        }
+        Round round;
+        round.kind = Kind::Share;
+        round.master = master;
+        round.questId = questId;
+        round.startMs = getMSTime();
+        QueueRound(std::move(round));
     }
 
     uint32 GiverTimeoutMs()
@@ -1441,8 +1539,12 @@ public:
         {
             if (!ProcessRound(round, now))
                 keep.push_back(std::move(round));
-            else if (round.kind == Kind::Giver)
-                closedGivers.push_back(round.master);
+            else
+            {
+                EndRound(round);
+                if (round.kind == Kind::Giver)
+                    closedGivers.push_back(round.master);
+            }
         }
         std::lock_guard<std::mutex> guard(lock);
         for (ObjectGuid master : closedGivers)
@@ -1474,8 +1576,14 @@ public:
     // Map thread of the master. Also fires for bots (shares, the multibox accept fallback); those are not tallied masters.
     void OnPlayerQuestAccept(Player* player, Quest const* quest) override
     {
-        if (quest && IsTalliedMaster(player))
+        if (!quest)
+            return;
+        if (IsTalliedMaster(player))
+        {
             StartRound(Kind::Accept, player, quest->GetQuestId());
+            return;
+        }
+        NoteShareAccept(player, quest->GetQuestId());
     }
 
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override

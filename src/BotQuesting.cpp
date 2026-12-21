@@ -1521,12 +1521,12 @@ namespace
                 return false;
             Player* master = ObjectAccessor::FindPlayer(job->master);
             if (!master || !IsPlayersBot(bot, botAI) || botAI->GetMaster() != master || !bot->IsAlive())
-                return Finish(master, false, "");
+                return Finish(master, false, {});
             if (getMSTimeDiff(job->startMs, getMSTime()) > TofuBots::QuestTally::GiverTimeoutMs())
-                return Finish(master, false, "I could not reach " + job->giverName + " in time.");
+                return Finish(master, false, { "Could not reach it in time" });
             WorldObject* giver = ObjectAccessor::GetWorldObject(*bot, job->giver);
             if (!giver || !giver->IsInWorld() || giver->GetMapId() != bot->GetMapId())
-                return Finish(master, false, "I cannot find " + job->giverName + ".");
+                return Finish(master, false, { "Could not find it" });
             if (!IsWithinInteractionDist(giver))
                 return MoveWorldObjectTo(job->giver);
 
@@ -1537,12 +1537,12 @@ namespace
                 uint32 const node = sObjectMgr->GetNearestTaxiNode(*flightMaster, bot->GetTeamId(true));
                 TaxiNodesEntry const* entry = node ? sTaxiNodesStore.LookupEntry(node) : nullptr;
                 if (entry && !bot->m_taxi.IsTaximaskNodeKnown(node) && bot->GetSession()->SendLearnNewTaxiNode(flightMaster))
-                    flightPath = std::string(" learned the flight path ") + entry->name[0] + ".";
+                    flightPath = std::string("Learned the flight path ") + entry->name[0];
                 if (!flightMaster->IsQuestGiver())
-                    return Finish(master, true, "At " + job->giverName + ":" + (flightPath.empty() ? " I already know this flight path." : flightPath));
+                    return Finish(master, true, { flightPath.empty() ? std::string("Already knew the flight path") : flightPath });
             }
             if (!bot->CanInteractWithQuestGiver(giver))
-                return Finish(master, false, "I cannot talk to " + job->giverName + ".");
+                return Finish(master, false, { "Could not talk to it" });
 
             std::vector<std::string> turnedIn;
             for (uint32 questId : MenuQuests(job->giver))
@@ -1571,15 +1571,17 @@ namespace
 
             OwnCopies(master, giver, masterHere, turnedIn, accepted);
 
-            std::string text = "At " + job->giverName + ":";
-            text += flightPath;
-            if (turnedIn.empty() && accepted.empty() && flightPath.empty())
-                text += " nothing for me to do.";
-            if (!turnedIn.empty())
-                text += " turned in " + JoinTexts(turnedIn) + (accepted.empty() ? "." : ";");
-            if (!accepted.empty())
-                text += " accepted " + JoinTexts(accepted) + ".";
-            return Finish(master, true, text);
+            // Report standard: each thing done is a line of the giver round's summary ("Turned in <quest>: a, b.").
+            std::vector<std::string> labels;
+            if (!flightPath.empty())
+                labels.push_back(flightPath);
+            for (std::string const& quest : turnedIn)
+                labels.push_back("Turned in " + quest);
+            for (std::string const& quest : accepted)
+                labels.push_back("Accepted " + quest);
+            if (labels.empty())
+                labels.push_back("Nothing to do");
+            return Finish(master, true, labels);
         }
 
     private:
@@ -1653,20 +1655,11 @@ namespace
             return ids;
         }
 
-        static std::string JoinTexts(std::vector<std::string> const& texts)
-        {
-            std::string out;
-            for (std::string const& text : texts)
-                out += (out.empty() ? "" : ", ") + text;
-            return out;
-        }
 
-        bool Finish(Player* master, bool ok, std::string const& text)
+        bool Finish(Player* master, bool ok, std::vector<std::string> const& labels)
         {
             DropGiverJob(bot->GetGUID());
-            if (!text.empty())
-                botAI->TellMaster(text);
-            TofuBots::QuestTally::ReportGiver(master, bot, ok);
+            TofuBots::QuestTally::ReportGiver(master, bot, ok, labels);
             return ok;
         }
     };

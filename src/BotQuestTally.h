@@ -27,8 +27,11 @@ namespace TofuBots::QuestTally
     // qnpc: a bot of the master starts or joins the round for this quest giver (the first bot to get the command starts it). Any thread.
     void StartGiverRound(Player* master, ObjectGuid giver, std::string const& giverName);
 
-    // qnpc: a bot is done at the giver (ok) or gave up (not ok). Any thread.
-    void ReportGiver(Player* master, Player* bot, bool ok);
+    // qnpc: a bot is done at the giver (ok) or gave up (not ok). labels: what it did there, each a line of the summary ("Turned in <quest>", "Accepted <quest>", "Nothing to do"), or, not ok, why ("Could not reach it in time"). Any thread.
+    void ReportGiver(Player* master, Player* bot, bool ok, std::vector<std::string> const& labels);
+
+    // The master shared a quest from his log (his client's CMSG_PUSHQUESTTOPARTY): a share round reports which of his bots took it. Skipped while an accept or share round for that quest is open. Any thread (the network thread).
+    void RequestShare(ObjectGuid master, uint32 questId);
 
     // Seconds a qnpc bot may take to reach the giver before it counts as failed.
     uint32 GiverTimeoutMs();

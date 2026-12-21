@@ -5,9 +5,11 @@
  * - Channel lines are sent to the master alone (CHAT_MSG_CHANNEL with the channel's name, from the bot), not broadcast, so another player in the channel sees only his own bots.
  * - The master is put in the channel on the world thread the first time one of his bots has something to say (as /join does), at least 5 s after he logs in, so the client's own rejoin of the channels it remembers comes first. The core has no hook for joining or leaving a channel and its member check is private, so his client's CMSG_JOIN_CHANNEL and CMSG_LEAVE_CHANNEL packets for this channel are watched (ServerScript::CanPacketReceive, by account). Until he is in it, and after he leaves it with /leave (respected until his next login), the bots whisper as before.
  * - Summary lines that no bot says (the quest tally, BotQuestTally.cpp) are sent with the master as the sender.
+ * - Report standard (playerbots fork TofuBotReport.h; claude/reference/bot-reports.md): a line about an open event of the master (TofuBotReport::Covers: it names the quest of an open quest round, or is a stock quest reply while one is open) is held back and written to Server.log, because the event's summary reports it. Every other line from his own bots, except answers to a whisper command, waits FOLD_MS after his bots' last line and is folded by result: a result two or more bots gave becomes one line "<result>: a, b." ("all <n> bots" when it is every own bot in his group; a TofuBotReport::Say detail in parentheses after the name), sent by the master; a result one bot gave is sent by that bot as it said it. This works with the channel on or off (off: whispers and system messages, as BotLine and MasterLine do).
  */
 
 #include "BotChannel.h"
+#include "BotQuestTally.h"
 
 #include "Channel.h"
 #include "ChannelMgr.h"
@@ -21,8 +23,10 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+#include "Group.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "TofuBotReport.h"
 #include "TofuBotChannel.h"
 
 #include "TofuBotsCommon.h"
@@ -40,6 +44,8 @@ namespace
     constexpr uint32 JOIN_CHECK_MS = 1000;
     constexpr uint32 LOGIN_GRACE_MS = 5000; // the client rejoins the custom channels it remembers right after login
     constexpr size_t MAX_LINE = 240; // the client cuts chat messages at 255 characters
+    constexpr uint32 FOLD_MS = 1500; // a master's bot lines wait this long after his bots' last line, then fold by result
+    constexpr uint32 FOLD_CHECK_MS = 250;
 
     struct Settings
     {
@@ -62,6 +68,22 @@ namespace
     std::unordered_map<uint32, Member> members;      // account -> state
     std::unordered_map<uint32, uint32> loginMs;      // account -> login time
     std::unordered_set<ObjectGuid> pending;          // masters waiting to be put in the channel
+
+    // Lines waiting to be folded, per master, in arrival order.
+    struct FoldLine
+    {
+        ObjectGuid bot;
+        std::string botName;
+        std::string text;
+        std::string result;
+        std::string detail;
+    };
+    struct FoldQueue
+    {
+        uint32 lastMs = 0;
+        std::vector<FoldLine> lines;
+    };
+    std::unordered_map<ObjectGuid, FoldQueue> folds;
 
     void LoadSettings()
     {
@@ -127,19 +149,119 @@ namespace
 
     bool TellHandler(Player* bot, Player* master, std::string const& text, bool answeringWhisper)
     {
-        if (!settings.enable || !IsOwnBotOf(bot, master))
+        if (!IsOwnBotOf(bot, master))
             return false;
-        if (answeringWhisper && settings.whisperReplies)
+        // Answers to a whisper command stay whispers (Unbot reads them); with the channel off, as stock.
+        if (answeringWhisper && (!settings.enable || settings.whisperReplies))
             return false;
-        if (!ReadyFor(master))
-            return false;
-        SendChannel(master, bot->GetGUID(), bot->GetName(), text);
+        // Unbot reads the stock reward choice ("Select Reward") from whispers: never held or folded.
+        if (text.find("Select Reward") != std::string::npos)
+        {
+            if (!settings.enable || !ReadyFor(master))
+                return false;
+            SendChannel(master, bot->GetGUID(), bot->GetName(), text);
+            return true;
+        }
+        if (TofuBotReport::Covers(master->GetGUID(), text))
+        {
+            LOG_INFO("module", "TofuBotsAdjustments: report: {} to {} (in the summary): {}", bot->GetName(), master->GetName(), text);
+            return true;
+        }
+        FoldLine line;
+        line.bot = bot->GetGUID();
+        line.botName = bot->GetName();
+        line.text = text;
+        if (!TofuBotReport::Structure(bot, text, line.result, line.detail))
+        {
+            line.result = text;
+            // A plain line folds on its text without the closing period ("Staying.": "Staying: a, b.").
+            while (!line.result.empty() && (line.result.back() == '.' || line.result.back() == ' '))
+                line.result.pop_back();
+        }
+        std::lock_guard<std::mutex> guard(lock);
+        FoldQueue& queue = folds[master->GetGUID()];
+        queue.lastMs = getMSTime();
+        queue.lines.push_back(std::move(line));
         return true;
+    }
+
+    // Own bots of the master in his group (for "all <n> bots"). World thread.
+    std::size_t OwnBotCount(Player* master)
+    {
+        std::size_t count = 0;
+        if (Group* group = master->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->GetSource())
+                    if (IsOwnBotOf(member, master))
+                        ++count;
+        return count;
+    }
+
+    // World thread: sends the masters' folded lines once their bots have been quiet for FOLD_MS.
+    void FlushFolds()
+    {
+        uint32 const now = getMSTime();
+        std::vector<std::pair<ObjectGuid, std::vector<FoldLine>>> ready;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            for (auto it = folds.begin(); it != folds.end();)
+            {
+                if (getMSTimeDiff(it->second.lastMs, now) < FOLD_MS)
+                {
+                    ++it;
+                    continue;
+                }
+                ready.emplace_back(it->first, std::move(it->second.lines));
+                it = folds.erase(it);
+            }
+        }
+        for (auto& [masterGuid, lines] : ready)
+        {
+            Player* master = ObjectAccessor::FindPlayer(masterGuid);
+            if (!master || !master->IsInWorld())
+                continue;
+            // Group by result, in the order each result was first said.
+            std::vector<std::pair<std::string, std::vector<FoldLine const*>>> groups;
+            for (FoldLine const& line : lines)
+            {
+                auto it = std::find_if(groups.begin(), groups.end(), [&line](auto const& g) { return g.first == line.result; });
+                if (it == groups.end())
+                    groups.push_back({ line.result, { &line } });
+                else if (std::none_of(it->second.begin(), it->second.end(), [&line](FoldLine const* seen) { return seen->bot == line.bot && seen->detail == line.detail; }))
+                    it->second.push_back(&line);
+            }
+            std::size_t const own = OwnBotCount(master);
+            for (auto const& [result, said] : groups)
+            {
+                if (said.size() == 1)
+                {
+                    if (Player* bot = ObjectAccessor::FindPlayer(said.front()->bot))
+                        TofuBots::Channel::BotLine(bot, master, said.front()->text);
+                    else
+                        TofuBots::Channel::MasterLine(master, said.front()->botName + ": " + said.front()->text);
+                    continue;
+                }
+                std::vector<std::pair<std::string, std::string>> names;
+                for (FoldLine const* line : said)
+                    names.push_back({ line->botName, line->detail });
+                for (std::string const& text : TofuBotReport::ResultLines(result, names, own))
+                    TofuBots::Channel::MasterLine(master, text);
+            }
+        }
     }
 
     bool NoticeHandler(Player* master, std::string const& text)
     {
-        if (!settings.enable || !TofuBots::IsClientPlayer(master) || !ReadyFor(master))
+        if (!master || !TofuBots::IsClientPlayer(master))
+            return false;
+        // Stock grouped errors read "<names>|cfff00000: <text>": one about an open event is in its summary.
+        std::string::size_type const mark = text.find("|cfff00000: ");
+        if (mark != std::string::npos && TofuBotReport::Covers(master->GetGUID(), text.substr(mark + 12)))
+        {
+            LOG_INFO("module", "TofuBotsAdjustments: report: to {} (in the summary): {}", master->GetName(), text);
+            return true;
+        }
+        if (!settings.enable || !ReadyFor(master))
             return false;
         SendChannel(master, master->GetGUID(), master->GetName(), text);
         return true;
@@ -211,12 +333,18 @@ public:
         // Always set: each handler checks Channel.Enable, so .reload config turns the channel on and off.
         TofuBotChannel::SetTellHandler(TellHandler);
         TofuBotChannel::SetNoticeHandler(NoticeHandler);
-        LOG_INFO("module", "TofuBotsAdjustments: Playerbots channel {} (channel '{}', whisper replies {}).", settings.enable ? "enabled" : "disabled", settings.name, settings.whisperReplies ? 1 : 0);
+        LOG_INFO("module", "TofuBotsAdjustments: Playerbots channel {} (channel '{}', whisper replies {}); bot reports by result (lines about an open event in its summary, others folded after {} ms).", settings.enable ? "enabled" : "disabled", settings.name, settings.whisperReplies ? 1 : 0, FOLD_MS);
     }
 
-    // World thread: puts waiting masters in the channel.
+    // World thread: puts waiting masters in the channel, and sends folded bot lines.
     void OnUpdate(uint32 diff) override
     {
+        foldTimer += diff;
+        if (foldTimer >= FOLD_CHECK_MS)
+        {
+            foldTimer = 0;
+            FlushFolds();
+        }
         joinTimer += diff;
         if (joinTimer < JOIN_CHECK_MS)
             return;
@@ -265,6 +393,7 @@ private:
     }
 
     uint32 joinTimer = 0;
+    uint32 foldTimer = 0;
 };
 
 // Network threads: the client's own /join and /leave of the channel (and its rejoin at login).
@@ -276,6 +405,24 @@ public:
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
         uint16 const opcode = packet.GetOpcode();
+        if (session && opcode == CMSG_PUSHQUESTTOPARTY)
+        {
+            // The master shares a quest: the quest tally reports which of his bots took it (report standard).
+            uint32 questId = 0;
+            try
+            {
+                WorldPacket copy(packet);
+                copy.rpos(0);
+                copy >> questId;
+            }
+            catch (ByteBufferException const&)
+            {
+                return true;
+            }
+            if (Player* player = session->GetPlayer())
+                TofuBots::QuestTally::RequestShare(player->GetGUID(), questId);
+            return true;
+        }
         if (!session || (opcode != CMSG_JOIN_CHANNEL && opcode != CMSG_LEAVE_CHANNEL))
             return true;
         std::string name;
