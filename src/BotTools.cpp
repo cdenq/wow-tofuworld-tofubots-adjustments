@@ -41,6 +41,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -374,14 +375,14 @@ namespace
                     cost += static_cast<uint64>(proto->BuyPrice);
             if (cost > bot->GetMoney())
             {
-                botAI->TellMaster("I need " + ChatHelper::formatMoney(static_cast<uint32>(cost - bot->GetMoney())) + " more to buy " + JoinItems(missing) + ".");
+                TofuBotReport::Say(bot, "Need more gold to buy tools", ChatHelper::formatMoney(static_cast<uint32>(cost - bot->GetMoney())) + " for " + JoinItems(missing));
                 return true;
             }
 
             std::vector<uint32> unreachable;
             std::vector<Stop> stops = PlanStops(bot, missing, unreachable);
             for (uint32 item : unreachable)
-                botAI->TellMaster("I could not buy " + ItemText(item) + ": no vendor within " + std::to_string(static_cast<uint32>(settings.searchRange)) + " yards sells it.");
+                TofuBotReport::Say(bot, "No vendor within " + std::to_string(static_cast<uint32>(settings.searchRange)) + " yards sells", ItemText(item));
             if (stops.empty())
                 return true;
 
@@ -495,33 +496,33 @@ namespace
                         }
                 if (!slot)
                 {
-                    botAI->TellMaster("I could not buy " + ItemText(item) + ": " + vendor->GetName() + " does not sell it.");
+                    TofuBotReport::Say(bot, "Could not buy, " + vendor->GetName() + " does not sell it", ItemText(item));
                     continue;
                 }
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 if (proto && proto->BuyPrice > 0 && bot->GetMoney() < static_cast<uint32>(proto->BuyPrice))
                 {
-                    botAI->TellMaster("I could not buy " + ItemText(item) + ": I need " + ChatHelper::formatMoney(static_cast<uint32>(proto->BuyPrice - bot->GetMoney())) + " more.");
+                    TofuBotReport::Say(bot, "Could not buy, not enough gold", ItemText(item) + ", " + ChatHelper::formatMoney(static_cast<uint32>(proto->BuyPrice - bot->GetMoney())) + " short");
                     continue;
                 }
                 ItemPosCountVec room;
                 if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item, 1) != EQUIP_ERR_OK)
                 {
-                    botAI->TellMaster("I could not buy " + ItemText(item) + ": my bags are full.");
+                    TofuBotReport::Say(bot, "Could not buy, bags full", ItemText(item));
                     continue;
                 }
                 bot->BuyItemFromVendorSlot(vendor->GetGUID(), *slot, item, 1, NULL_BAG, NULL_SLOT);
                 if (bot->HasItemCount(item, 1, false))
                     job.bought.push_back(item);
                 else
-                    botAI->TellMaster("I could not buy " + ItemText(item) + " from " + vendor->GetName() + ".");
+                    TofuBotReport::Say(bot, "Could not buy from " + vendor->GetName(), ItemText(item));
             }
         }
 
         void FailStop(Stop const& stop, std::string const& reason)
         {
             for (uint32 item : stop.items)
-                botAI->TellMaster("I could not buy " + ItemText(item) + ": " + reason + ".");
+                TofuBotReport::Say(bot, "Could not buy, " + reason, ItemText(item));
         }
 
         bool FailAll(ToolJob& job, std::string const& reason)
@@ -545,7 +546,7 @@ namespace
         {
             DropJob(bot->GetGUID());
             if (!job.bought.empty())
-                botAI->TellMaster("Bought " + JoinItems(job.bought) + ".");
+                TofuBotReport::Say(bot, "Bought tools", JoinItems(job.bought));
             return true;
         }
     };

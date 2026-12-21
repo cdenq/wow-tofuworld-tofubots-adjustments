@@ -70,6 +70,7 @@
 
 #include "BotToggles.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -1047,6 +1048,25 @@ namespace
         trainLastSaid.erase(bot->GetGUID());
     }
 
+    // Report standard (TofuBotReport::Say): bots with the same result share a line, the per-bot part in parentheses.
+    void TrainSay(Player* bot, PlayerbotAI* /*botAI*/, std::string const& result, std::string const& detail)
+    {
+        TrainLog(bot, TofuBotReport::Text(result, detail));
+        TofuBotReport::Say(bot, result, detail);
+        std::lock_guard<std::mutex> guard(serviceLock);
+        trainLastSaid.erase(bot->GetGUID());
+    }
+
+    // RestoreGear's "Put my <weapons> back on." as "Put weapons back on (<weapons>)."; any other text as said.
+    void SayGear(Player* bot, PlayerbotAI* botAI, std::string const& text)
+    {
+        std::string const head = "Put my ", tail = " back on.";
+        if (text.size() > head.size() + tail.size() && text.compare(0, head.size(), head) == 0 && text.compare(text.size() - tail.size(), tail.size(), tail) == 0)
+            TofuBotReport::Say(bot, "Put weapons back on", text.substr(head.size(), text.size() - head.size() - tail.size()));
+        else
+            botAI->TellMaster(text);
+    }
+
     void TrainSayOnce(Player* bot, PlayerbotAI* botAI, std::string const& text)
     {
         {
@@ -1391,7 +1411,7 @@ namespace
             // With nothing stored, a bot still holding a pole puts on its best weapons all the same.
             bool const holdingPole = IsFishingPole(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND));
             std::string const text = RestoreGear(bot, botAI, holdingPole);
-            botAI->TellMaster(text.empty() ? "I am not fishing." : text);
+            SayGear(bot, botAI, text.empty() ? "I am not fishing." : text);
             // Then sell and deposit when a vendor or guild bank is near (it walks back to its spot afterwards while on Hold).
             if (!bot->IsInCombat())
                 StartService(bot);
@@ -1411,7 +1431,7 @@ namespace
             // A fight keeps the fishing loop on: it goes on after it (the trigger leaves loop bots out of combat to the loop).
             std::string const text = RestoreGear(bot, botAI, false);
             if (!text.empty())
-                botAI->TellMaster(text);
+                SayGear(bot, botAI, text);
             return !text.empty();
         }
     };
@@ -1466,7 +1486,7 @@ namespace
                         uint32 sold = 0;
                         uint32 money = 0;
                         if (TofuAutonomousAlt::SellJunk(bot, vendor, sold, money) && sold)
-                            botAI->TellMaster("Sold " + std::to_string(sold) + " items for " + ChatHelper::formatMoney(money) + ".");
+                            TofuBotReport::Say(bot, "Sold junk", std::to_string(sold) + " items for " + ChatHelper::formatMoney(money));
                     }
                     if (job->bank.IsEmpty())
                         return Finish(*job);
@@ -1493,7 +1513,7 @@ namespace
                     if (std::optional<BankResult> result = TakeBankResult(bot->GetGUID()))
                     {
                         if (result->ran && result->deposited)
-                            botAI->TellMaster("Deposited " + std::to_string(result->deposited) + " items in the guild bank.");
+                            TofuBotReport::Say(bot, "Deposited in the guild bank", std::to_string(result->deposited) + " items");
                         return Finish(*job);
                     }
                     if (getMSTimeDiff(job->bankAskedMs, getMSTime()) > BANK_RESULT_WAIT_MS)
@@ -1687,10 +1707,7 @@ namespace
             else
                 loop.phase = LoopPhase::Trainer;
             BeginTrip(loop, legs);
-            std::string text = "Off to learn " + rank + " (" + ChatHelper::formatMoney(plan.cost) + ").";
-            if (loop.need)
-                text += " I am taking " + ChatHelper::formatMoney(loop.need) + " from the guild bank first.";
-            TrainSay(bot, botAI, text);
+            TrainSay(bot, botAI, "Off to learn " + rank, ChatHelper::formatMoney(plan.cost) + (loop.need ? ", " + ChatHelper::formatMoney(loop.need) + " from the guild bank first" : std::string()));
             return true;
         }
 
@@ -1863,7 +1880,7 @@ namespace
                     }
                     uint32 const paid = before > bot->GetMoney() ? before - bot->GetMoney() : 0;
                     loop.rankTripFails = 0;
-                    TrainSay(bot, botAI, "Learned " + rank + " for " + ChatHelper::formatMoney(paid) + ". Back to fishing.");
+                    TrainSay(bot, botAI, "Learned " + rank + ", back to fishing", ChatHelper::formatMoney(paid));
                     return BackToDecide(loop);
                 }
                 case LoopPhase::Vendor:
@@ -1879,7 +1896,7 @@ namespace
                         uint32 sold = 0;
                         uint32 money = 0;
                         if (TofuAutonomousAlt::SellJunk(bot, vendor, sold, money) && sold)
-                            TrainSay(bot, botAI, "Sold " + std::to_string(sold) + " items for " + ChatHelper::formatMoney(money) + ".");
+                            TrainSay(bot, botAI, "Sold junk", std::to_string(sold) + " items for " + ChatHelper::formatMoney(money));
                     }
                     else
                         TrainLog(bot, "the vendor was not at its spawn point");
@@ -1914,7 +1931,7 @@ namespace
                     if (std::optional<BankResult> result = TakeBankResult(guid))
                     {
                         if (result->ran && result->deposited)
-                            TrainSay(bot, botAI, "Deposited " + std::to_string(result->deposited) + " items in the guild bank.");
+                            TrainSay(bot, botAI, "Deposited in the guild bank", std::to_string(result->deposited) + " items");
                         return EndBagTrip(loop);
                     }
                     if (getMSTimeDiff(loop.askedMs, getMSTime()) > BANK_RESULT_WAIT_MS)
@@ -2023,7 +2040,10 @@ namespace
             RestoreGear(bot, botAI, holdingPole);
             if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
                 HoldHere(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-            TrainSay(bot, botAI, (trained ? "Stopped training Fishing: " : "Stopped fishing: ") + reason);
+            std::string why = reason;
+            while (!why.empty() && why.back() == '.')
+                why.pop_back();
+            TrainSay(bot, botAI, trained ? "Stopped training Fishing" : "Stopped fishing", why);
             return true;
         }
 
@@ -2038,7 +2058,7 @@ namespace
             bot->InterruptNonMeleeSpells(false);
             std::string const text = RestoreGear(bot, botAI, true);
             if (!text.empty())
-                botAI->TellMaster(text);
+                SayGear(bot, botAI, text);
             StartService(bot);
             return true;
         }

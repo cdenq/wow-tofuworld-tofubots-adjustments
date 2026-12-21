@@ -36,6 +36,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -175,7 +176,7 @@ namespace
             job.timeoutMs = JOB_BASE_MS + targets * JOB_PER_TARGET_MS;
             job.targets = targets;
             SetJob(bot->GetGUID(), job);
-            botAI->TellMaster("Harvesting " + std::to_string(targets) + (targets == 1 ? " node or corpse." : " nodes and corpses."));
+            TofuBotReport::Say(bot, "Harvesting", std::to_string(targets) + (targets == 1 ? " node or corpse" : " nodes and corpses"));
             return true;
         }
     };

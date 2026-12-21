@@ -61,6 +61,7 @@
 #include "BotToggles.h"
 #include "BotRiding.h"
 #include "MoveSpline.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -1833,10 +1834,29 @@ namespace
         LOG_INFO("module", "TofuBotsAdjustments: train {}: {}", bot->GetName(), text);
     }
 
+    // Sentence pieces without the closing period or spaces around them.
+    std::string Trimmed(std::string text)
+    {
+        while (!text.empty() && (text.back() == '.' || text.back() == ' '))
+            text.pop_back();
+        std::size_t start = 0;
+        while (start < text.size() && text[start] == ' ')
+            ++start;
+        return text.substr(start);
+    }
+
+    // A line every bot doing the same thing says alike: the channel folds it by its text.
     void TrainSay(Player* bot, PlayerbotAI* botAI, std::string const& text)
     {
         TrainLog(bot, text);
         botAI->TellMaster(text);
+    }
+
+    // Report standard (TofuBotReport::Say): a result shared by bots on one line, the per-bot part in parentheses.
+    void TrainSay(Player* bot, PlayerbotAI* /*botAI*/, std::string const& result, std::string const& detail)
+    {
+        TrainLog(bot, TofuBotReport::Text(result, Trimmed(detail)));
+        TofuBotReport::Say(bot, result, Trimmed(detail));
     }
 
     TrainJob NewJob(Player* bot, Profession const* profession)
@@ -1890,10 +1910,7 @@ namespace
                     Profession const* profession = job ? job->profession : FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE));
                     TofuBots::Toggles::Set(low, TOGGLE, false);
                     DropJob(bot->GetGUID());
-                    std::string text = "Stopped training" + (profession ? " " + SkillName(profession->skill) : std::string()) + ".";
-                    if (job && (!job->withdrawn.empty() || job->goldWithdrawn))
-                        text += " What I took from the guild bank is still in my bags.";
-                    TrainSay(bot, botAI, text);
+                    TrainSay(bot, botAI, "Stopped training" + (profession ? " " + SkillName(profession->skill) : std::string()), job && (!job->withdrawn.empty() || job->goldWithdrawn) ? "guild bank items still in its bags" : "");
                 }
                 else
                     botAI->TellMaster("I am not training.");
@@ -1910,12 +1927,12 @@ namespace
             if (HasJob(bot->GetGUID()) || TrainingOn(bot))
             {
                 Profession const* current = FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE));
-                botAI->TellMaster("I am already training " + (current ? SkillName(current->skill) : std::string("a profession")) + ". Whisper 'train stop' first.");
+                TofuBotReport::Say(bot, "Already training, whisper 'train stop' first", current ? SkillName(current->skill) : std::string());
                 return true;
             }
             if (!AtHub(bot))
             {
-                botAI->TellMaster("I need to be at the guild hub on GM Island to train " + SkillName(profession->skill) + ".");
+                TofuBotReport::Say(bot, "Not at the guild hub on GM Island, cannot train " + SkillName(profession->skill));
                 return true;
             }
             if (!bot->GetGuildId())
@@ -1925,7 +1942,7 @@ namespace
             }
             if (bot->HasSkill(profession->skill) && bot->GetPureSkillValue(profession->skill) >= profession->target)
             {
-                botAI->TellMaster(SkillName(profession->skill) + " is already at " + std::to_string(bot->GetPureSkillValue(profession->skill)) + " (my target is " + std::to_string(profession->target) + ").");
+                TofuBotReport::Say(bot, SkillName(profession->skill) + " already at its target", std::to_string(bot->GetPureSkillValue(profession->skill)) + " of " + std::to_string(profession->target));
                 return true;
             }
             if (idx.vaults.empty())
@@ -2256,7 +2273,7 @@ namespace
                     if (job.ending)
                         return Done(job, tail);
                     if (!tail.empty())
-                        TrainSay(bot, botAI, tail.substr(1));
+                        TrainSay(bot, botAI, "Guild bank", tail);
                     if (!job.pendingWait.empty())
                     {
                         std::string const text = job.pendingWait;
@@ -2337,7 +2354,8 @@ namespace
                     text += " That is as far as my bags and the guild bank go; then I will tell you what I need.";
                 else if (!plan.stopReason.empty())
                     text += " I will stop there: " + plan.stopReason + ".";
-                TrainSay(bot, botAI, text);
+                std::string const result = "Training " + Name(job);
+                TrainSay(bot, botAI, result, text.substr(result.size()));
                 job.announced = true;
             }
             job.fromWait = false;
@@ -2613,7 +2631,7 @@ namespace
             }
             if (text != job.waitText)
             {
-                TrainSay(bot, botAI, text);
+                TrainSay(bot, botAI, Name(job) + " training is waiting", text);
                 job.waitText = text;
             }
             job.stuck = 0;
@@ -2658,25 +2676,21 @@ namespace
         {
             TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TOGGLE, false);
             DropJob(bot->GetGUID());
-            std::string text = "Stopped training " + Name(job) + ": " + reason + ".";
-            if (HasThingsToGive(job))
-                text += " What I took from the guild bank or made is still in my bags.";
-            TrainSay(bot, botAI, text);
+            TrainSay(bot, botAI, "Stopped training " + Name(job), reason + (HasThingsToGive(job) ? "; guild bank items and crafts still in its bags" : ""));
             return true;
         }
 
         bool Done(TrainJob const& job, std::string const& tail)
         {
             uint32 const skill = Skill(job);
-            std::string text = Name(job) + " " + std::to_string(job.startSkill) + " to " + std::to_string(skill) + ".";
-            if (skill >= job.profession->target)
-                text += " Done training.";
-            else if (!job.finalMessage.empty())
-                text += " Stopped training: " + job.finalMessage + ".";
-            text += tail;
+            std::string detail = std::to_string(job.startSkill) + " to " + std::to_string(skill);
+            if (skill < job.profession->target && !job.finalMessage.empty())
+                detail += "; " + job.finalMessage;
+            if (!tail.empty())
+                detail += ";" + Trimmed(tail);
             TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TOGGLE, false);
             DropJob(bot->GetGUID());
-            TrainSay(bot, botAI, text);
+            TrainSay(bot, botAI, (skill >= job.profession->target ? "Done training " : "Stopped training ") + Name(job), detail);
             return true;
         }
     };
