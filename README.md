@@ -43,6 +43,14 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 - Only existing playerbots trigger and action names can be used; a custom spell with a brand-new name needs a new playerbots action.
 - Startup log line when it works: `mod-tofu-bot-spells: registered strategy 'tofu bot spells' with N rule(s) into all class registries of mod-playerbots.`
 
+### Group flights (`src/BotFlights.cpp`, keys `TofuBotsAdjustments.Flights.*`)
+
+- When a player learns a flight path, every own bot of his that is online learns it too, on any map. When he talks to a flight master, they learn that stop even if he knew it. `qnpc` with a flight master targeted sends the bots there to learn it.
+- With his instant flight off, his own bots fly with him. Before takeoff the server checks that every bot can board (same map, within `Range`, alive, out of combat, every stop learned) and works out each fare with that bot's own reputation discount. A bot pays what it can and he pays the rest. When someone cannot board or he cannot cover the rest, nobody flies, no gold moves, he is told why, and the flight master's menu opens again.
+- Takeoff: he goes first, then each bot `DelayMinMs` to `DelayMaxMs` after the one before it. Gold moves only once he is in the air.
+- With instant flight on he goes alone. Stock playerbots' `taxi` action does nothing for own bots while the feature is on.
+- `RememberToggle` saves the instant flight switch per character (`character_settings`, source `mod-tofubots-flights`); the core forgets it at logout.
+
 ### Bot mount (`src/BotMount.cpp`, keys `TofuBotsAdjustments.Mount.*`)
 
 Bots mount the moment their master mounts, and fly when the master flies. Stock playerbots mounts a bot from its own AI tick, so bots trail a mounted master for a while.

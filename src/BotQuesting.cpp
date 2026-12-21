@@ -7,7 +7,7 @@
  *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          the quest check (BotQuestTally.cpp): compares every own bot of the master in his group with his quest log and posts, in the Playerbots channel, what each bot lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that he does not. It changes nothing. However many bots hear it, the check runs once.
  *   qhard [all]    hard sync (BotQuestTally.cpp): the bot drops every quest in its log and on its hidden quest shelf, then takes every quest of the master's log and shelf it can, with his progress and quest items; "qhard all" does it for every own bot of his in his group. One report in the Playerbots channel.
- *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. Each bot says what it did; the tally posts how many of his bots got it done.
+ *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. A targeted flight master works too: the bot learns its flight path. Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle, at the bot's formation slot (its distance and angle from the leader's facing), so vehicles keep the formation while moving; with no slot (melee) at VEHICLE_FOLLOW_DISTANCE and a random angle. Stock follow moves the bot's body, not the vehicle.
  *   spell mirror   when the master casts a spell from a vehicle he drives, each bot of his in another vehicle that has the same spell casts it on the same target or position.
@@ -1484,9 +1484,9 @@ namespace
                 return false;
             Unit* target = master->GetSelectedUnit();
             Creature* giver = target ? target->ToCreature() : nullptr;
-            if (!giver || !giver->IsInWorld() || giver->GetMapId() != bot->GetMapId() || !giver->IsQuestGiver())
+            if (!giver || !giver->IsInWorld() || giver->GetMapId() != bot->GetMapId() || (!giver->IsQuestGiver() && !giver->HasNpcFlag(UNIT_NPC_FLAG_FLIGHTMASTER)))
             {
-                botAI->TellMaster("Target a quest giver first.");
+                botAI->TellMaster("Target a quest giver or flight master first.");
                 return false;
             }
             if (bot->GetVehicle())
@@ -1528,6 +1528,18 @@ namespace
                 return Finish(master, false, "I cannot find " + job->giverName + ".");
             if (!IsWithinInteractionDist(giver))
                 return MoveWorldObjectTo(job->giver);
+
+            // A flight master: learn its flight path, as a player does by talking to it.
+            std::string flightPath;
+            if (Creature* flightMaster = bot->GetNPCIfCanInteractWith(job->giver, UNIT_NPC_FLAG_FLIGHTMASTER))
+            {
+                uint32 const node = sObjectMgr->GetNearestTaxiNode(*flightMaster, bot->GetTeamId(true));
+                TaxiNodesEntry const* entry = node ? sTaxiNodesStore.LookupEntry(node) : nullptr;
+                if (entry && !bot->m_taxi.IsTaximaskNodeKnown(node) && bot->GetSession()->SendLearnNewTaxiNode(flightMaster))
+                    flightPath = std::string(" learned the flight path ") + entry->name[0] + ".";
+                if (!flightMaster->IsQuestGiver())
+                    return Finish(master, true, "At " + job->giverName + ":" + (flightPath.empty() ? " I already know this flight path." : flightPath));
+            }
             if (!bot->CanInteractWithQuestGiver(giver))
                 return Finish(master, false, "I cannot talk to " + job->giverName + ".");
 
@@ -1559,7 +1571,8 @@ namespace
             OwnCopies(master, giver, masterHere, turnedIn, accepted);
 
             std::string text = "At " + job->giverName + ":";
-            if (turnedIn.empty() && accepted.empty())
+            text += flightPath;
+            if (turnedIn.empty() && accepted.empty() && flightPath.empty())
                 text += " nothing for me to do.";
             if (!turnedIn.empty())
                 text += " turned in " + JoinTexts(turnedIn) + (accepted.empty() ? "." : ";");

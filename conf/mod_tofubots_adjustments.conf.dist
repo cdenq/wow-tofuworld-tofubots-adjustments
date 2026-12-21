@@ -626,3 +626,49 @@ TofuBotsAdjustments.DruidForms.Enable = 0
 #        Default:     30
 
 TofuBotsAdjustments.DruidForms.TravelDistance = 30
+
+
+################################################################################
+# Group flights
+#
+# A player's own bots learn every flight path he learns, wherever they are, and the stop of every flight master he talks to (qnpc on a flight master teaches it too). With his instant flight off (InstantFlightPaths = 2 in worldserver.conf, switched at a flight master; or 0), they fly with him: each pays its own fare, he pays what a bot is short, and they take off one after another behind him. Nobody flies and no gold moves when a bot cannot board or he cannot cover the missing fares; he is told why. With instant flight on he goes alone and the bots wait to be summoned. While this is on, own bots take a flight with him no other way. Reloads with .reload config.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Flights.Enable
+#        Description: Own bots learn flight paths and fly with their master.
+#        Default:     0 - (Disabled, stock: bots copy the master's flight and learn nothing with him)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Flights.Enable = 0
+
+#
+#    TofuBotsAdjustments.Flights.RememberToggle
+#        Description: Remember the instant flight switch per character (needs InstantFlightPaths = 2 and EnablePlayerSettings = 1 in worldserver.conf). Works without Flights.Enable.
+#        Default:     0 - (Disabled, stock: instant flight is on again at every login)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.Flights.RememberToggle = 0
+
+#
+#    TofuBotsAdjustments.Flights.Range
+#        Description: A bot farther than this many yards from its master cannot board (10 to 200).
+#        Default:     60
+
+TofuBotsAdjustments.Flights.Range = 60
+
+#
+#    TofuBotsAdjustments.Flights.DelayMinMs
+#    TofuBotsAdjustments.Flights.DelayMaxMs
+#        Description: Each bot takes off a random time in this range after the one before it, in milliseconds (0 to 10000).
+#        Default:     500 and 1500 (about 15 to 50 yards apart at the stock flight speed)
+
+TofuBotsAdjustments.Flights.DelayMinMs = 500
+TofuBotsAdjustments.Flights.DelayMaxMs = 1500
+
+#
+#    TofuBotsAdjustments.Flights.Log
+#        Description: Log learned paths, refused flights, and takeoffs to the module log. Fares a player pays for his bots are always logged.
+#        Default:     0
+
+TofuBotsAdjustments.Flights.Log = 0
