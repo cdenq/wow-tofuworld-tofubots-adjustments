@@ -71,6 +71,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotFollowCommon.h"
+#include "BotRiding.h"
 #include "BotToggles.h"
 #include "TofuBotsCommon.h"
 
@@ -86,7 +87,7 @@
 namespace
 {
     using TofuBots::FollowCommon::MountNow;
-    using TofuBots::FollowCommon::MountToCast;
+    using TofuBots::FollowCommon::MountsToCast;
     using TofuBots::FollowCommon::NearestAttacker;
     using TofuBots::Gathering::AGGRESSIVE;
     using TofuBots::Gathering::DEFENSIVE;
@@ -253,15 +254,6 @@ namespace
     uint32 SpellIdOf(PlayerbotAI* botAI, std::string const& name)
     {
         return botAI->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
-    }
-
-    // A mount aura, Flight Form, or Swift Flight Form.
-    bool MasterRiding(Player* master)
-    {
-        if (master->IsMounted())
-            return true;
-        ShapeshiftForm const form = master->GetShapeshiftForm();
-        return form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
     }
 
     Player* MasterOnMap(Player* bot, PlayerbotAI* botAI)
@@ -644,7 +636,7 @@ namespace
         if (!bot->IsMounted() && bot->IsInCombat())
             return true;
         Player* master = MasterOnMap(bot, botAI);
-        return master && master->IsInCombat() && !MasterRiding(master);
+        return master && master->IsInCombat() && !TofuBots::Riding::MainRides(master);
     }
 
     // A mob attacking a group member other than the bot, within taunt range; victim receives that member.
@@ -739,7 +731,7 @@ namespace
         // Aggressive stays on foot while a tag is on the way, and below the start thresholds, where stock eating and drinking can run.
         if (mode == Mode::Aggressive && (PhaseOf(bot) != Phase::None || !ReadyToPull(bot)))
             return false;
-        return MountToCast(bot, botAI, false, nullptr) != 0;
+        return !MountsToCast(bot, botAI, false).empty();
     }
 
     bool AuraActive(Player* bot, PlayerbotAI* botAI)
@@ -799,7 +791,7 @@ namespace
 
         bool isUseful() override { return MountActive(bot, botAI); }
 
-        bool Execute(Event /*event*/) override { return MountNow(bot, botAI, false); }
+        bool Execute(Event /*event*/) override { return MountNow(bot, botAI, false) != 0; }
     };
 
     class TofuGatheringAuraAction : public Action
@@ -827,8 +819,7 @@ namespace
             Unit* target = HelpTarget(bot, MasterOnMap(bot, botAI));
             if (!target)
                 return false;
-            if (bot->IsMounted())
-                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            TofuBots::Riding::GetOff(bot);
             return Attack(target);
         }
     };
@@ -883,13 +874,12 @@ namespace
             if (!inReach)
             {
                 // Out of combat, ride there.
-                if (!bot->IsMounted() && !bot->IsInCombat() && bot->IsStandState() && MountToCast(bot, botAI, false, nullptr) && MountNow(bot, botAI, false))
+                if (!bot->IsMounted() && !bot->IsInCombat() && bot->IsStandState() && MountNow(bot, botAI, false))
                     return true;
                 return MoveTo(target->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
             }
 
-            if (bot->IsMounted())
-                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            TofuBots::Riding::GetOff(bot);
 
             if (tag.spell.empty())
             {

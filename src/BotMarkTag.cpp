@@ -40,6 +40,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotRiding.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -558,8 +559,7 @@ namespace
             }
             if (bot->isMoving())
                 bot->StopMoving();
-            if (bot->IsMounted())
-                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
             if (!botAI->CastSpell(job.spellId, target))
                 return false; // tried again on the next tick until the timeout
             if (job.kind == Kind::Mark)

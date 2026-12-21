@@ -5,7 +5,7 @@
 void AddSC_tofubots_bot_duels();
 void AddSC_tofubots_party_exit();
 void AddSC_tofubots_bot_spells();
-void AddSC_tofubots_bot_mount();
+void AddSC_tofubots_riding();
 void AddSC_tofubots_questing();
 void AddSC_tofubots_dailies();
 void AddSC_tofubots_gathering();
@@ -32,7 +32,7 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_bot_duels();
     AddSC_tofubots_party_exit();
     AddSC_tofubots_bot_spells();
-    AddSC_tofubots_bot_mount();
+    AddSC_tofubots_riding();
     AddSC_tofubots_questing();
     AddSC_tofubots_dailies();
     AddSC_tofubots_gathering();

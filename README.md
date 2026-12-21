@@ -51,16 +51,15 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 - With instant flight on he goes alone. Stock playerbots' `taxi` action does nothing for own bots while the feature is on.
 - `RememberToggle` saves the instant flight switch per character (`character_settings`, source `mod-tofubots-flights`); the core forgets it at logout.
 
-### Bot mount (`src/BotMount.cpp`, keys `TofuBotsAdjustments.Mount.*`)
+### Riding (`src/BotRiding.cpp`, keys `TofuBotsAdjustments.Mount.*`)
 
-Bots mount the moment their master mounts, and fly when the master flies. Stock playerbots mounts a bot from its own AI tick, so bots trail a mounted master for a while.
+Bots match how their master moves: on foot, in water, in Travel Form or Ghost Wolf, on a ground mount, on a flyer that stands, and flying. One table decides (`src/BotRideTable.h`), and one file carries it out: mounts, forms, take-off, landing, and flying over a master on the ground. Other features ask it and never mount, dismount, or set flight flags themselves.
 
-- Hook: `UnitScript::OnAuraApply`. When a real player gets a mount aura, each bot in the player's group whose master is that player, on the same map and within `TofuBotsAdjustments.Mount.Range` yards, casts a mount from the spells it knows.
-- Choice: when the master's mount flies, the fastest flyer the bot can use where it stands (riding skill and the spell's area rules, which include where flying is allowed); otherwise, or when it has none or the flyer cast fails, the fastest ground mount. Speed is read from the mount spell's speed effects. A druid also counts Swift Flight Form (280%) and Flight Form (150%) as flyers where it may fly, and Travel Form as a ground mount when it has no ground mount; a real mount wins a tie with a form.
-- Skipped, as in stock playerbots: a bot that is dead, in combat, already mounted, on a flight path, in a vehicle or arena, indoors, casting, in travel or flight form, below `Playerbots.UseGroundMountAtMinLevel`, or without the `mount` strategy; also a bot with the `stay` strategy, a SelfBot, and a bot with no usable mount (stock playerbots still mounts those on its own).
-- The master's Random Mount spells (900010, 900011) are ignored; the mount they summon triggers the hook. Bots never pick them either.
-- Runs on the master's map thread and only touches bots on the master's map.
-- Startup log line: `TofuBotsAdjustments: bot mount enabled (range 100 yards).`
+- Who: every bot whose master is a real player on its map and in its group (a druid bot with druid forms on: any master), not in a battleground or arena, not a SelfBot. Checked twice a second per bot on the bot's map thread. In combat, or with a living target close by, stock playerbots decides.
+- Mounts come from the spells the bot knows: the fastest of its kind by the spell's speed effects, riding skill, and the spell's area rules. A druid's flight form comes before its flying mounts. A flyer is taken only where the bot can take off.
+- Not now: casting, loot in reach, indoors, an errand that needs the bot on foot, `stay`, no `mount` strategy, or below `Playerbots.UseGroundMountAtMinLevel`.
+- `tests/ride_table_test.cpp` prints and checks every cell of the table for every kind of bot, with no server: `g++ -std=c++20 -Isrc tests/ride_table_test.cpp -o /tmp/ride_table_test && /tmp/ride_table_test`.
+- Startup log line: `TofuBotsAdjustments: riding enabled (check every 500 ms, log 0).`
 
 ### Bot questing (`src/BotQuesting.cpp`, key `TofuBotsAdjustments.Questing.Enable`)
 
@@ -245,7 +244,6 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | Key | Default | Meaning |
 |---|---|---|
 | `TofuBotsAdjustments.Mount.Enable` | 0 | Turn the feature on |
-| `TofuBotsAdjustments.Mount.Range` | 100 | Yards from the master within which bots mount with it |
 
 ### Bot questing
 
@@ -348,7 +346,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 
 - `src/tofubots_adjustments_loader.cpp`: the loader; calls one `AddSC_` function per feature.
 - `src/TofuBotsCommon.h`: helpers shared by the features (real-player test, bot type, own-bot test).
-- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotMount.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotPassiveFollow.cpp` holds the `passive follow` strategy and the take-off and landing step `dailies assist` also uses, `src/BotDailiesCommon.h` the big boss test it shares with `src/BotDailies.cpp`, `src/BotMountPick.cpp` the mount choice and cast shared by bot mount, `passive follow`, and gathering, `src/BotFollowCommon.cpp` the mount and attacker helpers shared by `passive follow` and gathering, and `src/BotGathering.cpp` the gathering strategies.
+- `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotRiding.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotPassiveFollow.cpp` holds the `passive follow` strategy, `src/BotDailiesCommon.h` the big boss test it shares with `src/BotDailies.cpp`, `src/BotMountPick.cpp` the mount choice and cast, `src/BotFollowCommon.cpp` the mount and attacker helpers shared by `passive follow` and gathering, and `src/BotGathering.cpp` the gathering strategies.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.

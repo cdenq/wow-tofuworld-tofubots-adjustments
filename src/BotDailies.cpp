@@ -70,6 +70,7 @@
 
 #include "BotDailiesCommon.h"
 #include "BotPassiveFollow.h"
+#include "BotRiding.h"
 #include "BotGathering.h"
 #include "BotToggles.h"
 #include "TofuBotsCommon.h"
@@ -2252,6 +2253,7 @@ public:
         RegisterToggleIn<WarlockAiObjectContext>();
 
         TofuBots::PassiveFollow::Register();
+        TofuBots::Riding::RegisterFlight();
 
         DKAiObjectContext::sharedStrategyContexts.Add(new DailiesStrategyContext());
         DKAiObjectContext::sharedTriggerContexts.Add(new DailiesTriggerContext());
@@ -2267,7 +2269,7 @@ private:
     {
         AppendToggleStrategy(sPlayerbotAIConfig.CombatStrategies);
         AppendToggleStrategy(sPlayerbotAIConfig.NonCombatStrategies);
-        TofuBots::PassiveFollow::AppendFly();
+        TofuBots::Riding::AppendFlight();
     }
 
     bool registered = false;

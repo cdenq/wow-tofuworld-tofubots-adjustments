@@ -1,15 +1,15 @@
 /*
  * mod-tofubots-adjustments, druid forms (Tofu Worldview): travel form, the spec's own form out of combat, and shapeshift root breaks for every druid bot (Chris, 2026-12-19).
  *
- * Stock playerbots keeps cat, bear, moonkin, and tree forms only in combat (each spell's node prerequisite shifts the druid), uses Travel Form only to copy a master who is in Travel Form, and cancels it when he leaves it (CheckMountStateAction). Aquatic Form underwater out of combat is stock ("aquatic form" in the druid "nc" strategy) and stays as it is.
+ * Beside a master the riding table (BotRiding.cpp) gives the druid its mounts, Travel Form, and flight forms; this file has the forms he does not decide. Stock playerbots keeps cat, bear, moonkin, and tree forms only in combat (each spell's node prerequisite shifts the druid).
  *
  * Strategy "tofu druid forms" (both engines, all ten class registries, rules only for druids; appended to the altbot and random bot strategy lists every tick):
- *   Travel, out of combat: with a master on the bot's map, mounted or in Travel Form, the bot takes Travel Form when it has no mount it can use there (TofuBots::MountPick::ChooseMounts finds no real ground mount and no flying mount); a master in a druid flight form gets the druid's fastest flight form (mounted masters: bot mount, BotMount.cpp, with the same order). With a master on foot (Chris, 2026-12-20): where the druid may fly, its fastest flight form from more than TravelDistance yards away, and it flies to him (FLY_ARRIVE from him, FLY_HEIGHT up, a climb on long flights), then lands within LEAVE_DISTANCE and leaves the form; where it may not fly (outdoors), Travel Form, kept until it is within LEAVE_DISTANCE; indoors it runs. With no master: Travel Form toward the end of the bot's current path. Only while it follows (stock "follow", no "stay") or, with no master, moves; never during a profession or fishing loop. A flight form left over after a mounted master dismounts is landed and left the same way.
- *   Gap close, in combat (feral only): Travel Form when the current target is more than TravelDistance yards away, then its spec form at Feral Charge range when Feral Charge is ready, else in melee range. Any other druid that is in Travel Form in combat shifts to its spec form (or leaves the form).
- *   Spec form, out of combat: tree for Restoration, moonkin for Balance, bear for a bot with the stock "bear" strategy, else cat, when that form is known; after QUIET_MS without a spell other than a form, not while eating or drinking or below the stock medium health and mana (it leaves the form then, so stock food works), not mounted, in Travel, Flight, or Aquatic Form, underwater, or while its master is mounted.
+ *   Travel, out of combat, for a druid the riding table does not decide for (no master on its map, or not in his group): Travel Form when it has no real mount it can use there and more than TravelDistance yards to go (to its master, else to the end of its current path), until LEAVE_DISTANCE; never during a profession or fishing loop.
+ *   Gap close, in combat (feral only): Travel Form when the current target is more than TravelDistance yards away, then its spec form at Feral Charge range when Feral Charge is ready, else in melee range. Any other druid that is in Travel Form in combat shifts to its spec form at once, whatever its mana, or leaves the form when it cannot pay for the shift.
+ *   Spec form, out of combat: tree for Restoration, moonkin for Balance, bear for a bot with the stock "bear" strategy, else cat, when that form is known; after QUIET_MS without a spell other than a form, not while eating or drinking or below the stock medium health and mana (it leaves the form then, so stock food works), not mounted, in Travel, Flight, or Aquatic Form, swimming, or while its master rides.
  *   Root break, both engines: rooted, or slowed by SNARE_PCT or more, by an effect a shapeshift removes (Unit::RemoveAurasByShapeShift), and needing to move (in combat: a feral out of melee range of its target, a caster out of SpellDistance; out of combat: following and more than LEAVE_DISTANCE from its master): it cancels its form and casts it again (in caster form: its spec form), at most once every ROOT_BREAK_MS.
  *   Feral cleanse (Chris, 2026-12-19), out of combat: stock "nc" (every druid) removes curses and poisons from the party with a caster-form step; a feral druid is held back (multiplier 0) when another bot of its group, alive, on its map, and within OTHER_RANGE yards, knows a spell that removes that type (curse: Remove Curse, Remove Lesser Curse, Cleanse Spirit; poison: Cure Poison, Abolish Poison, Cure Toxins, Cleanse Spirit, Purify, Cleanse). A feral druid counts only when it comes before this bot in group order, so of several feral druids the first does it. Real players never count. In combat ferals never cleanse (stock has no "cure" for them).
- *   Multiplier "tofu druid forms": while in Travel Form, stock "check mount state" is 0 (this strategy owns the form); while traveling out of combat or closing a gap in combat, every spell action and every form change other than this strategy's is 0; while flying to the master in a flight form, also stock "follow", "tofu follow fly", and every other movement action.
+ *   Multiplier "tofu druid forms": while in Travel Form, stock "check mount state" is 0; while traveling out of combat or closing a gap in combat, every spell action and every form change other than this strategy's is 0.
  *
  * Keys TofuBotsAdjustments.DruidForms.Enable (registration at startup) and .TravelDistance. No playerbots file is edited.
  */
@@ -50,7 +50,9 @@
 #include "ShamanAiObjectContext.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
+#include "BotDruidForms.h"
 #include "BotMountPick.h"
+#include "BotRiding.h"
 #include "BotToggles.h"
 #include <algorithm>
 #include <mutex>
@@ -60,6 +62,8 @@
 
 namespace
 {
+    using TofuBots::Riding::Swims;
+
     std::string const STRATEGY = "tofu druid forms";
     std::string const ENTRY = "+tofu druid forms";
     std::string const T_TRAVEL = "tofu druid travel";
@@ -69,9 +73,6 @@ namespace
     std::string const T_SPEC_FORM = "tofu druid spec form";
     std::string const T_REST = "tofu druid rest";
     std::string const T_ROOT_BREAK = "tofu druid root break";
-    std::string const T_FLY_FORM = "tofu druid fly form";
-    std::string const T_FLY_MOVE = "tofu druid fly move";
-    std::string const T_LEAVE_FLIGHT = "tofu druid leave flight";
     std::string const M_FORMS = "tofu druid forms";
 
     // Stock English spell names, resolved per bot by playerbots' "spell id" value (0 when unknown).
@@ -92,12 +93,6 @@ namespace
     constexpr int32 SNARE_PCT = 50;
     constexpr uint32 CHECK_MS = 1000;
     constexpr float OTHER_RANGE = 40.0f;
-    constexpr uint32 FLY_CHECK_MS = 500;
-    constexpr float FLY_ARRIVE = 6.0f;      // a flight catch-up ends this far from the master (inside LEAVE_DISTANCE)
-    constexpr float FLY_HEIGHT = 4.0f;      // and this high above him, then the druid lands
-    constexpr float FLY_CLIMB = 25.0f;      // a longer flight cruises this high above the higher of its two ends
-    constexpr float FLY_CLIMB_FROM = 60.0f; // flights longer than this climb first
-    constexpr float FLY_REPATH = 8.0f;      // a new path when the master moved this far from where he was at the last one
 
     struct Settings
     {
@@ -119,7 +114,6 @@ namespace
     std::mutex stateLock;
     std::unordered_map<uint64, uint32> lastSpellMs;
     std::unordered_map<uint64, uint32> lastBreakMs;
-    std::unordered_map<uint64, Position> flyAnchor; // where the master stood when the bot's flight path was made
 
     uint32 Since(std::unordered_map<uint64, uint32> const& map, Player* bot)
     {
@@ -141,7 +135,6 @@ namespace
         std::lock_guard<std::mutex> guard(stateLock);
         lastSpellMs.erase(bot->GetGUID().GetRawValue());
         lastBreakMs.erase(bot->GetGUID().GetRawValue());
-        flyAnchor.erase(bot->GetGUID().GetRawValue());
     }
 
     // ---------------------------------------------------------------- helpers
@@ -185,7 +178,7 @@ namespace
 
     bool InTravelForm(Player* bot) { return bot->GetShapeshiftForm() == FORM_TRAVEL; }
 
-    bool InFlightForm(Player* bot) { return bot->GetShapeshiftForm() == FORM_FLIGHT || bot->GetShapeshiftForm() == FORM_FLIGHT_EPIC; }
+    bool InGapForm(Player* bot) { return InTravelForm(bot); }
 
     bool InMovementForm(Player* bot)
     {
@@ -265,20 +258,6 @@ namespace
         return master;
     }
 
-    bool MasterRiding(Player* master)
-    {
-        if (!master)
-            return false;
-        ShapeshiftForm const form = master->GetShapeshiftForm();
-        return master->IsMounted() || form == FORM_TRAVEL || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
-    }
-
-    // Aquatic Form (Chris, 2026-12-21): a druid in a flight form hovers over him ("tofu follow hover", BotPassiveFollow.cpp).
-    bool HoversOver(Player* master)
-    {
-        return TofuBots::MountPick::MasterRideOf(master) == TofuBots::MountPick::MasterRide::Water;
-    }
-
     bool BusyWithLoop(Player* bot)
     {
         uint32 const guid = bot->GetGUID().GetCounter();
@@ -311,70 +290,30 @@ namespace
         return bot->GetExactDist2d(end.x, end.y);
     }
 
-    // Whether the bot has a mount it can use here other than Travel Form.
+    // Whether the bot has a mount it can use here other than a form.
     bool HasRealMount(Player* bot)
     {
-        TofuBots::MountPick::MountChoice flyer;
-        TofuBots::MountPick::MountChoice ground;
-        TofuBots::MountPick::ChooseMounts(bot, flyer, ground);
-        return (flyer.spellId != 0 && !flyer.isForm) || (ground.spellId != 0 && !ground.isForm);
+        TofuBots::MountPick::Mounts const mounts = TofuBots::MountPick::ChooseMounts(bot);
+        return mounts.ground.spellId != 0 || mounts.walker.spellId != 0;
     }
 
     bool CommonTravelChecks(PlayerbotAI* botAI, Player* bot)
     {
-        return !bot->IsMounted() && !bot->IsInFlight() && !bot->GetVehicle() && !bot->IsInWater() && bot->IsOutdoors() && !botAI->IsInVehicle() && !BusyWithLoop(bot);
+        return !bot->IsMounted() && !bot->IsInFlight() && !bot->GetVehicle() && !botAI->IsInVehicle() && !BusyWithLoop(bot);
     }
 
-    // Out of combat: whether the bot should be in Travel Form now (inTravel gives the hysteresis).
+    // Out of combat, not beside a master the riding table answers for: whether the bot should be in Travel Form now (hysteresis: LEAVE_DISTANCE once in it).
     bool WantsTravel(PlayerbotAI* botAI, Player* bot)
     {
-        if (InCombat(botAI, bot) || PassiveFollowBot(botAI) || !CommonTravelChecks(botAI, bot) || !SpellIdOf(botAI, TRAVEL_FORM))
+        if (InCombat(botAI, bot) || PassiveFollowBot(botAI) || TofuBots::Riding::Owns(bot, botAI) || !CommonTravelChecks(botAI, bot) || !bot->IsOutdoors() || Swims(bot) || !SpellIdOf(botAI, TRAVEL_FORM))
             return false;
         ShapeshiftForm const form = bot->GetShapeshiftForm();
         if (form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC || form == FORM_AQUA)
             return false;
-        Player* master = MasterHere(botAI, bot);
-        if (master && MasterRiding(master))
-        {
-            if (!Follows(botAI))
-                return false;
-            if (InFlightForm(master) && TofuBots::MountPick::BestFlightForm(bot))
-                return false;  // the flight form with the master (WantsFlightWithMaster)
-            return !HasRealMount(bot);
-        }
-        if (master && TofuBots::MountPick::BestFlightForm(bot))
-            return false;  // catching up on foot where it can fly: the flight form (WantsFlyCatchUp)
-        if (!master && HasRealMount(bot))
-            return false;  // no master: stock check mount state mounts it for long moves
-        float const distance = DistanceToGo(botAI, bot, master);
-        if (distance < 0.0f)
+        float const distance = DistanceToGo(botAI, bot, MasterHere(botAI, bot));
+        if (distance <= (form == FORM_TRAVEL ? LEAVE_DISTANCE : settings.travelDistance))
             return false;
-        return distance > (form == FORM_TRAVEL ? LEAVE_DISTANCE : settings.travelDistance);
-    }
-
-    // Out of combat, the master on foot (Chris, 2026-12-20): a druid that may fly here catches up in its fastest flight form (FLY_MOVE flies it to him), from more than TravelDistance away until it is within LEAVE_DISTANCE. Where it cannot fly, Travel Form (WantsTravel); indoors it runs.
-    bool WantsFlyCatchUp(PlayerbotAI* botAI, Player* bot)
-    {
-        if (InCombat(botAI, bot) || PassiveFollowBot(botAI) || !CommonTravelChecks(botAI, bot))
-            return false;
-        Player* master = MasterHere(botAI, bot);
-        if (!master || MasterRiding(master) || !Follows(botAI))
-            return false;
-        bool const inFlight = InFlightForm(bot);
-        if (inFlight && HoversOver(master))
-            return false;
-        if (!inFlight && !TofuBots::MountPick::BestFlightForm(bot))
-            return false;
-        return bot->GetDistance2d(master) > (inFlight ? LEAVE_DISTANCE : settings.travelDistance);
-    }
-
-    // Out of combat, the master in a druid flight form (not a mount, so bot mount does not act): the druid takes its own; take-off and landing follow him ("tofu follow fly").
-    bool WantsFlightWithMaster(PlayerbotAI* botAI, Player* bot)
-    {
-        if (InCombat(botAI, bot) || PassiveFollowBot(botAI) || !CommonTravelChecks(botAI, bot) || InFlightForm(bot))
-            return false;
-        Player* master = MasterHere(botAI, bot);
-        return master && InFlightForm(master) && Follows(botAI) && TofuBots::MountPick::BestFlightForm(bot) != 0;
+        return !HasRealMount(bot);  // stock check mount state mounts it for long moves
     }
 
     Unit* CurrentTarget(PlayerbotAI* botAI)
@@ -394,15 +333,23 @@ namespace
         return false;
     }
 
-    // In combat: a feral closing on a far target in Travel Form (inTravel gives the hysteresis: Feral Charge range when it is ready, else melee range).
+    // The form that closes a gap where the bot is: Travel Form outdoors and out of the water; 0 for none.
+    uint32 GapFormSpell(PlayerbotAI* botAI, Player* bot)
+    {
+        if (Swims(bot))
+            return 0;
+        return bot->IsOutdoors() ? SpellIdOf(botAI, TRAVEL_FORM) : 0;
+    }
+
+    // In combat: a feral closing on a far target in Travel or Aquatic Form (hysteresis once in one: Feral Charge range when it is ready, else melee range).
     bool WantsGapClose(PlayerbotAI* botAI, Player* bot)
     {
-        if (!InCombat(botAI, bot) || !IsFeral(bot) || !CommonTravelChecks(botAI, bot) || !SpellIdOf(botAI, TRAVEL_FORM))
+        if (!InCombat(botAI, bot) || !IsFeral(bot) || !CommonTravelChecks(botAI, bot) || !GapFormSpell(botAI, bot))
             return false;
         Unit* target = CurrentTarget(botAI);
         if (!target || !target->IsInMap(bot))
             return false;
-        if (!InTravelForm(bot))
+        if (!InGapForm(bot))
             return bot->GetDistance(target) > settings.travelDistance;
         if (bot->IsWithinMeleeRange(target))
             return false;
@@ -442,7 +389,7 @@ namespace
             Unit* target = CurrentTarget(botAI);
             if (!target || !target->IsInMap(bot))
                 return false;
-            if (IsFeral(bot) || InTravelForm(bot))
+            if (IsFeral(bot) || InGapForm(bot))
                 return !bot->IsWithinMeleeRange(target);
             return bot->GetDistance(target) > sPlayerbotAIConfig.SpellDistance;
         }
@@ -469,17 +416,17 @@ namespace
         return bot->GetMaxPower(POWER_MANA) > 0 && bot->GetPowerPct(POWER_MANA) < float(sPlayerbotAIConfig.MediumMana);
     }
 
-    // Out of combat, not traveling, not in water: the bot may be in its spec form.
+    // Out of combat, not traveling, not swimming: the bot may be in its spec form.
     bool SpecFormAllowed(PlayerbotAI* botAI, Player* bot)
     {
         if (InCombat(botAI, bot) || bot->IsMounted() || bot->IsInFlight() || bot->GetVehicle() || InMovementForm(bot))
             return false;
-        if (bot->IsInWater() || Underwater(bot) || bot->IsSitState() || BusyWithLoop(bot) || PassiveFollowBot(botAI))
+        if (Swims(bot) || Underwater(bot) || bot->IsSitState() || BusyWithLoop(bot) || PassiveFollowBot(botAI))
             return false;
         if (Player* master = MasterHere(botAI, bot))
-            if (MasterRiding(master))
+            if (TofuBots::Riding::MainRides(master))
                 return false;
-        return !WantsTravel(botAI, bot) && !WantsFlyCatchUp(botAI, bot);
+        return !WantsTravel(botAI, bot);
     }
 
     bool WantsSpecForm(PlayerbotAI* botAI, Player* bot)
@@ -524,133 +471,39 @@ namespace
 
     bool LeaveTravelNeeded(PlayerbotAI* botAI, Player* bot)
     {
-        return InTravelForm(bot) && !InCombat(botAI, bot) && !PassiveFollowBot(botAI) && !WantsTravel(botAI, bot);
+        return InTravelForm(bot) && !InCombat(botAI, bot) && !PassiveFollowBot(botAI) && !TofuBots::Riding::Owns(bot, botAI) && !WantsTravel(botAI, bot);
     }
 
     bool GapCloseNeeded(PlayerbotAI* botAI, Player* bot)
     {
-        return !InTravelForm(bot) && WantsGapClose(botAI, bot) && CanShift(botAI, bot, SpellIdOf(botAI, TRAVEL_FORM));
+        // Also from Travel Form into Aquatic Form at the shore, and back.
+        if (!WantsGapClose(botAI, bot))
+            return false;
+        uint32 const spell = GapFormSpell(botAI, bot);
+        return bot->GetShapeshiftForm() != FormOfSpell(spell) && CanShift(botAI, bot, spell);
     }
 
     bool GapEndNeeded(PlayerbotAI* botAI, Player* bot)
     {
-        return InTravelForm(bot) && InCombat(botAI, bot) && !WantsGapClose(botAI, bot);
-    }
-
-    bool FlyFormNeeded(PlayerbotAI* botAI, Player* bot)
-    {
-        if (InFlightForm(bot) || !(WantsFlyCatchUp(botAI, bot) || WantsFlightWithMaster(botAI, bot)))
-            return false;
-        return CanShift(botAI, bot, TofuBots::MountPick::BestFlightForm(bot));
-    }
-
-    // In a flight form catching up: a path is needed when the bot has none (not flying, or its flight ended or was replaced) or the master moved FLY_REPATH from where he stood at the last one.
-    bool FlyMoveNeeded(PlayerbotAI* botAI, Player* bot)
-    {
-        if (!InFlightForm(bot) || !WantsFlyCatchUp(botAI, bot))
-            return false;
-        if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || bot->IsRooted())
-            return false;
-        if (!bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING) || bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != ESCORT_MOTION_TYPE)
-            return true;
-        Player* master = MasterHere(botAI, bot);
-        std::lock_guard<std::mutex> guard(stateLock);
-        auto it = flyAnchor.find(bot->GetGUID().GetRawValue());
-        return !master || it == flyAnchor.end() || master->GetExactDist2d(it->second.GetPositionX(), it->second.GetPositionY()) > FLY_REPATH;
-    }
-
-    // Out of combat in a flight form with the master on foot and no catch-up left: land and leave the form (the spec form follows after QUIET_MS). A druid riding with a mounted or flying master keeps it (bot mount and "tofu follow fly" own that).
-    bool LeaveFlightNeeded(PlayerbotAI* botAI, Player* bot)
-    {
-        if (!InFlightForm(bot) || InCombat(botAI, bot) || PassiveFollowBot(botAI))
-            return false;
-        Player* master = MasterHere(botAI, bot);
-        return master && !MasterRiding(master) && !(HoversOver(master) && Follows(botAI)) && !WantsFlyCatchUp(botAI, bot);
+        return InGapForm(bot) && InCombat(botAI, bot) && !WantsGapClose(botAI, bot);
     }
 
     // ---------------------------------------------------------------- actions
 
-    class TofuDruidTravelAction : public Action
+    // Shifts into the form a rule picks.
+    class TofuDruidShiftAction : public Action
     {
     public:
-        TofuDruidTravelAction(PlayerbotAI* botAI, std::string const& name) : Action(botAI, name) {}
+        using Pick = uint32 (*)(PlayerbotAI*, Player*);
+
+        TofuDruidShiftAction(PlayerbotAI* botAI, std::string const& name, Pick pick) : Action(botAI, name), pick(pick) {}
 
         bool isUseful() override { return IsDruidBot(bot); }
 
-        bool Execute(Event /*event*/) override { return Shift(botAI, bot, SpellIdOf(botAI, TRAVEL_FORM)); }
-    };
+        bool Execute(Event /*event*/) override { return Shift(botAI, bot, pick(botAI, bot)); }
 
-    class TofuDruidFlyFormAction : public Action
-    {
-    public:
-        TofuDruidFlyFormAction(PlayerbotAI* botAI) : Action(botAI, T_FLY_FORM) {}
-
-        bool isUseful() override { return IsDruidBot(bot); }
-
-        bool Execute(Event /*event*/) override { return Shift(botAI, bot, TofuBots::MountPick::BestFlightForm(bot)); }
-    };
-
-    // Takes off (the flight flags the stock flight step sets only when the master flies) and flies to a spot FLY_ARRIVE from the master, FLY_HEIGHT above him, climbing to FLY_CLIMB first on a long flight.
-    class TofuDruidFlyMoveAction : public MovementAction
-    {
-    public:
-        TofuDruidFlyMoveAction(PlayerbotAI* botAI) : MovementAction(botAI, T_FLY_MOVE) {}
-
-        bool isUseful() override { return IsDruidBot(bot) && InFlightForm(bot); }
-
-        bool Execute(Event /*event*/) override
-        {
-            Player* master = MasterHere(botAI, bot);
-            if (!master)
-                return false;
-            if (!bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING))
-                TofuBots::MountPick::SetFlying(bot);
-            float const angle = master->GetAngle(bot);
-            float const endX = master->GetPositionX() + FLY_ARRIVE * std::cos(angle);
-            float const endY = master->GetPositionY() + FLY_ARRIVE * std::sin(angle);
-            float const endZ = master->GetPositionZ() + FLY_HEIGHT;
-            Movement::PointsArray path;
-            path.push_back(G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()));
-            if (bot->GetExactDist2d(endX, endY) > FLY_CLIMB_FROM)
-            {
-                float const cruise = std::max(bot->GetPositionZ(), endZ) + FLY_CLIMB;
-                path.push_back(G3D::Vector3((bot->GetPositionX() + endX) / 2.0f, (bot->GetPositionY() + endY) / 2.0f, cruise));
-            }
-            path.push_back(G3D::Vector3(endX, endY, endZ));
-            bot->GetMotionMaster()->MoveSplinePath(&path, FORCED_MOVEMENT_FLY);
-            std::lock_guard<std::mutex> guard(stateLock);
-            flyAnchor[bot->GetGUID().GetRawValue()] = master->GetPosition();
-            return true;
-        }
-    };
-
-    // Lands (drops the flight flags and falls the last yards) and cancels the flight form.
-    class TofuDruidLeaveFlightAction : public Action
-    {
-    public:
-        TofuDruidLeaveFlightAction(PlayerbotAI* botAI) : Action(botAI, T_LEAVE_FLIGHT) {}
-
-        bool isUseful() override { return IsDruidBot(bot) && InFlightForm(bot); }
-
-        bool Execute(Event /*event*/) override
-        {
-            if (bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING) || bot->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY))
-            {
-                bot->RemoveUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
-                bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
-                bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
-                bot->SendMovementFlagUpdate();
-                // Over water the fall would end on the bottom; the follow takes the bot down to its master instead.
-                if (bot->GetLiquidData().Status == LIQUID_MAP_NO_WATER)
-                    bot->GetMotionMaster()->MoveFall();
-            }
-            {
-                std::lock_guard<std::mutex> guard(stateLock);
-                flyAnchor.erase(bot->GetGUID().GetRawValue());
-            }
-            botAI->RemoveShapeshift();
-            return true;
-        }
+    private:
+        Pick pick;
     };
 
     // Out of combat: cancel Travel Form (free); the spec form follows after QUIET_MS.
@@ -668,34 +521,25 @@ namespace
         }
     };
 
-    // In combat: from Travel Form into the spec form (cat or bear for a feral at the end of a gap close), else back to caster form.
+    // In combat: from Travel or Aquatic Form into the spec form (cat or bear for a feral at the end of a gap close), else back to caster form.
     class TofuDruidGapEndAction : public Action
     {
     public:
         TofuDruidGapEndAction(PlayerbotAI* botAI) : Action(botAI, T_GAP_END) {}
 
-        bool isUseful() override { return IsDruidBot(bot) && InTravelForm(bot); }
+        bool isUseful() override { return IsDruidBot(bot) && InGapForm(bot); }
 
         bool Execute(Event /*event*/) override
         {
             uint32 const spell = SpecFormSpell(botAI, bot);
             if (spell && Shift(botAI, bot, spell))
                 return true;
-            if (spell && bot->HasSpell(spell))
-                return false;  // on the global cooldown or short of mana: try again next tick
+            SpellInfo const* info = spell && bot->HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+            if (info && int32(bot->GetPower(POWER_MANA)) >= info->CalcPowerCost(bot, info->GetSchoolMask()))
+                return false;  // on the global cooldown: try again next tick
             botAI->RemoveShapeshift();
             return true;
         }
-    };
-
-    class TofuDruidSpecFormAction : public Action
-    {
-    public:
-        TofuDruidSpecFormAction(PlayerbotAI* botAI) : Action(botAI, T_SPEC_FORM) {}
-
-        bool isUseful() override { return IsDruidBot(bot); }
-
-        bool Execute(Event /*event*/) override { return Shift(botAI, bot, SpecFormSpell(botAI, bot)); }
     };
 
     class TofuDruidRestAction : public Action
@@ -803,18 +647,9 @@ namespace
             if (uint32 const dispelType = CureType(name))
                 if (!InCombat(botAI, bot) && IsFeral(bot) && OtherCanRemove(bot, dispelType))
                     return 0.0f;
-            if (InFlightForm(bot) && WantsFlyCatchUp(botAI, bot))
-            {
-                // Flying to the master: this strategy owns the movement and the form.
-                if (name == T_FLY_MOVE)
-                    return 1.0f;
-                if (name == "follow" || name == "tofu follow fly" || name == "check mount state" || IsFormChange(name) || dynamic_cast<CastSpellAction*>(action) || dynamic_cast<MovementAction*>(action))
-                    return 0.0f;
+            if (!InGapForm(bot))
                 return 1.0f;
-            }
-            if (!InTravelForm(bot))
-                return 1.0f;
-            if (name == "check mount state")
+            if (name == "check mount state" && InTravelForm(bot))
                 return 0.0f;
             bool const holding = InCombat(botAI, bot) ? WantsGapClose(botAI, bot) : WantsTravel(botAI, bot);
             if (!holding)
@@ -843,9 +678,6 @@ namespace
             triggers.push_back(new TriggerNode(T_ROOT_BREAK, { NextAction(T_ROOT_BREAK, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(T_GAP_END, { NextAction(T_GAP_END, ACTION_HIGH + 8.5f) }));
             triggers.push_back(new TriggerNode(T_GAP_CLOSE, { NextAction(T_GAP_CLOSE, ACTION_HIGH + 8.0f) }));
-            triggers.push_back(new TriggerNode(T_FLY_MOVE, { NextAction(T_FLY_MOVE, ACTION_MOVE + 5.0f) }));
-            triggers.push_back(new TriggerNode(T_FLY_FORM, { NextAction(T_FLY_FORM, ACTION_MOVE + 4.5f) }));
-            triggers.push_back(new TriggerNode(T_LEAVE_FLIGHT, { NextAction(T_LEAVE_FLIGHT, ACTION_MOVE + 4.0f) }));
             triggers.push_back(new TriggerNode(T_TRAVEL, { NextAction(T_TRAVEL, ACTION_MOVE + 4.0f) }));
             triggers.push_back(new TriggerNode(T_LEAVE_TRAVEL, { NextAction(T_LEAVE_TRAVEL, ACTION_MOVE + 4.0f) }));
             triggers.push_back(new TriggerNode(T_REST, { NextAction(T_REST, 4.5f) }));
@@ -881,9 +713,6 @@ namespace
             creators[T_SPEC_FORM] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_SPEC_FORM, WantsSpecForm, CHECK_MS); };
             creators[T_REST] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_REST, WantsRest, CHECK_MS); };
             creators[T_ROOT_BREAK] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_ROOT_BREAK, WantsRootBreak, 1); };
-            creators[T_FLY_FORM] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_FLY_FORM, FlyFormNeeded, CHECK_MS); };
-            creators[T_FLY_MOVE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_FLY_MOVE, FlyMoveNeeded, FLY_CHECK_MS); };
-            creators[T_LEAVE_FLIGHT] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDruidTrigger(botAI, T_LEAVE_FLIGHT, LeaveFlightNeeded, CHECK_MS); };
         }
     };
 
@@ -892,16 +721,13 @@ namespace
     public:
         TofuDruidFormsActionContext()
         {
-            creators[T_TRAVEL] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidTravelAction(botAI, T_TRAVEL); };
-            creators[T_GAP_CLOSE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidTravelAction(botAI, T_GAP_CLOSE); };
+            creators[T_TRAVEL] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidShiftAction(botAI, T_TRAVEL, [](PlayerbotAI* ai, Player*) { return SpellIdOf(ai, TRAVEL_FORM); }); };
+            creators[T_GAP_CLOSE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidShiftAction(botAI, T_GAP_CLOSE, GapFormSpell); };
             creators[T_LEAVE_TRAVEL] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidLeaveTravelAction(botAI); };
             creators[T_GAP_END] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidGapEndAction(botAI); };
-            creators[T_SPEC_FORM] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidSpecFormAction(botAI); };
+            creators[T_SPEC_FORM] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidShiftAction(botAI, T_SPEC_FORM, SpecFormSpell); };
             creators[T_REST] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidRestAction(botAI); };
             creators[T_ROOT_BREAK] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidRootBreakAction(botAI); };
-            creators[T_FLY_FORM] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidFlyFormAction(botAI); };
-            creators[T_FLY_MOVE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidFlyMoveAction(botAI); };
-            creators[T_LEAVE_FLIGHT] = [](PlayerbotAI* botAI) -> Action* { return new TofuDruidLeaveFlightAction(botAI); };
         }
     };
 
@@ -929,6 +755,14 @@ namespace
         Ctx::sharedStrategyContexts.Add(new TofuDruidFormsStrategyContext());
         Ctx::sharedTriggerContexts.Add(new TofuDruidFormsTriggerContext());
         Ctx::sharedActionContexts.Add(new TofuDruidFormsActionContext());
+    }
+}
+
+namespace TofuBots::DruidForms
+{
+    float CatchUpDistance()
+    {
+        return settings.enable ? settings.travelDistance : 0.0f;
     }
 }
 

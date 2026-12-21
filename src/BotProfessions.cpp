@@ -59,6 +59,8 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotToggles.h"
+#include "BotRiding.h"
+#include "MoveSpline.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -2084,13 +2086,13 @@ namespace
         // Crafting and processing need the bot on foot, out of any shapeshift form, standing, and still (PlayerbotAI::CastSpell refuses a cast with a cast time while moving or sitting).
         void ReadyToCast()
         {
-            if (bot->IsMounted())
-                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
             if (bot->GetShapeshiftForm() != FORM_NONE)
                 bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
             if (!bot->IsStandState())
                 bot->SetStandState(UNIT_STAND_STATE_STAND);
-            if (bot->isMoving())
+            // Off a flyer it falls first; the cast is tried again.
+            if (bot->isMoving() && (bot->movespline->Finalized() || !bot->movespline->isFalling()))
                 bot->StopMoving();
         }
 

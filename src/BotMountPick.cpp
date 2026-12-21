@@ -33,7 +33,7 @@ namespace
     constexpr uint32 SPELL_TRAVEL_FORM = 783;
     constexpr uint32 SPELL_FLIGHT_FORM = 33943;
     constexpr uint32 SPELL_SWIFT_FLIGHT_FORM = 40120;
-    constexpr int32 TRAVEL_FORM_SPEED = 40;
+    constexpr uint32 SPELL_GHOST_WOLF = 2645; // shaman, +40% run speed, outdoors only (Spell.dbc read 2026-12-21)
     constexpr int32 FLIGHT_FORM_SPEED = 150;
     constexpr int32 SWIFT_FLIGHT_FORM_SPEED = 280;
     constexpr TriggerCastFlags MOUNT_CAST_FLAGS = TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_GCD);
@@ -64,48 +64,34 @@ namespace
         return false;
     }
 
-    void Consider(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer, bool isForm = false)
+    void Consider(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed)
     {
-        // Faster wins, and a mount considered first (forms come last) keeps a tie.
+        // Faster wins, and a mount considered first keeps a tie.
         if (speed > best.speed)
         {
             best.spellId = spellId;
             best.speed = speed;
-            best.isFlyer = isFlyer;
-            best.isForm = isForm;
         }
     }
 
-    // For the ground: a real ground mount beats any flyer walking, whatever their speeds (Chris, 2026-12-21: bots match the master's mount type); between two of a kind the faster wins.
-    void ConsiderGround(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer)
-    {
-        if (best.spellId && best.isFlyer != isFlyer)
-        {
-            if (isFlyer)
-                return;
-            best = {};
-        }
-        Consider(best, spellId, speed, isFlyer);
-    }
-
-    // A form the druid knows and may take here (the spell's own area rules, which include the outdoor and flying-area checks).
+    // A form the bot knows, can pay for, and may take here (the spell's own area rules, which include the outdoor and flying-area checks).
     bool FormUsable(Player* bot, uint32 spellId, SpellInfo const*& info)
     {
         info = nullptr;
         if (!bot->HasActiveSpell(spellId))
             return false;
         info = sSpellMgr->GetSpellInfo(spellId);
-        return info && info->CheckLocation(bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), bot) == SPELL_CAST_OK;
+        if (!info)
+            return false;
+        // The cast below still takes its mana (a form the bot is in costs nothing more).
+        if (!bot->HasAura(spellId) && int32(bot->GetPower(POWER_MANA)) < info->CalcPowerCost(bot, info->GetSchoolMask()))
+            return false;
+        return info->CheckLocation(bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), bot) == SPELL_CAST_OK;
     }
 }
 
 namespace TofuBots::MountPick
 {
-    bool IsMountForm(uint32 spellId)
-    {
-        return spellId == SPELL_TRAVEL_FORM || spellId == SPELL_FLIGHT_FORM || spellId == SPELL_SWIFT_FLIGHT_FORM;
-    }
-
     bool OnFlyer(Player* bot)
     {
         return bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
@@ -114,9 +100,6 @@ namespace TofuBots::MountPick
     // The same rules as SpellInfo::CheckLocation for flying-only mounts plus Spell::CheckCast's flying checks.
     bool CanFlyHere(Player* bot, SpellInfo const* info)
     {
-        if (bot->IsInWater())
-            return false;
-
         AreaTableEntry const* area = sAreaTableStore.LookupEntry(bot->GetAreaId());
         if (!area)
             area = sAreaTableStore.LookupEntry(bot->GetZoneId());
@@ -130,8 +113,9 @@ namespace TofuBots::MountPick
         return bot->canFlyInZone(bot->GetMapId(), bot->GetZoneId(), info);
     }
 
-    void ChooseMounts(Player* bot, MountChoice& flyer, MountChoice& ground)
+    Mounts ChooseMounts(Player* bot)
     {
+        Mounts mounts;
         uint32 const ridingSkill = bot->GetPureSkillValue(SKILL_RIDING);
         uint32 const mapId = bot->GetMapId();
         uint32 const zoneId = bot->GetZoneId();
@@ -159,49 +143,42 @@ namespace TofuBots::MountPick
             if (InList(SCALING_FLYER_BASES, spellId))
             {
                 // Where the rider may fly, its script gives the flying variant, so it is no ground mount there.
-                bool const flies = ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info);
-                if (flies)
-                    Consider(flyer, spellId, ridingSkill >= RIDING_ARTISAN ? 280 : 150, true);
-                if (!InList(SCALING_FLYING_ONLY_BASES, spellId))
-                    ConsiderGround(ground, spellId, ridingSkill >= RIDING_JOURNEYMAN ? 100 : 60, flies);
+                if (ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info))
+                    Consider(mounts.flyer, spellId, ridingSkill >= RIDING_ARTISAN ? 280 : 150);
+                else if (!InList(SCALING_FLYING_ONLY_BASES, spellId))
+                    Consider(mounts.ground, spellId, ridingSkill >= RIDING_JOURNEYMAN ? 100 : 60);
                 continue;
             }
 
             int32 const groundSpeed = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED);
 
             // A retail flyer flies with riding 225 or more (rank as its flight aura: 280 at 300, else 150) and walks at its ground speed.
-            if (IsRetailFlyer(spellId))
-            {
-                if (ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info))
-                    Consider(flyer, spellId, ridingSkill >= RIDING_ARTISAN ? 280 : 150, true);
-                ConsiderGround(ground, spellId, groundSpeed, true);
-                continue;
-            }
-
-            int32 const flightSpeed = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED);
+            bool const retailFlyer = IsRetailFlyer(spellId);
+            int32 const flightSpeed = retailFlyer ? (ridingSkill >= RIDING_ARTISAN ? 280 : 150) : AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED);
             if (flightSpeed > 0)
             {
-                if (CanFlyHere(bot, info))
-                    Consider(flyer, spellId, flightSpeed, true);
-                ConsiderGround(ground, spellId, groundSpeed, true);
+                if ((!retailFlyer || ridingSkill >= RIDING_EXPERT) && CanFlyHere(bot, info))
+                    Consider(mounts.flyer, spellId, flightSpeed);
+                Consider(mounts.walker, spellId, groundSpeed);
             }
             else
-                ConsiderGround(ground, spellId, groundSpeed, false);
+                Consider(mounts.ground, spellId, groundSpeed);
         }
 
-        // Druid forms (Chris, 2026-12-20): to fly, the fastest flight form the druid may take here comes before every flying mount (Cold Weather Flying in Northrend and the old-world permission apply as for flying mounts); on the ground the order is a ground mount, then a flying mount on the ground, then Travel Form (flight forms give no ground speed, so they are never a ground choice).
-        if (bot->getClass() != CLASS_DRUID)
-            return;
+        // A druid's fastest flight form comes before every flying mount (Chris, 2026-12-20).
         if (uint32 const form = BestFlightForm(bot))
-        {
-            flyer.spellId = form;
-            flyer.speed = form == SPELL_SWIFT_FLIGHT_FORM ? SWIFT_FLIGHT_FORM_SPEED : FLIGHT_FORM_SPEED;
-            flyer.isFlyer = true;
-            flyer.isForm = true;
-        }
+            mounts.flyer = { form, form == SPELL_SWIFT_FLIGHT_FORM ? SWIFT_FLIGHT_FORM_SPEED : FLIGHT_FORM_SPEED };
+        return mounts;
+    }
+
+    uint32 TravelFormOf(Player* bot)
+    {
         SpellInfo const* info = nullptr;
-        if (!ground.spellId && FormUsable(bot, SPELL_TRAVEL_FORM, info))
-            Consider(ground, SPELL_TRAVEL_FORM, TRAVEL_FORM_SPEED, false, true);
+        if (bot->getClass() == CLASS_DRUID && FormUsable(bot, SPELL_TRAVEL_FORM, info))
+            return SPELL_TRAVEL_FORM;
+        if (bot->getClass() == CLASS_SHAMAN && FormUsable(bot, SPELL_GHOST_WOLF, info))
+            return SPELL_GHOST_WOLF;
+        return 0;
     }
 
     uint32 BestFlightForm(Player* bot)
@@ -214,50 +191,6 @@ namespace TofuBots::MountPick
         if (FormUsable(bot, SPELL_FLIGHT_FORM, info) && CanFlyHere(bot, info))
             return SPELL_FLIGHT_FORM;
         return 0;
-    }
-
-    uint32 FormSpellOf(Player* bot)
-    {
-        switch (bot->GetShapeshiftForm())
-        {
-            case FORM_TRAVEL:
-                return SPELL_TRAVEL_FORM;
-            case FORM_FLIGHT:
-                return SPELL_FLIGHT_FORM;
-            case FORM_FLIGHT_EPIC:
-                return SPELL_SWIFT_FLIGHT_FORM;
-            default:
-                return 0;
-        }
-    }
-
-    MasterRide MasterRideOf(Player* master)
-    {
-        // Any flight speed aura: a scaling mount puts it on the variant, not on the base spell's mount aura.
-        if (master->IsMounted())
-            return master->HasIncreaseMountedFlightSpeedAura() ? MasterRide::Flying : MasterRide::Ground;
-        switch (master->GetShapeshiftForm())
-        {
-            case FORM_TRAVEL:
-                return MasterRide::Ground;
-            case FORM_FLIGHT:
-            case FORM_FLIGHT_EPIC:
-                return MasterRide::Flying;
-            case FORM_AQUA:
-                return MasterRide::Water;
-            default:
-                return MasterRide::None;
-        }
-    }
-
-    void SetFlying(Player* bot)
-    {
-        bot->SetSwim(false);
-        bot->RemoveUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
-        bot->AddUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
-        bot->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
-        bot->AddUnitMovementFlag(MOVEMENTFLAG_FLYING);
-        bot->SendMovementFlagUpdate();
     }
 
     SpellCastResult CastMount(Player* bot, uint32 spellId)

@@ -67,6 +67,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotQuestTally.h"
+#include "BotRiding.h"
 #include "TofuBotsCommon.h"
 #include "TofuQuestReward.h"
 #include "TofuQuestVersions.h"
@@ -1727,8 +1728,7 @@ namespace
             if (job.needsLance && !bot->HasAura(SPELL_LANCE_EQUIPPED))
                 return Fail("I need a lance equipped to ride " + target->GetName() + ".");
             // Mounted players cannot click vehicles; a druid leaves its form first (Chris, 2026-12-20; the core's vehicle entry removes mounts, not forms), and druid forms puts its spec form back after it gets out.
-            if (bot->IsMounted())
-                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
             if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
                 bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
             NoteLanceClick(bot->GetGUID());

@@ -16,15 +16,14 @@
 #include "Playerbots.h"
 
 #include "BotMountPick.h"
+#include "BotRiding.h"
 
 namespace TofuBots::FollowCommon
 {
-    using TofuBots::MountPick::CastMount;
     using TofuBots::MountPick::ChooseMounts;
-    using TofuBots::MountPick::MasterRide;
-    using TofuBots::MountPick::MasterRideOf;
-    using TofuBots::MountPick::MountChoice;
+    using TofuBots::MountPick::Mounts;
     using TofuBots::MountPick::OnFlyer;
+    using TofuBots::MountPick::TravelFormOf;
 
     bool HasLootWaiting(PlayerbotAI* botAI)
     {
@@ -43,91 +42,39 @@ namespace TofuBots::FollowCommon
             return false;
         if (bot->HasAuraType(SPELL_AURA_TRANSFORM) && bot->IsInDisallowedMountForm())
             return false;
-        // A druid already in a flight form rides its flyer; Travel Form may still turn into a flight form where the druid can fly.
-        ShapeshiftForm const form = bot->GetShapeshiftForm();
-        if (form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC)
-            return false;
         if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            return false;
+        if (!TofuBots::Riding::MayTry(bot))
             return false;
         return !waitForLoot || !HasLootWaiting(botAI);
     }
 
-    uint32 MountToCast(Player* bot, PlayerbotAI* botAI, bool waitForLoot, uint32* fallback)
+    std::vector<uint32> MountsToCast(Player* bot, PlayerbotAI* botAI, bool waitForLoot)
     {
-        if (fallback)
-            *fallback = 0;
-        if (!CanMountNow(bot, botAI, waitForLoot))
-            return 0;
+        std::vector<uint32> spells;
+        if (!CanMountNow(bot, botAI, waitForLoot) || TofuBots::Riding::WantedMounts(bot, botAI, spells))
+            return spells;
+        // The master is on foot. A mount or form would be lost in water; on a flyer there is nothing better.
+        if (TofuBots::Riding::Swims(bot) || OnFlyer(bot))
+            return spells;
 
-        MountChoice flyer;
-        MountChoice ground;
-        ChooseMounts(bot, flyer, ground);
-
-        // Beside a master who rides on the ground the bot matches him (Chris, 2026-12-21): its ground choice, and no change to a flyer; bot mount (BotMount.cpp) takes a bot on a flyer to a ground mount.
-        Player* master = botAI->GetMaster();
-        if (master && master != bot && master->IsInWorld() && master->IsInMap(bot) && MasterRideOf(master) == MasterRide::Ground)
-            return !bot->IsMounted() && bot->GetShapeshiftForm() != FORM_TRAVEL ? ground.spellId : 0;
-
-        // In Travel Form (a ground mount for a druid): only a flyer is worth a change.
-        if (bot->GetShapeshiftForm() == FORM_TRAVEL)
-        {
-            if (!flyer.spellId)
-                return 0;
-            if (fallback)
-                *fallback = ground.spellId;
-            return flyer.spellId;
-        }
-
-        if (!bot->IsMounted())
-        {
-            if (flyer.spellId)
-            {
-                if (fallback && ground.spellId != flyer.spellId)
-                    *fallback = ground.spellId;
-                return flyer.spellId;
-            }
-            return ground.spellId;
-        }
-
-        // Mounted on the ground where it could fly: swap, unless it already wears that flyer (a scaling mount whose script gave the ground variant here).
-        if (flyer.spellId && !OnFlyer(bot) && !bot->HasAura(flyer.spellId))
-        {
-            if (fallback)
-                *fallback = ground.spellId;
-            return flyer.spellId;
-        }
-        return 0;
+        Mounts const mounts = ChooseMounts(bot);
+        // Not a flyer it already wears (a scaling mount whose script gave the ground variant here).
+        if (mounts.flyer.spellId && !bot->HasAura(mounts.flyer.spellId))
+            spells.push_back(mounts.flyer.spellId);
+        ShapeshiftForm const form = bot->GetShapeshiftForm();
+        if (bot->IsMounted() || form == FORM_TRAVEL || form == FORM_GHOSTWOLF)
+            return spells;
+        for (uint32 const spell : { mounts.ground.spellId, mounts.walker.spellId, bot->getClass() == CLASS_DRUID ? TravelFormOf(bot) : 0 })
+            if (spell)
+                spells.push_back(spell);
+        return spells;
     }
 
-    bool MountNow(Player* bot, PlayerbotAI* botAI, bool waitForLoot, uint32* cast)
+    uint32 MountNow(Player* bot, PlayerbotAI* botAI, bool waitForLoot)
     {
-        if (cast)
-            *cast = 0;
-        uint32 fallback = 0;
-        uint32 const spellId = MountToCast(bot, botAI, waitForLoot, &fallback);
-        if (!spellId)
-            return false;
-
-        if (bot->GetShapeshiftForm() != FORM_NONE)
-            botAI->RemoveShapeshift();
-
-        if (bot->IsMounted())
-            bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
-
-        if (CastMount(bot, spellId) == SPELL_CAST_OK)
-        {
-            if (cast)
-                *cast = spellId;
-            return true;
-        }
-        // The flyer failed: ride the ground mount (when swapping, back on the ground mount or in Travel Form).
-        if (fallback && CastMount(bot, fallback) == SPELL_CAST_OK)
-        {
-            if (cast)
-                *cast = fallback;
-            return true;
-        }
-        return false;
+        std::vector<uint32> const spells = MountsToCast(bot, botAI, waitForLoot);
+        return spells.empty() ? 0 : TofuBots::Riding::Take(bot, botAI, spells);
     }
 
     Unit* NearestAttacker(Player* bot)

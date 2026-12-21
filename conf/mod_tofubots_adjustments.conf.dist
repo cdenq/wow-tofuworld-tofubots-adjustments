@@ -188,8 +188,8 @@ TofuBotSpells.Rules = "900000 light rage available>arcane torrent!15; 900001 lig
 ################################################################################
 # Bot mount
 #
-# When a real player mounts, every bot in the player's group whose master is that player, on the same map and within Range yards, mounts at once: the fastest flyer it knows and may use there when the player's mount flies, else its fastest ground mount.
-# A bot that is dead, in combat, already mounted, on a flight path, in a vehicle, indoors, casting, in travel or flight form, below Playerbots.UseGroundMountAtMinLevel, without the "mount" strategy, or told to stay is skipped, and so is a bot with no usable mount; stock playerbots still mounts those on its own.
+# Bots match how their master moves (on foot, in water, Travel Form or Ghost Wolf, ground mount, flyer, flying), by one table: fastest usable mount or form of his kind, else the next best; they get off within 10 yards of a master on foot, and fly over him when they are on a flyer and he rides on the ground.
+# A bot that is dead, in combat, on a flight path, in a vehicle, indoors, casting, about to loot, below Playerbots.UseGroundMountAtMinLevel, without the "mount" strategy, or told to stay takes no mount or form.
 ################################################################################
 
 #
@@ -199,13 +199,6 @@ TofuBotSpells.Rules = "900000 light rage available>arcane torrent!15; 900001 lig
 #                     1 - (Enabled)
 
 TofuBotsAdjustments.Mount.Enable = 0
-
-#
-#    TofuBotsAdjustments.Mount.Range
-#        Description: Yards from the master within which bots mount with it.
-#        Default:     100
-
-TofuBotsAdjustments.Mount.Range = 100
 
 
 ################################################################################
@@ -609,7 +602,7 @@ TofuBotsAdjustments.Stances.Enable = 0
 ################################################################################
 # Druid forms
 #
-# Every druid bot (altbots, class bots, autonomous alts, and random bots): out of combat it takes Travel Form to catch up with its master when it is more than TravelDistance yards behind him and he is on foot (or, with no master, when its path is that long and it has no mount), and when he is mounted or in Travel Form and it has no mount it can use there; it leaves Travel Form within 10 yards. In combat a feral druid takes Travel Form to reach a target more than TravelDistance yards away and shifts to cat or bear at Feral Charge range (or in melee range). Out of combat each druid goes back to its spec's form (tree, moonkin, bear, or cat) 5 seconds after its last spell, and leaves it below the stock medium health or mana so it can eat and drink. A rooted or heavily slowed druid that needs to move shifts out of its form and back in to break the root. Registration at startup; TravelDistance reloads.
+# Every druid bot (altbots, class bots, autonomous alts, and random bots): out of combat, more than TravelDistance yards behind a master on foot, it catches up in its flight form, or in Travel Form where it cannot fly, until it is within 10 yards (needs TofuBotsAdjustments.Mount.Enable; with no master, Travel Form when its path is that long and it has no mount). Beside a master in the water it swims in Aquatic Form. In combat a feral druid takes Travel Form, or Aquatic Form when it swims, to reach a target more than TravelDistance yards away and shifts to cat or bear at Feral Charge range (or in melee range). Out of combat each druid goes back to its spec's form (tree, moonkin, bear, or cat) 5 seconds after its last spell, and leaves it below the stock medium health or mana so it can eat and drink. A rooted or heavily slowed druid that needs to move shifts out of its form and back in to break the root. Registration at startup; TravelDistance reloads.
 ################################################################################
 
 #
