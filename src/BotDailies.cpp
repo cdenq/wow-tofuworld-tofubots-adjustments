@@ -73,6 +73,7 @@
 #include "BotRiding.h"
 #include "BotGathering.h"
 #include "BotToggles.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -1688,10 +1689,10 @@ namespace
             switch (ModeFor(bot))
             {
                 case DailiesMode::DeathKnightVariant:
-                    botAI->TellMaster("Dailies on (" + std::string(VariantFor(bot)->strategy) + ").");
+                    TofuBotReport::Say(bot, "Dailies on", std::string(VariantFor(bot)->strategy));
                     break;
                 case DailiesMode::Assist:
-                    botAI->TellMaster("Dailies on (" + ASSIST_STRATEGY + ").");
+                    TofuBotReport::Say(bot, "Dailies on", ASSIST_STRATEGY);
                     break;
             }
             return true;

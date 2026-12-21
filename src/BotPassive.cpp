@@ -235,7 +235,8 @@ namespace
                 return;
             state.lastRefuseMs = now;
         }
-        botAI->TellMaster("I can't attack: I'm set to " + stance + ".");
+        // Identical for every bot on that stance, so the channel folds it: "Refused to attack, set to Pacifist: a, b."
+        botAI->TellMaster("Refused to attack, set to " + stance + ".");
     }
 
     // ---------------------------------------------------------------- shared rule

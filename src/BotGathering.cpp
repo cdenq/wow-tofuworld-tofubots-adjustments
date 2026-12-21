@@ -73,6 +73,7 @@
 #include "BotFollowCommon.h"
 #include "BotRiding.h"
 #include "BotToggles.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -944,7 +945,7 @@ namespace
             if (param.empty())
             {
                 Mode const mode = ModeFor(bot);
-                botAI->TellMaster(mode == Mode::Off ? "Gathering off." : "Gathering on (" + (mode == Mode::Aggressive ? AGGRESSIVE : DEFENSIVE) + ").");
+                TofuBotReport::Say(bot, mode == Mode::Off ? "Gathering off" : "Gathering on", mode == Mode::Off ? std::string() : (mode == Mode::Aggressive ? AGGRESSIVE : DEFENSIVE));
                 return true;
             }
 
@@ -973,7 +974,7 @@ namespace
             if (passiveWasOn)
                 TofuBots::Toggles::Set(guid, PASSIVE_TOGGLE, false);
             ApplyGathering(bot, botAI, false);
-            botAI->TellMaster("Gathering on (" + chosen + ")." + (dailiesWasOn ? " Dailies off." : "") + (passiveWasOn ? " Passive follow off." : ""));
+            TofuBotReport::Say(bot, "Gathering on", chosen + (dailiesWasOn ? ", dailies off" : "") + (passiveWasOn ? ", passive follow off" : ""));
             return true;
         }
     };

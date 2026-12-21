@@ -9,6 +9,7 @@
  */
 
 #include "BotChannel.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include "Chat.h"
@@ -267,15 +268,41 @@ namespace
             return true;
 
         uint32 const mainFare = Sum(*mainLegs);
-        std::vector<std::string> cannot;
+        // Report standard: one line for the count, then one per reason with its bots ("Is in combat: a, b."; a distance per bot in parentheses).
+        std::vector<TofuBotReport::BotResult> cannot;
         for (Player* bot : bots)
         {
             std::string const why = WhyNotAboard(main, bot, nodes);
-            if (!why.empty())
-                cannot.push_back(bot->GetName() + " " + why);
+            if (why.empty())
+                continue;
+            TofuBotReport::BotResult r;
+            r.bot = bot->GetName();
+            if (why.compare(0, 3, "is ") == 0 && why.find(" yards away") != std::string::npos)
+            {
+                r.result = "Too far away";
+                r.detail = why.substr(3, why.find(" away") - 3);
+            }
+            else
+                r.result = why;
+            cannot.push_back(r);
         }
         if (!cannot.empty())
-            return Refuse(main, flightMaster, ERR_TAXIPLAYERBUSY, TofuBots::Channel::ListLines("Flight failed, not everyone can board:", cannot), mainFare);
+        {
+            std::vector<std::string> lines = { "Flight failed, " + std::to_string(cannot.size()) + "/" + std::to_string(bots.size()) + (bots.size() == 1 ? " bot cannot board." : " bots cannot board.") };
+            std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> byReason;
+            for (TofuBotReport::BotResult const& r : cannot)
+            {
+                auto it = std::find_if(byReason.begin(), byReason.end(), [&r](auto const& g) { return g.first == r.result; });
+                if (it == byReason.end())
+                    byReason.push_back({ r.result, { { r.bot, r.detail } } });
+                else
+                    it->second.push_back({ r.bot, r.detail });
+            }
+            for (auto const& [reason, names] : byReason)
+                for (std::string const& line : TofuBotReport::ResultLines(reason, names))
+                    lines.push_back(line);
+            return Refuse(main, flightMaster, ERR_TAXIPLAYERBUSY, lines, mainFare);
+        }
 
         GroupFlight flight;
         flight.main = main->GetGUID();
@@ -336,7 +363,10 @@ namespace
         }
         if (names.empty())
             return;
-        for (std::string const& line : TofuBots::Channel::ListLines("Flight path " + NodeName(request.node) + " learned by:", names))
+        std::vector<std::pair<std::string, std::string>> named;
+        for (std::string const& name : names)
+            named.push_back({ name, "" });
+        for (std::string const& line : TofuBotReport::ResultLines("Learned the flight path " + NodeName(request.node), named, OwnBotsOf(main).size()))
         {
             TofuBots::Channel::MasterLine(main, line);
             if (settings.log)
@@ -347,7 +377,7 @@ namespace
     // World thread, once the player is in the air: he pays what his bots are short, and each bot gets its takeoff time.
     void SettleAndSchedule(GroupFlight& flight, Player* main, uint32 now)
     {
-        std::vector<std::string> paid;
+        std::vector<std::pair<std::string, std::string>> paid, stayed;
         uint32 launch = now;
         for (auto it = flight.passengers.begin(); it != flight.passengers.end();)
         {
@@ -364,13 +394,13 @@ namespace
                 // His later legs stay covered: the check before takeoff counted them, so this only fails when his gold changed in between.
                 if (uint64(share) + flight.mainLaterFare > main->GetMoney())
                 {
-                    TofuBots::Channel::MasterLine(main, it->name + " stays behind: you no longer have the gold for its fare.");
+                    stayed.push_back({ it->name, "" });
                     it = flight.passengers.erase(it);
                     continue;
                 }
                 main->ModifyMoney(-static_cast<int32>(share));
                 bot->ModifyMoney(static_cast<int32>(share));
-                paid.push_back(it->name + " " + Money(share));
+                paid.push_back({ it->name, Money(share) });
                 LOG_INFO("module", "TofuBotsAdjustments: {} paid {} copper toward the flight of {} to {}.", main->GetName(), share, bot->GetName(), NodeName(flight.nodes.back()));
             }
             launch += urand(settings.delayMinMs, settings.delayMaxMs);
@@ -379,8 +409,12 @@ namespace
             botAI->SetNextCheckDelay(launch - now + BOT_RETRY_MS);
             ++it;
         }
+        // Report standard: one line per result with its bots.
+        if (!stayed.empty())
+            for (std::string const& line : TofuBotReport::ResultLines("Stayed behind, you no longer have the gold for their fares", stayed))
+                TofuBots::Channel::MasterLine(main, line);
         if (!paid.empty())
-            for (std::string const& line : TofuBots::Channel::ListLines("Fares you paid for your bots:", paid))
+            for (std::string const& line : TofuBotReport::ResultLines("You paid the fare", paid))
                 TofuBots::Channel::MasterLine(main, line);
         flight.airborne = true;
     }
@@ -424,6 +458,7 @@ namespace
             SettleAndSchedule(flight, main, now);
         }
 
+        std::vector<std::pair<std::string, std::string>> grounded;
         for (auto it = flight.passengers.begin(); it != flight.passengers.end();)
         {
             // Signed difference, so a takeoff time that is still ahead is not taken for one long past.
@@ -450,10 +485,12 @@ namespace
                 ++it;
                 continue;
             }
-            if (main)
-                TofuBots::Channel::MasterLine(main, it->name + " could not take off. Summon it when you land.");
+            grounded.push_back({ it->name, "" });
             it = flight.passengers.erase(it);
         }
+        if (main && !grounded.empty())
+            for (std::string const& line : TofuBotReport::ResultLines("Could not take off, summon them when you land", grounded))
+                TofuBots::Channel::MasterLine(main, line);
         return flight.passengers.empty();
     }
 
