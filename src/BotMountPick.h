@@ -40,6 +40,20 @@ namespace TofuBots::MountPick
     // The travel or flight form spell the bot is in (Travel Form, Flight Form, Swift Flight Form), 0 otherwise.
     uint32 FormSpellOf(Player* bot);
 
+    // How a master moves, for his bots to match (Chris, 2026-12-21: a druid's forms count as mounts).
+    enum class MasterRide
+    {
+        None,     // on foot
+        Ground,   // a ground mount or Travel Form
+        Flying,   // a mount with a flight speed aura, Flight Form, or Swift Flight Form
+        Water,    // Aquatic Form: bots that can fly hover above the water over him (BotPassiveFollow.cpp)
+    };
+
+    MasterRide MasterRideOf(Player* master);
+
+    // Sets the flight movement flags on a bot that rides something that flies (stock MovementAction::UpdateMovementState sets them only while the master flies), and takes it out of swimming.
+    void SetFlying(Player* bot);
+
     // The fastest flyer the bot may fly here (flyer.spellId 0 when none), and the fastest mount it may ride on the ground here (ground.spellId 0 when none).
     void ChooseMounts(Player* bot, MountChoice& flyer, MountChoice& ground);
 

@@ -4,7 +4,7 @@
  * Stock playerbots keeps cat, bear, moonkin, and tree forms only in combat (each spell's node prerequisite shifts the druid), uses Travel Form only to copy a master who is in Travel Form, and cancels it when he leaves it (CheckMountStateAction). Aquatic Form underwater out of combat is stock ("aquatic form" in the druid "nc" strategy) and stays as it is.
  *
  * Strategy "tofu druid forms" (both engines, all ten class registries, rules only for druids; appended to the altbot and random bot strategy lists every tick):
- *   Travel, out of combat: with a master on the bot's map, mounted or in Travel Form, the bot takes Travel Form when he is in it, or when it has no mount it can use there (TofuBots::MountPick::ChooseMounts finds no real ground mount and no flying mount); a master in a druid flight form gets the druid's fastest flight form (mounted masters: bot mount, BotMount.cpp, with the same order). With a master on foot (Chris, 2026-12-20): where the druid may fly, its fastest flight form from more than TravelDistance yards away, and it flies to him (FLY_ARRIVE from him, FLY_HEIGHT up, a climb on long flights), then lands within LEAVE_DISTANCE and leaves the form; where it may not fly (outdoors), Travel Form, kept until it is within LEAVE_DISTANCE; indoors it runs. With no master: Travel Form toward the end of the bot's current path. Only while it follows (stock "follow", no "stay") or, with no master, moves; never during a profession or fishing loop. A flight form left over after a mounted master dismounts is landed and left the same way.
+ *   Travel, out of combat: with a master on the bot's map, mounted or in Travel Form, the bot takes Travel Form when it has no mount it can use there (TofuBots::MountPick::ChooseMounts finds no real ground mount and no flying mount); a master in a druid flight form gets the druid's fastest flight form (mounted masters: bot mount, BotMount.cpp, with the same order). With a master on foot (Chris, 2026-12-20): where the druid may fly, its fastest flight form from more than TravelDistance yards away, and it flies to him (FLY_ARRIVE from him, FLY_HEIGHT up, a climb on long flights), then lands within LEAVE_DISTANCE and leaves the form; where it may not fly (outdoors), Travel Form, kept until it is within LEAVE_DISTANCE; indoors it runs. With no master: Travel Form toward the end of the bot's current path. Only while it follows (stock "follow", no "stay") or, with no master, moves; never during a profession or fishing loop. A flight form left over after a mounted master dismounts is landed and left the same way.
  *   Gap close, in combat (feral only): Travel Form when the current target is more than TravelDistance yards away, then its spec form at Feral Charge range when Feral Charge is ready, else in melee range. Any other druid that is in Travel Form in combat shifts to its spec form (or leaves the form).
  *   Spec form, out of combat: tree for Restoration, moonkin for Balance, bear for a bot with the stock "bear" strategy, else cat, when that form is known; after QUIET_MS without a spell other than a form, not while eating or drinking or below the stock medium health and mana (it leaves the form then, so stock food works), not mounted, in Travel, Flight, or Aquatic Form, underwater, or while its master is mounted.
  *   Root break, both engines: rooted, or slowed by SNARE_PCT or more, by an effect a shapeshift removes (Unit::RemoveAurasByShapeShift), and needing to move (in combat: a feral out of melee range of its target, a caster out of SpellDistance; out of combat: following and more than LEAVE_DISTANCE from its master): it cancels its form and casts it again (in caster form: its spec form), at most once every ROOT_BREAK_MS.
@@ -273,6 +273,12 @@ namespace
         return master->IsMounted() || form == FORM_TRAVEL || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
     }
 
+    // Aquatic Form (Chris, 2026-12-21): a druid in a flight form hovers over him ("tofu follow hover", BotPassiveFollow.cpp).
+    bool HoversOver(Player* master)
+    {
+        return TofuBots::MountPick::MasterRideOf(master) == TofuBots::MountPick::MasterRide::Water;
+    }
+
     bool BusyWithLoop(Player* bot)
     {
         uint32 const guid = bot->GetGUID().GetCounter();
@@ -332,8 +338,6 @@ namespace
         {
             if (!Follows(botAI))
                 return false;
-            if (master->GetShapeshiftForm() == FORM_TRAVEL)
-                return true;
             if (InFlightForm(master) && TofuBots::MountPick::BestFlightForm(bot))
                 return false;  // the flight form with the master (WantsFlightWithMaster)
             return !HasRealMount(bot);
@@ -357,6 +361,8 @@ namespace
         if (!master || MasterRiding(master) || !Follows(botAI))
             return false;
         bool const inFlight = InFlightForm(bot);
+        if (inFlight && HoversOver(master))
+            return false;
         if (!inFlight && !TofuBots::MountPick::BestFlightForm(bot))
             return false;
         return bot->GetDistance2d(master) > (inFlight ? LEAVE_DISTANCE : settings.travelDistance);
@@ -559,7 +565,7 @@ namespace
         if (!InFlightForm(bot) || InCombat(botAI, bot) || PassiveFollowBot(botAI))
             return false;
         Player* master = MasterHere(botAI, bot);
-        return master && !MasterRiding(master) && !WantsFlyCatchUp(botAI, bot);
+        return master && !MasterRiding(master) && !(HoversOver(master) && Follows(botAI)) && !WantsFlyCatchUp(botAI, bot);
     }
 
     // ---------------------------------------------------------------- actions
@@ -598,12 +604,7 @@ namespace
             if (!master)
                 return false;
             if (!bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING))
-            {
-                bot->AddUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
-                bot->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
-                bot->AddUnitMovementFlag(MOVEMENTFLAG_FLYING);
-                bot->SendMovementFlagUpdate();
-            }
+                TofuBots::MountPick::SetFlying(bot);
             float const angle = master->GetAngle(bot);
             float const endX = master->GetPositionX() + FLY_ARRIVE * std::cos(angle);
             float const endY = master->GetPositionY() + FLY_ARRIVE * std::sin(angle);
@@ -639,7 +640,9 @@ namespace
                 bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
                 bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
                 bot->SendMovementFlagUpdate();
-                bot->GetMotionMaster()->MoveFall();
+                // Over water the fall would end on the bottom; the follow takes the bot down to its master instead.
+                if (bot->GetLiquidData().Status == LIQUID_MAP_NO_WATER)
+                    bot->GetMotionMaster()->MoveFall();
             }
             {
                 std::lock_guard<std::mutex> guard(stateLock);

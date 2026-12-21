@@ -217,6 +217,35 @@ namespace TofuBots::MountPick
         }
     }
 
+    MasterRide MasterRideOf(Player* master)
+    {
+        // Any flight speed aura: a scaling mount puts it on the variant, not on the base spell's mount aura.
+        if (master->IsMounted())
+            return master->HasIncreaseMountedFlightSpeedAura() ? MasterRide::Flying : MasterRide::Ground;
+        switch (master->GetShapeshiftForm())
+        {
+            case FORM_TRAVEL:
+                return MasterRide::Ground;
+            case FORM_FLIGHT:
+            case FORM_FLIGHT_EPIC:
+                return MasterRide::Flying;
+            case FORM_AQUA:
+                return MasterRide::Water;
+            default:
+                return MasterRide::None;
+        }
+    }
+
+    void SetFlying(Player* bot)
+    {
+        bot->SetSwim(false);
+        bot->RemoveUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
+        bot->AddUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
+        bot->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+        bot->AddUnitMovementFlag(MOVEMENTFLAG_FLYING);
+        bot->SendMovementFlagUpdate();
+    }
+
     SpellCastResult CastMount(Player* bot, uint32 spellId)
     {
         bot->StopMoving();
