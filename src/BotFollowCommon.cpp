@@ -21,6 +21,8 @@ namespace TofuBots::FollowCommon
 {
     using TofuBots::MountPick::CastMount;
     using TofuBots::MountPick::ChooseMounts;
+    using TofuBots::MountPick::MasterRide;
+    using TofuBots::MountPick::MasterRideOf;
     using TofuBots::MountPick::MountChoice;
     using TofuBots::MountPick::OnFlyer;
 
@@ -60,6 +62,11 @@ namespace TofuBots::FollowCommon
         MountChoice flyer;
         MountChoice ground;
         ChooseMounts(bot, flyer, ground);
+
+        // Beside a master who rides on the ground the bot matches him (Chris, 2026-12-21): its ground choice, and no change to a flyer; bot mount (BotMount.cpp) takes a bot on a flyer to a ground mount.
+        Player* master = botAI->GetMaster();
+        if (master && master != bot && master->IsInWorld() && master->IsInMap(bot) && MasterRideOf(master) == MasterRide::Ground)
+            return !bot->IsMounted() && bot->GetShapeshiftForm() != FORM_TRAVEL ? ground.spellId : 0;
 
         // In Travel Form (a ground mount for a druid): only a flyer is worth a change.
         if (bot->GetShapeshiftForm() == FORM_TRAVEL)

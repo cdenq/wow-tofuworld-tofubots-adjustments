@@ -66,14 +66,26 @@ namespace
 
     void Consider(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer, bool isForm = false)
     {
-        // Faster wins; at equal speed on the ground a real ground mount beats a flyer walking, and a mount considered first (forms come last) keeps a tie.
-        if (speed > best.speed || (speed == best.speed && best.isFlyer && !isFlyer))
+        // Faster wins, and a mount considered first (forms come last) keeps a tie.
+        if (speed > best.speed)
         {
             best.spellId = spellId;
             best.speed = speed;
             best.isFlyer = isFlyer;
             best.isForm = isForm;
         }
+    }
+
+    // For the ground: a real ground mount beats any flyer walking, whatever their speeds (Chris, 2026-12-21: bots match the master's mount type); between two of a kind the faster wins.
+    void ConsiderGround(TofuBots::MountPick::MountChoice& best, uint32 spellId, int32 speed, bool isFlyer)
+    {
+        if (best.spellId && best.isFlyer != isFlyer)
+        {
+            if (isFlyer)
+                return;
+            best = {};
+        }
+        Consider(best, spellId, speed, isFlyer);
     }
 
     // A form the druid knows and may take here (the spell's own area rules, which include the outdoor and flying-area checks).
@@ -146,10 +158,12 @@ namespace TofuBots::MountPick
 
             if (InList(SCALING_FLYER_BASES, spellId))
             {
-                if (ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info))
+                // Where the rider may fly, its script gives the flying variant, so it is no ground mount there.
+                bool const flies = ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info);
+                if (flies)
                     Consider(flyer, spellId, ridingSkill >= RIDING_ARTISAN ? 280 : 150, true);
                 if (!InList(SCALING_FLYING_ONLY_BASES, spellId))
-                    Consider(ground, spellId, ridingSkill >= RIDING_JOURNEYMAN ? 100 : 60, false);
+                    ConsiderGround(ground, spellId, ridingSkill >= RIDING_JOURNEYMAN ? 100 : 60, flies);
                 continue;
             }
 
@@ -160,7 +174,7 @@ namespace TofuBots::MountPick
             {
                 if (ridingSkill >= RIDING_EXPERT && CanFlyHere(bot, info))
                     Consider(flyer, spellId, ridingSkill >= RIDING_ARTISAN ? 280 : 150, true);
-                Consider(ground, spellId, groundSpeed, true);
+                ConsiderGround(ground, spellId, groundSpeed, true);
                 continue;
             }
 
@@ -169,10 +183,10 @@ namespace TofuBots::MountPick
             {
                 if (CanFlyHere(bot, info))
                     Consider(flyer, spellId, flightSpeed, true);
-                Consider(ground, spellId, groundSpeed, true);
+                ConsiderGround(ground, spellId, groundSpeed, true);
             }
             else
-                Consider(ground, spellId, groundSpeed, false);
+                ConsiderGround(ground, spellId, groundSpeed, false);
         }
 
         // Druid forms (Chris, 2026-12-20): to fly, the fastest flight form the druid may take here comes before every flying mount (Cold Weather Flying in Northrend and the old-world permission apply as for flying mounts); on the ground the order is a ground mount, then a flying mount on the ground, then Travel Form (flight forms give no ground speed, so they are never a ground choice).

@@ -5,7 +5,7 @@
  *
  * Here, while a real player rides (TofuBots::MountPick::MasterRideOf: a mount, or since 2026-12-21 a druid's Travel, Flight, Swift Flight, or Aquatic Form), his own bots in his group (same map, within TofuBotsAdjustments.Mount.Range yards) are checked once a second, and at once on the tick after his mount or shapeshift aura is applied:
  *   - an unmounted bot mounts its fastest usable flyer when he flies (any SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED aura on him, or a flight form), else its fastest ground mount;
- *   - a bot on a ground mount while he flies swaps to its fastest usable flyer, if it has one that works where it stands.
+ *   - a mounted bot matches his type (Chris, 2026-12-21): on a ground mount while he flies it swaps to its fastest usable flyer, and on a flyer while he rides on the ground (and once it has landed) to its fastest ground mount; it keeps the mount it has when it knows none of that type that works where it stands.
  *   - a druid bot in Travel Form or a flight form matches him (Chris, 2026-12-20): when he flies, its fastest flight form, else a flying mount; on the ground, a ground mount, else a flying mount on the ground, else Travel Form. A druid still in the air under a master on the ground lands first. An unmounted druid gets the same order through the mount pick (flight forms before flying mounts).
  *   - while he is in Aquatic Form, a bot that follows takes its fastest usable flyer, out of the water too (the core's water check on flying mounts reads Player::IsInWater, which only client movement packets set, so it never stops a bot), and hovers over him (BotPassiveFollow.cpp); a bot with no flyer that works there is left as it is.
  * Mounts are chosen and cast by BotMountPick.h (instant cast, so the bot's follow movement cannot interrupt it; the cast's own location, combat, and flying checks still run). Dismounting stays with stock playerbots (the playerbots fork keeps a following bot mounted until it is within 10 yards of its dismounted master).
@@ -89,7 +89,7 @@ namespace
         return true;
     }
 
-    // Mirrors the eligibility rules of stock CheckMountStateAction::isUseful where they apply. A mounted bot passes only when allowMounted (the ground-to-flyer swap).
+    // Mirrors the eligibility rules of stock CheckMountStateAction::isUseful where they apply. A mounted bot passes only when allowMounted (the swaps between flyer and ground mount).
     bool CanMountWithMaster(Player* master, Player* member, PlayerbotAI* ai, bool allowMounted)
     {
         if (!member->IsAlive() || member->IsInCombat() || ai->GetState() == BOT_STATE_COMBAT)
@@ -146,33 +146,31 @@ namespace
             LOG_INFO("module", "TofuBotsAdjustments: {} could not mount {} ({}) with {} (cast result {}).", member->GetName(), used, SpellName(used), master->GetName(), uint32(result));
     }
 
-    // A bot on a ground mount while the master flies: swap to its flyer when it has one that works here; otherwise leave it as it is.
-    void SwapToFlyer(Player* master, Player* member)
+    // A mounted bot on the other type of mount than its master (Chris, 2026-12-21): swap to its flyer when he flies, to a real ground mount when he rides on the ground. It keeps the mount it has when it knows none of the wanted type that works here.
+    void SwapMount(Player* master, Player* member, bool toFlyer)
     {
         MountChoice flyer;
         MountChoice ground;
         ChooseMounts(member, flyer, ground);
-        if (!flyer.spellId)
+        MountChoice const& want = toFlyer ? flyer : ground;
+        MountChoice const& back = toFlyer ? ground : flyer;
+        if (!want.spellId || want.isFlyer != toFlyer || (want.isForm && !toFlyer))
             return;
-        // Already on that mount: a scaling mount whose script gave the ground variant here (its stock script flies only in Outland and Northrend). Swapping again would only repeat that.
-        if (member->HasAura(flyer.spellId))
+        // Already on that mount: a scaling mount whose script gave the other variant here (its stock script flies only in Outland and Northrend). Swapping again would only repeat that.
+        if (member->HasAura(want.spellId))
             return;
 
         member->RemoveAurasByType(SPELL_AURA_MOUNTED);
-        SpellCastResult result = CastMount(member, flyer.spellId);
-        uint32 used = flyer.spellId;
-        if (result != SPELL_CAST_OK && ground.spellId)
-        {
-            used = ground.spellId;
-            CastMount(member, used);
-        }
+        SpellCastResult const result = CastMount(member, want.spellId);
+        if (result != SPELL_CAST_OK && back.spellId)
+            CastMount(member, back.spellId);
 
         if (!settings.log)
             return;
         if (result == SPELL_CAST_OK)
-            LOG_INFO("module", "TofuBotsAdjustments: {} swapped its ground mount for {} ({}) to fly with {}.", member->GetName(), used, SpellName(used), master->GetName());
+            LOG_INFO("module", "TofuBotsAdjustments: {} swapped its mount for {} ({}) to match {} (master flying {}).", member->GetName(), want.spellId, SpellName(want.spellId), master->GetName(), toFlyer ? 1 : 0);
         else if (LogFailureNow(member->GetGUID()))
-            LOG_INFO("module", "TofuBotsAdjustments: {} could not swap to flyer {} ({}) (cast result {}); back on {} ({}).", member->GetName(), flyer.spellId, SpellName(flyer.spellId), uint32(result), used, SpellName(used));
+            LOG_INFO("module", "TofuBotsAdjustments: {} could not swap to {} ({}) (cast result {}); back on {} ({}).", member->GetName(), want.spellId, SpellName(want.spellId), uint32(result), back.spellId, SpellName(back.spellId));
     }
 
     // A druid bot in Travel Form or a flight form while the master rides (Chris, 2026-12-20): it matches him. When he flies: its fastest flight form, else a flying mount. On the ground: a ground mount, else a flying mount on the ground, else Travel Form (flight forms give no ground speed). A druid flying in a flight form under a master on the ground lands first (take-off and landing, "tofu follow fly").
@@ -278,8 +276,9 @@ namespace
                 else if (CanMountWithMaster(master, member, ai, false))
                     MountBot(master, member, ai, masterFlying);
             }
-            else if (masterFlying && !member->HasIncreaseMountedFlightSpeedAura() && CanMountWithMaster(master, member, ai, true))
-                SwapToFlyer(master, member);
+            // Never out of the air: a flying bot over a master on the ground lands first ("tofu follow fly").
+            else if (masterFlying != OnFlyer(member) && !member->HasUnitMovementFlag(MOVEMENTFLAG_FLYING) && CanMountWithMaster(master, member, ai, true))
+                SwapMount(master, member, masterFlying);
         }
     }
 
