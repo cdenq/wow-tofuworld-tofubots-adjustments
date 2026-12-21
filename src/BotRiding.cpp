@@ -284,7 +284,7 @@ namespace
         ride.main = MainRideOf(master);
         ride.bot = BotRideOf(bot);
         float const distance = DistanceTo(bot, master, ride.main);
-        ride.can.far = distance > CATCH_UP_DISTANCE && Follows(botAI);
+        ride.can.isFar = distance > CATCH_UP_DISTANCE && Follows(botAI);
         ride.can.catchUp = WantsCatchUp(bot, botAI, ride.main, distance);
 
         // The spellbook is read only when the cell has a choice in it: every step allowed, does the table want anything?

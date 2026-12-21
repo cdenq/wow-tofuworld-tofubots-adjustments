@@ -28,7 +28,7 @@ namespace
             BotRide next = bot;
             if (OnFlyer(bot))
                 next = air == Air::Down ? BotRide::FlyerGrounded : BotRide::Flying;
-            bool const arrives = can.far && (main == MainRide::Foot || main == MainRide::Water);
+            bool const arrives = can.isFar && (main == MainRide::Foot || main == MainRide::Water);
             if (next == bot && !Rides(bot, first))
             {
                 switch (first)
@@ -42,7 +42,7 @@ namespace
             }
             if (next == bot && arrives && bot != BotRide::Foot)
             {
-                can.far = can.catchUp = false;
+                can.isFar = can.catchUp = false;
                 continue;
             }
             if (next == bot)
@@ -116,10 +116,10 @@ int main()
         can.fly = kind & 2;
         can.ground = kind & 4;
         can.walk = kind & 8;
-        can.far = kind & 16;
+        can.isFar = kind & 16;
         for (int main = 0; main < 6; ++main)
             for (int bot = 0; bot < 5; ++bot)
-                for (int catchUp = 0; catchUp < (can.far && can.form ? 2 : 1); ++catchUp)
+                for (int catchUp = 0; catchUp < (can.isFar && can.form ? 2 : 1); ++catchUp)
                 {
                     can.catchUp = catchUp;
                     // A bot that cannot be in that column.
@@ -131,7 +131,7 @@ int main()
                     if (got == want)
                         continue;
                     ++wrong;
-                    std::printf("WRONG main %s, bot %s, form %d fly %d ground %d walk %d far %d: %s, not %s\n", MAINS[main], BOTS[bot], can.form, can.fly, can.ground, can.walk, can.far, ENDS[int(got)], ENDS[int(want)]);
+                    std::printf("WRONG main %s, bot %s, form %d fly %d ground %d walk %d far %d: %s, not %s\n", MAINS[main], BOTS[bot], can.form, can.fly, can.ground, can.walk, can.isFar, ENDS[int(got)], ENDS[int(want)]);
                 }
     }
 

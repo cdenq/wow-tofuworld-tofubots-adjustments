@@ -39,7 +39,7 @@ namespace TofuBots::RideTable
         bool fly = false;     // a flying mount or a flight form that can take off here
         bool ground = false;  // a real ground mount
         bool walk = false;    // a flying mount as a ground mount, for a bot with no real one
-        bool far = false;     // farther from its master than the catch-up distance (10 yards)
+        bool isFar = false;   // farther from its master than the catch-up distance (10 yards)
         bool catchUp = false; // a druid on foot, far enough from a master on foot to shift for the way to him
     };
 
@@ -78,7 +78,7 @@ namespace TofuBots::RideTable
                     if (can.catchUp)
                         wanted = { Step::Fly, Step::Form };
                 }
-                else if (!can.far)
+                else if (!can.isFar)
                     wanted = { Step::GetOff };
                 break;
             case MainRide::Form:
@@ -141,7 +141,7 @@ namespace TofuBots::RideTable
                 return first == Step::Fly ? Air::Over : Air::Down;
             case MainRide::Foot:
             case MainRide::Water:
-                return can.far && canFlyTo ? Air::ToMain : Air::Down;
+                return can.isFar && canFlyTo ? Air::ToMain : Air::Down;
             default:
                 return Air::Down;
         }
