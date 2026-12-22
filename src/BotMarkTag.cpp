@@ -40,6 +40,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotController.h"
 #include "BotRiding.h"
 #include "TofuBotsCommon.h"
 
@@ -648,6 +649,16 @@ public:
             RegisterIn<RogueAiObjectContext>();
             RegisterIn<ShamanAiObjectContext>();
             RegisterIn<WarlockAiObjectContext>();
+            TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Mark, [](Player* bot)
+            {
+                Job job;
+                return PeekJob(bot, job) && job.kind == Kind::Mark;
+            });
+            TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Tag, [](Player* bot)
+            {
+                Job job;
+                return PeekJob(bot, job) && job.kind == Kind::Tag;
+            });
             LOG_INFO("module", "TofuBotsAdjustments: mark and tag commands enabled (the group's best Hunter's Mark, or one spell that pulls without damage, on the master's target).");
         }
         AppendStrategy(sPlayerbotAIConfig.CombatStrategies);

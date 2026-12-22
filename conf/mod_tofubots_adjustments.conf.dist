@@ -688,3 +688,22 @@ TofuBotsAdjustments.Flights.DelayMaxMs = 1500
 #        Default:     0
 
 TofuBotsAdjustments.Flights.Log = 0
+
+
+################################################################################
+# Bot controller
+#
+# One behavior model for a player's own bots: a bot is in Default, Specialized (one task), Combat, or Dead, and its stance and its master's commands decide what changes that. For now the controller only writes to Server.log what the model would do and where today's bots do something else ("DIFFERS"); it changes nothing on any bot. Random bots and selfbots are never watched, and it rests in battlegrounds and arenas. In the log only, "set stance <passive|pacifist|reactive|defensive|aggressive|furious>" tries a stance.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Controller.AltBots
+#    TofuBotsAdjustments.Controller.ClassBots
+#    TofuBotsAdjustments.Controller.AutonomousAlts
+#        Description: The controller, per kind of bot (autonomous alts only while grouped with their player). Read again on .reload config.
+#        Default:     0 - (Off)
+#                     1 - (Log only)
+
+TofuBotsAdjustments.Controller.AltBots = 0
+TofuBotsAdjustments.Controller.ClassBots = 0
+TofuBotsAdjustments.Controller.AutonomousAlts = 0

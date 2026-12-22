@@ -69,6 +69,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotController.h"
 #include "BotQuestTally.h"
 #include "BotRideReport.h"
 #include "BotRiding.h"
@@ -2308,6 +2309,17 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::QuestGiver, [](Player* bot) { return HasGiverJob(bot->GetGUID()); });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Ride, [](Player* bot)
+        {
+            std::optional<Job> const job = GetJob(bot->GetGUID());
+            return job && job->type == JobType::Ride;
+        });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::QuestItem, [](Player* bot)
+        {
+            std::optional<Job> const job = GetJob(bot->GetGUID());
+            return job && job->type == JobType::QuestItem;
+        });
         LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride with lances, vcast, qitem, qsync quest sync, qhard quest wipe, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
     }
 

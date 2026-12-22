@@ -59,6 +59,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotController.h"
 #include "BotOrders.h"
 #include "BotRiding.h"
 #include "TofuBotReport.h"
@@ -1412,6 +1413,12 @@ void TofuBots::Tools::DropTrip(Player* bot)
     DropJob(bot->GetGUID());
 }
 
+bool TofuBots::Tools::JobRuns(Player* bot, Job job)
+{
+    JobHooks const& hook = hooks[static_cast<size_t>(job)];
+    return hook.running && hook.running(bot);
+}
+
 bool TofuBots::Tools::Fetching(Player* bot)
 {
     return bot && HasJob(bot->GetGUID());
@@ -1445,6 +1452,11 @@ public:
                 return std::nullopt;
             return TofuBots::Tools::Stopped{ "getting tools", "" };
         } });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Training, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Training); });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Fishing, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Fishing); });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Gathering, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Harvest); });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::RideShop, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::RideShop); });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Tools, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::ToolTrip) && !TripForJob(bot); });
 
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();

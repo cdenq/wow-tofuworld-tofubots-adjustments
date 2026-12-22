@@ -43,6 +43,14 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 - Only existing playerbots trigger and action names can be used; a custom spell with a brand-new name needs a new playerbots action.
 - Startup log line when it works: `mod-tofu-bot-spells: registered strategy 'tofu bot spells' with N rule(s) into all class registries of mod-playerbots.`
 
+### Bot controller (`src/BotController.cpp`, keys `TofuBotsAdjustments.Controller.*`)
+
+One behavior model for a player's own bots. A bot is in exactly one behavior: Default (follow or hold, loot, eat, buff), Specialized (one task it was ordered to do), Combat, or Dead. Its stance decides what the world may start, its master's commands decide the rest, and whatever ends goes back to Default. Log only for now: it writes to Server.log what the model would do and where today's bots do something else, and changes nothing.
+
+- `src/BotModel.h`: the rules. `src/BotCommandTable.h`: every chat command as one row with its kind (setting, order, or control). Neither uses game headers; `tests/bot_model_test.cpp` checks every combination of behavior, stance, and facts (`g++ -std=c++20 -Isrc tests/bot_model_test.cpp -o /tmp/bot_model_test && /tmp/bot_model_test`).
+- Log lines: `TofuBotsAdjustments: controller: <bot>: Default -> Combat: was attacked, <enemy> [Defensive, Follow].`, `... DIFFERS: today it fights <enemy>, the model has it in Default.`
+- `set stance <name>` tries a stance in the log only.
+
 ### Quest resets for online bots (`src/BotResets.cpp`, no keys)
 
 - The core clears today's dailies, the weeklies, and the monthlies in memory only for game clients, so bots that were online at the reset kept their old lists. When the core moves a reset time forward, this clears the same list on every online bot, random bots included.
@@ -316,6 +324,7 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 
 | Key | Default | Meaning |
 |---|---|---|
+| `TofuBotsAdjustments.Controller.AltBots`, `.ClassBots`, `.AutonomousAlts` | 0 | The behavior controller per kind of bot: 0 off, 1 log only (reloads) |
 | `TofuBotsAdjustments.Dailies.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 takes every bot off dailies |
 | `TofuBotsAdjustments.Dailies.BigBossLevel` | 78 | A big boss is an elite, rare elite, boss, or rare of at least this level with more than `BigBossMinHealth` maximum health; any other elite is a boss. |
 | `TofuBotsAdjustments.Dailies.BigBossMinHealth` | 300000 | Maximum health a big boss has more than (as the server reports it, after scaling) |

@@ -67,6 +67,9 @@ namespace TofuBots::Tools
     // Ends a tool trip and forgets its outcome: the job that needed the tool was stopped. Any thread.
     void DropTrip(Player* bot);
 
+    // This job runs for the bot. Any thread.
+    bool JobRuns(Player* bot, Job job);
+
     // A tool trip runs for the bot. Any thread.
     bool Fetching(Player* bot);
 }

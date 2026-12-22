@@ -33,6 +33,7 @@ void AddSC_tofubots_orders();
 void AddSC_tofubots_roles();
 void AddSC_tofubots_hearthstone();
 void AddSC_tofubots_invite();
+void AddSC_tofubots_controller();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -67,4 +68,5 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_roles();
     AddSC_tofubots_hearthstone();
     AddSC_tofubots_invite();
+    AddSC_tofubots_controller();
 }
