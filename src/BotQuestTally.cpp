@@ -202,6 +202,19 @@ namespace
         return player->FindQuestSlot(questId) < MAX_QUEST_LOG_SIZE;
     }
 
+    // In the log or on the quest shelf (mod-tofu-quest-shelf): a shelved quest keeps its status and has no log slot.
+    bool Holds(Player* player, uint32 questId)
+    {
+        QuestStatus const status = player->GetQuestStatus(questId);
+        return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_FAILED;
+    }
+
+    // A turn-in takes shelved quests too (multibox); an abandon only the ones in the log.
+    bool HadFor(Kind kind, Player* bot, uint32 questId)
+    {
+        return kind == Kind::TurnIn ? Holds(bot, questId) : InLog(bot, questId);
+    }
+
     bool ClassOrRaceBlocks(Player* bot, Quest const* quest)
     {
         return !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false);
@@ -289,7 +302,7 @@ namespace
         if (ClassOrRaceBlocks(bot, quest))
             return "wrong class or race";
         if (!bot->SatisfyQuestStatus(quest, false))
-            return "already has it";
+            return bot->FindQuestSlot(quest->GetQuestId()) < MAX_QUEST_LOG_SIZE ? "already has it" : "on its quest shelf";
         if (bot->GetQuestRewardStatus(quest->GetQuestId()) && !quest->IsRepeatable())
             return "already turned it in";
         if (!bot->SatisfyQuestLevel(quest, false))
@@ -385,9 +398,9 @@ namespace
                 {
                     entry.hadKnown = true;
                     entry.hadAtHook = true;
-                    entry.had = InLog(bot, questId);
+                    entry.had = HadFor(kind, bot, questId);
                     if (!entry.had && quest)
-                        if (Quest const* mine = TofuQuestVersions::Held(bot, quest))
+                        if (Quest const* mine = TofuQuestVersions::Held(bot, quest); mine && HadFor(kind, bot, mine->GetQuestId()))
                         {
                             entry.ownQuestId = mine->GetQuestId();
                             entry.had = true;
@@ -427,7 +440,7 @@ namespace
         if (!entry.hadKnown)
         {
             entry.hadKnown = true;
-            entry.had = InLog(bot, questId);
+            entry.had = HadFor(round.kind, bot, questId);
         }
         switch (round.kind)
         {
@@ -507,7 +520,7 @@ namespace
                     entry.reason = "Never had it";
                     return "";
                 }
-                if (!InLog(bot, questId))
+                if (!Holds(bot, questId))
                 {
                     entry.result = BotResult::Done;
                     return "";

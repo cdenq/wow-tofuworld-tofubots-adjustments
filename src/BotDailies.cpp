@@ -437,7 +437,8 @@ namespace
 
         for (auto const& entry : bot->getQuestStatusMap())
         {
-            if (entry.second.Status != QUEST_STATUS_INCOMPLETE)
+            // A quest on the bot's quest shelf (mod-tofu-quest-shelf) keeps its status with no log slot and gets no credit.
+            if (entry.second.Status != QUEST_STATUS_INCOMPLETE || bot->FindQuestSlot(entry.first) >= MAX_QUEST_LOG_SIZE)
                 continue;
             Quest const* quest = sObjectMgr->GetQuestTemplate(entry.first);
             if (!quest)
