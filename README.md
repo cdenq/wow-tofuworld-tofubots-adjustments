@@ -58,6 +58,13 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 - When a player sets his hearthstone, his own bots in his party or raid that are online get the same home, wherever they stand. Bots the innkeeper is hostile to are left out.
 - Report: `Hearthstone set to <place>: all <n> bots.`
 
+### Invite lists (`src/BotInvite.cpp`, no keys)
+
+- The server side of Unbot's Invite Altbots and Invite ClassBot windows: `.tofuinvite list | state | add <name> | remove <name> | class <a|h> <class ID> <t|h|m|r>`, sent by the addon and answered with hidden addon whispers (prefix `TofuInvite`).
+- The list holds every character the player may log in as a bot (his account, linked accounts, and guild, by playerbots' own rule), with item level, the role of both specs, and zone. Left out: random and class bots, dead Hardcore characters, characters whose challenge state differs from his, and GM accounts unless he is a GM.
+- `add` logs a character in and brings it into the group; `remove` takes it out and logs it out. Results go to the Playerbots channel, one line per result.
+- `class` invites a free class bot, sets it to the player's level, gives it a premade spec of that role, and gears it at a random gear tier with the odds of the random bots.
+
 ### Stopping profession work (`src/BotTools.cpp`)
 
 - `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`) and, out of combat, a cast in progress such as a craft.
