@@ -3,14 +3,17 @@
  *
  * Unbot's movement buttons pick one mode; the stance (Defensive, Aggressive, Pacifist, Passive) is separate.
  *  - Follow (stock "follow") plus a reach check: strategy "tofu follow reach" (non-combat engine, on every bot through playerbots' NonCombatStrategies; acts only on own bots that follow). Every 2 s, while the bot is out of combat, follows, and is more than 15 yards from its master, it asks the path finder for a walkable path to him; master on another map, or no path (twice in a row), makes it unreachable: the bot stops, whispers once "I can't reach you from here, so I'm staying put. Summon me or come back.", and stock "follow" is 0 until a later check finds a path again (then it follows on its own and may whisper again the next time). Not checked while either is on a taxi, a transport, or a vehicle, while the master flies, or while the bot can fly.
- *  - Hold Ground (new strategy "hold ground", both engines; off while the bot also has "follow", which the stock "follow" whisper adds): the spot is where the bot stood when the strategy came on (taken again after a teleport, such as a summon). Within LEASH yards of the spot it moves as stock lets it (steps up to melee, backs off to cast or shoot, dodges, walks to heal). Trigger "tofu hold ground return" walks it back: out of combat whenever it is more than 2 yards off its spot, in combat when it is more than LEASH + LEASH_SLACK yards off. Multiplier "tofu hold ground": no fleeing and no stock follow; no reach (melee, spell, heal, pull) or movement spell toward a target farther than LEASH plus that reach from the spot; past LEASH + LEASH_SLACK none of the bot's own movement (AI_MOVES), only the return. Attacks, loot, commands, and job actions are not touched.
- *  - Full Stay (the stock name "stay", so Unbot's "co +stay" and "nc +stay" and the fishing loop keep working): the stock strategy plus multiplier "tofu full stay": for an own bot, the bot's own movement (AI_MOVES: fleeing, dodging, backing off, going behind, formation and random moves, walking to loot, stock follow, the dailies spread walk and the gathering pull), every reach (ReachTargetAction), and the movement spells (Charge, Intercept, Intervene, Feral Charge, Shadowstep, Blink, Disengage) are 0. Attacks still run, so it fights what is in reach or range, and it turns to face its target ("set facing"). Stock "move to position" (the walk back to the stay spot, which the fishing loop uses after its vendor trip) still runs, so a bot knocked off its spot returns to it. Summon, commands, and the Tofu job actions still move it.
+ *  - Hold Ground (new strategy "hold ground", both engines; off while the bot also has "follow", which the stock "follow" whisper adds): it holds its spot (The spot, below). Within LEASH yards of the spot it moves as stock lets it (steps up to melee, backs off to cast or shoot, dodges, walks to heal). Trigger "tofu hold ground return" walks it back: out of combat once it has stood still for HOME_WAIT_MS more than 2 yards off its spot (so a harvest or shopping job is not called back between two steps), in combat when it is more than LEASH + LEASH_SLACK yards off. Multiplier "tofu hold ground": no fleeing and no stock follow; no reach (melee, spell, heal, pull) or movement spell toward a target farther than LEASH plus that reach from the spot; past LEASH + LEASH_SLACK none of the bot's own movement (AI_MOVES), only the return. Attacks, loot, commands, and job actions are not touched.
+ *  - Full Stay (the stock name "stay", so Unbot's "co +stay" and "nc +stay" and the fishing loop keep working): the stock strategy plus multiplier "tofu full stay": for an own bot, the bot's own movement (AI_MOVES: fleeing, dodging, backing off, going behind, formation and random moves, walking to loot, stock follow, the dailies spread walk and the gathering pull), every reach (ReachTargetAction), and the movement spells (Charge, Intercept, Intervene, Feral Charge, Shadowstep, Blink, Disengage) are 0. Attacks still run, so it fights what is in reach or range, and it turns to face its target ("set facing"). Stock "move to position" (the walk back to the stay spot, which the fishing loop uses after its vendor trip) still runs, so a bot knocked off its spot returns to it (out of combat after the same HOME_WAIT_MS). Summon, commands, and the Tofu job actions still move it.
+ *  - The spot (Hold Ground and Full Stay, one per bot, in memory; Chris, 2026-12-21): where the bot stood when its master gave the command ("stay", or "nc" or "co" with "+stay" or "+hold ground", in a whisper, party, or raid chat; giving it again takes the spot again). It is also taken where the bot stands when a mode comes on without a heard command (a login, a feature), after a teleport while alive (a summon), after a map change, while on a boat or zeppelin, and when the bot stands still farther than playerbots' ReactDistance from it. Full Stay keeps the stock "stay" position equal to it, because stock overwrites that position when a fight starts and clears it when the fight ends; a "stay" position someone else sets (summon, the fishing loop) becomes the spot.
+ *  - Leftover movement: taking "follow" away does not end the core follow (MoveFollow) that the single formation started, and stock "stay" only stops the current step, so while a mode is on every core follow is cleared (every SPOT_CHECK_MS), and the command itself clears any movement.
  * Random bots and selfbots keep stock stay and follow. No playerbots file is edited: the strategy contexts are added to the ten class registries on the first world tick ("stay" replaces the stock creator).
  */
 
 #include "Config.h"
 #include "Log.h"
 #include "Map.h"
+#include "Group.h"
 #include "MotionMaster.h"
 #include "PathGenerator.h"
 #include "Player.h"
@@ -19,6 +22,7 @@
 
 #include "Action.h"
 #include "Event.h"
+#include "LastMovementValue.h"
 #include "GenericSpellActions.h"
 #include "MovementActions.h"
 #include "Multiplier.h"
@@ -26,6 +30,8 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PositionAction.h"
+#include "PositionValue.h"
 #include "ReachTargetActions.h"
 #include "StayStrategy.h"
 #include "Strategy.h"
@@ -42,8 +48,11 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotToggles.h"
 #include "TofuBotsCommon.h"
 
+#include <algorithm>
+#include <cctype>
 #include <mutex>
 #include <set>
 #include <string>
@@ -80,14 +89,18 @@ namespace
     constexpr float LEASH = 10.0f;              // Hold Ground: yards from the spot (Chris, 2026-12-19)
     constexpr float LEASH_SLACK = 3.0f;         // Hold Ground: in combat it walks back, and stops its own moves, only past LEASH + this (no back and forth at the line)
     constexpr float HOME_MARGIN = 2.0f;         // Hold Ground: out of combat it walks back when farther than this
-    constexpr float RESPOT_DISTANCE = 60.0f;    // Hold Ground: farther than this from the spot (a teleport) takes the spot again
-    constexpr uint32 SPOT_STALE_MS = 3000;      // Hold Ground: a spot not seen for this long (the strategy was off) is taken again
+    constexpr uint32 SPOT_CHECK_MS = 200;       // both modes: how often the spot and leftover movement are checked
+    constexpr uint32 HOME_WAIT_MS = 1500;       // both modes, out of combat: it walks back after standing still this long
+    constexpr uint32 HEARD_REPEAT_MS = 1000;    // the "nc" and "co" halves of one button are one command
+    constexpr uint32 HEARD_KEEP_MS = 10000;     // a heard command waits this long for its strategy to come on
     constexpr uint32 HOLD_CHECK_MS = 500;
     constexpr uint32 REACH_CHECK_MS = 2000;
     constexpr float REACH_MIN_DISTANCE = 15.0f; // closer than this the master counts as reachable
     constexpr float PATH_END_MARGIN = 10.0f;    // an incomplete path ending farther than this from the master,
     constexpr float PATH_PROGRESS = 5.0f;       // and not at least this much closer to him than the bot is, is no path
     constexpr uint32 REACH_FAILS_NEEDED = 2;
+
+    std::string const FISHING_TOGGLE = "fishing training"; // BotFishing.cpp: the loop runs and sets the stay position itself
 
     bool enable = false;
 
@@ -115,7 +128,7 @@ namespace
         return botAI->GetRange("spell");
     }
 
-    // ---------------------------------------------------------------- Hold Ground spot
+    // ---------------------------------------------------------------- the spot
 
     struct Spot
     {
@@ -123,39 +136,223 @@ namespace
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
-        uint32 seenMs = 0;
     };
 
-    std::mutex spotLock;
-    std::unordered_map<ObjectGuid, Spot> spots; // by bot
-
-    // The bot's Hold Ground spot, taken now when it has none, the old one is stale, or the bot was teleported away from it.
-    Spot CurrentSpot(Player* bot)
-    {
-        uint32 const now = getMSTime();
-        std::lock_guard<std::mutex> guard(spotLock);
-        Spot& spot = spots[bot->GetGUID()];
-        bool const retake = !spot.seenMs || getMSTimeDiff(spot.seenMs, now) > SPOT_STALE_MS || spot.mapId != bot->GetMapId() || bot->GetExactDist(spot.x, spot.y, spot.z) > RESPOT_DISTANCE;
-        if (retake)
-        {
-            spot.mapId = bot->GetMapId();
-            spot.x = bot->GetPositionX();
-            spot.y = bot->GetPositionY();
-            spot.z = bot->GetPositionZ();
-        }
-        spot.seenMs = now;
-        return spot;
-    }
+    Spot SpotOf(WorldObject const* unit) { return { unit->GetMapId(), unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ() }; }
 
     float DistanceFromSpot(WorldObject const* unit, Spot const& spot) { return unit->GetExactDist(spot.x, spot.y, spot.z); }
 
+    enum class Mode
+    {
+        None,
+        FullStay,
+        HoldGround
+    };
+
+    struct SpotState
+    {
+        Mode mode = Mode::None;
+        Spot spot;                          // valid while mode is not None
+        uint32 lastCheckMs = 0;
+        uint32 stillSinceMs = 0;
+        BotState engine = BOT_STATE_NON_COMBAT; // at the last check
+        bool teleported = false;
+        // the master's last command, until the mode takes it
+        bool heard = false;
+        bool heardFiltered = false;         // "@tank stay" and the like: may not be meant for this bot
+        uint32 heardMs = 0;
+        Spot heardSpot;
+    };
+
+    std::mutex spotLock;
+    std::unordered_map<ObjectGuid, SpotState> spots; // by bot
+
     // Hold Ground applies: an own bot with the strategy and without "follow" (the stock "follow" whisper adds follow and leaves hold ground on).
     bool HoldsGround(Player* bot, PlayerbotAI* botAI) { return IsOwnMovementBot(bot, botAI) && !botAI->HasStrategy(FOLLOW_ACTION, BOT_STATE_NON_COMBAT); }
+
+    // The mode of an own bot, from its non-combat engine (Unbot and the stock shortcuts set both).
+    Mode ModeOf(PlayerbotAI* botAI)
+    {
+        if (botAI->HasStrategy(STAY_NAME, BOT_STATE_NON_COMBAT))
+            return Mode::FullStay;
+        if (botAI->HasStrategy(HOLD_NAME, BOT_STATE_NON_COMBAT) && !botAI->HasStrategy(FOLLOW_ACTION, BOT_STATE_NON_COMBAT))
+            return Mode::HoldGround;
+        return Mode::None;
+    }
+
+    // The bot's spot; false before the first check after its mode came on.
+    bool GetSpot(Player* bot, Spot& spot)
+    {
+        std::lock_guard<std::mutex> guard(spotLock);
+        auto it = spots.find(bot->GetGUID());
+        if (it == spots.end() || it->second.mode == Mode::None)
+            return false;
+        spot = it->second.spot;
+        return true;
+    }
+
+    // Out of combat the bot goes home only after standing still for a while; in combat at once.
+    bool MayGoHome(Player* bot)
+    {
+        if (bot->IsInCombat())
+            return true;
+        std::lock_guard<std::mutex> guard(spotLock);
+        auto it = spots.find(bot->GetGUID());
+        return it != spots.end() && it->second.stillSinceMs && getMSTimeDiff(it->second.stillSinceMs, getMSTime()) >= HOME_WAIT_MS;
+    }
 
     bool CanWalkNow(Player* bot)
     {
         return bot->IsAlive() && bot->IsInWorld() && !bot->IsInFlight() && !bot->GetVehicle() && !bot->GetTransport() && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL) && !bot->HasUnitState(UNIT_STATE_ROOT);
     }
+
+    // Ends the bot's movement for good: the core's movement order, not only its current step.
+    void Halt(Player* bot, PlayerbotAI* botAI)
+    {
+        if (!bot->IsAlive() || bot->IsInFlight() || bot->GetVehicle() || bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+            return;
+        bot->GetMotionMaster()->Clear();
+        bot->GetMotionMaster()->MoveIdle();
+        bot->StopMoving();
+        botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().Set(nullptr);
+    }
+
+    // Keeps the stock "stay" position and the spot equal on Full Stay. taken: the spot was taken at this check. engineChanged: a fight started or ended since the last one, when stock writes over the position. Returns true when someone else's position became the spot.
+    bool SyncStayPosition(Player* bot, PlayerbotAI* botAI, Spot& spot, bool taken, bool engineChanged)
+    {
+        PositionMap& positions = botAI->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get();
+        PositionInfo stay = positions[STAY_NAME];
+        bool const fishing = TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), FISHING_TOGGLE);
+        if (stay.isSet() && stay.mapId == bot->GetMapId() && (fishing || (!taken && !engineChanged)))
+        {
+            if (stay.x == spot.x && stay.y == spot.y && stay.z == spot.z)
+                return false;
+            spot = { stay.mapId, stay.x, stay.y, stay.z };
+            return true;
+        }
+        if (fishing)
+            return false;
+        stay.Set(spot.x, spot.y, spot.z, spot.mapId);
+        positions[STAY_NAME] = stay;
+        return false;
+    }
+
+    // Every SPOT_CHECK_MS on the bot's own update: takes, keeps, or drops its spot, and ends leftover movement.
+    void CheckSpot(Player* bot, PlayerbotAI* botAI)
+    {
+        uint32 const now = getMSTime();
+        {
+            std::lock_guard<std::mutex> guard(spotLock);
+            auto it = spots.find(bot->GetGUID());
+            if (it != spots.end() && it->second.lastCheckMs && getMSTimeDiff(it->second.lastCheckMs, now) < SPOT_CHECK_MS)
+                return;
+        }
+        if (bot->IsBeingTeleported())
+            return;
+        Mode const mode = IsOwnMovementBot(bot, botAI) ? ModeOf(botAI) : Mode::None;
+        BotState const engine = botAI->GetState();
+        Spot const here = SpotOf(bot);
+        bool const busy = bot->isMoving() || !bot->movespline->Finalized() || bot->IsNonMeleeSpellCast(false) || bot->GetLootGUID();
+
+        Spot spot;
+        bool taken = false;
+        bool commanded = false;
+        bool engineChanged = false;
+        {
+            std::lock_guard<std::mutex> guard(spotLock);
+            SpotState& state = spots[bot->GetGUID()];
+            state.lastCheckMs = now;
+            if (state.heard && getMSTimeDiff(state.heardMs, now) > HEARD_KEEP_MS)
+                state.heard = false;
+            if (mode == Mode::None)
+            {
+                state.mode = Mode::None;
+                state.teleported = false;
+                state.stillSinceMs = 0;
+                return;
+            }
+            // Dead: the spot waits (a released bot is teleported to its graveyard, and comes back to life at its corpse).
+            if (!bot->IsAlive())
+            {
+                state.mode = mode;
+                state.teleported = false;
+                state.engine = engine;
+                return;
+            }
+            bool const begins = state.mode == Mode::None;
+            engineChanged = state.engine != engine;
+            state.mode = mode;
+            state.engine = engine;
+            if (busy || begins)
+                state.stillSinceMs = now;
+            bool const still = getMSTimeDiff(state.stillSinceMs, now) >= HOME_WAIT_MS;
+            if (state.heard && (begins || !state.heardFiltered) && state.heardSpot.mapId == here.mapId)
+            {
+                state.spot = state.heardSpot;
+                taken = commanded = true;
+            }
+            else if (begins || state.teleported || bot->GetTransport() || state.spot.mapId != here.mapId || (still && DistanceFromSpot(bot, state.spot) > sPlayerbotAIConfig.ReactDistance))
+            {
+                state.spot = here;
+                taken = true;
+            }
+            state.heard = false;
+            state.teleported = false;
+            spot = state.spot;
+        }
+
+        if (mode == Mode::FullStay && SyncStayPosition(bot, botAI, spot, taken, engineChanged))
+        {
+            std::lock_guard<std::mutex> guard(spotLock);
+            spots[bot->GetGUID()].spot = spot;
+        }
+        if (commanded || bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+            Halt(bot, botAI);
+    }
+
+    // The master's Full Stay or Hold Ground command: stock "stay", or a strategy change that adds one of the modes (Unbot sends "nc +stay,-follow,-hold ground" and "co ..."). filtered: a "@..." prefix picks the bots.
+    bool IsSpotCommand(std::string msg, bool& filtered)
+    {
+        filtered = false;
+        std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        size_t start = msg.find_first_not_of(' ');
+        while (start != std::string::npos && msg[start] == '@')
+        {
+            filtered = true;
+            start = msg.find(' ', start);
+            if (start != std::string::npos)
+                start = msg.find_first_not_of(' ', start);
+        }
+        if (start == std::string::npos)
+            return false;
+        msg = msg.substr(start, msg.find_last_not_of(' ') - start + 1);
+        if (msg == STAY_NAME)
+            return true;
+        if (msg.rfind("nc ", 0) == 0 || msg.rfind("co ", 0) == 0)
+            return msg.find("+" + STAY_NAME) != std::string::npos || msg.find("+" + HOLD_NAME) != std::string::npos;
+        return false;
+    }
+
+    // Notes where the bot stands as its master gives the command; the bot's own update takes it.
+    void NoteCommand(Player* master, Player* bot, bool filtered)
+    {
+        if (!bot || bot == master || !bot->IsInWorld())
+            return;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI || botAI->GetMaster() != master || !IsOwnMovementBot(bot, botAI))
+            return;
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(spotLock);
+        SpotState& state = spots[bot->GetGUID()];
+        if (state.heardMs && getMSTimeDiff(state.heardMs, now) < HEARD_REPEAT_MS)
+            return;
+        state.heard = true;
+        state.heardFiltered = filtered;
+        state.heardMs = now;
+        state.heardSpot = SpotOf(bot);
+    }
+
+    // ---------------------------------------------------------------- Hold Ground
 
     class TofuHoldReturnTrigger : public Trigger
     {
@@ -166,7 +363,9 @@ namespace
         {
             if (!HoldsGround(bot, botAI) || !CanWalkNow(bot))
                 return false;
-            Spot const spot = CurrentSpot(bot);
+            Spot spot;
+            if (!GetSpot(bot, spot) || spot.mapId != bot->GetMapId() || !MayGoHome(bot))
+                return false;
             float const away = DistanceFromSpot(bot, spot);
             return bot->IsInCombat() ? away > LEASH + LEASH_SLACK : away > HOME_MARGIN;
         }
@@ -181,8 +380,8 @@ namespace
         {
             if (!HoldsGround(bot, botAI) || !CanWalkNow(bot))
                 return false;
-            Spot const spot = CurrentSpot(bot);
-            if (spot.mapId != bot->GetMapId())
+            Spot spot;
+            if (!GetSpot(bot, spot) || spot.mapId != bot->GetMapId())
                 return false;
             return MoveTo(spot.mapId, spot.x, spot.y, spot.z);
         }
@@ -203,7 +402,9 @@ namespace
             if (name == SUMMON || name == A_HOLD_RETURN)
                 return 1.0f;
 
-            Spot const spot = CurrentSpot(bot);
+            Spot spot;
+            if (!GetSpot(bot, spot))
+                return 1.0f;
             if (ReachTargetAction* reach = dynamic_cast<ReachTargetAction*>(action))
             {
                 Unit* target = reach->GetTarget();
@@ -255,6 +456,8 @@ namespace
             if (AI_MOVES.count(name) || MOVEMENT_SPELLS.count(name) || name == A_HOLD_RETURN)
                 return 0.0f;
             if (dynamic_cast<ReachTargetAction*>(action))
+                return 0.0f;
+            if (dynamic_cast<ReturnToStayPositionAction*>(action) && (!CanWalkNow(bot) || !MayGoHome(bot)))
                 return 0.0f;
             return 1.0f;
         }
@@ -490,7 +693,7 @@ public:
             RegisterIn<RogueAiObjectContext>();
             RegisterIn<ShamanAiObjectContext>();
             RegisterIn<WarlockAiObjectContext>();
-            LOG_INFO("module", "TofuBotsAdjustments: movement modes for own bots enabled (Follow with a reach check every {} s, Hold Ground with a {:.0f}-yard leash, Full Stay; random bots keep stock stay).", REACH_CHECK_MS / IN_MILLISECONDS, LEASH);
+            LOG_INFO("module", "TofuBotsAdjustments: movement modes for own bots enabled (Follow with a reach check every {} s, Hold Ground with a {:.0f}-yard leash, Full Stay; the spot is where the bot stood at the command; random bots keep stock stay).", REACH_CHECK_MS / IN_MILLISECONDS, LEASH);
         }
         if (enable)
             AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);
@@ -500,7 +703,62 @@ private:
     bool registered = false;
 };
 
+class TofuBotStances_PlayerScript : public PlayerScript
+{
+public:
+    TofuBotStances_PlayerScript() : PlayerScript("TofuBotStances_PlayerScript", { PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
+
+    void OnPlayerUpdate(Player* player, uint32 /*diff*/) override
+    {
+        if (!enable || !player || !player->IsInWorld())
+            return;
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
+            if (botAI->GetMaster() && botAI->GetMaster() != player)
+                CheckSpot(player, botAI);
+    }
+
+    void OnPlayerLogout(Player* player) override
+    {
+        if (!player)
+            return;
+        std::lock_guard<std::mutex> guard(spotLock);
+        spots.erase(player->GetGUID());
+    }
+
+    // A teleport (a summon) moves the spot along; one by a spell of the bot (Blink) does not. Never blocks it.
+    bool OnPlayerBeforeTeleport(Player* player, uint32 /*mapid*/, float /*x*/, float /*y*/, float /*z*/, float /*orientation*/, uint32 options, Unit* /*target*/) override
+    {
+        if (!enable || !player || (options & TELE_TO_SPELL))
+            return true;
+        std::lock_guard<std::mutex> guard(spotLock);
+        auto it = spots.find(player->GetGUID());
+        if (it != spots.end())
+            it->second.teleported = true;
+        return true;
+    }
+
+    // The commands are only noted, never blocked.
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
+    {
+        bool filtered = false;
+        if (enable && player && receiver && IsSpotCommand(msg, filtered))
+            NoteCommand(player, receiver, filtered);
+        return true;
+    }
+
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
+    {
+        bool filtered = false;
+        if (!enable || !player || !group || !IsSpotCommand(msg, filtered))
+            return true;
+        for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+            NoteCommand(player, itr->GetSource(), filtered);
+        return true;
+    }
+};
+
 void AddSC_tofubots_stances()
 {
+    new TofuBotStances_PlayerScript();
     new TofuBotStances_WorldScript();
 }
