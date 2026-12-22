@@ -171,6 +171,55 @@ namespace TofuBots::MountPick
         return mounts;
     }
 
+    Speeds SpeedsOf(uint32 spellId, uint32 ridingSkill)
+    {
+        Speeds speeds;
+        if (spellId == SPELL_RANDOM_MOUNT || spellId == SPELL_RANDOM_GROUND_MOUNT)
+            return speeds;
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (!info || info->IsPassive() || !info->HasAura(SPELL_AURA_MOUNTED))
+            return speeds;
+        if (PlayerbotSpellRepository::Instance().GetRequiredRidingSkill(info) > ridingSkill)
+            return speeds;
+
+        int32 const flightBySkill = ridingSkill >= RIDING_ARTISAN ? 280 : (ridingSkill >= RIDING_EXPERT ? 150 : 0);
+        if (InList(SCALING_FLYER_BASES, spellId))
+        {
+            speeds.flight = flightBySkill;
+            if (!InList(SCALING_FLYING_ONLY_BASES, spellId))
+                speeds.ground = ridingSkill >= RIDING_JOURNEYMAN ? 100 : 60;
+            return speeds;
+        }
+        if (IsRetailFlyer(spellId))
+        {
+            speeds.flight = flightBySkill;
+            return speeds;
+        }
+        speeds.flight = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED);
+        if (speeds.flight <= 0)
+            speeds.ground = AuraSpeed(info, SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED);
+        return speeds;
+    }
+
+    Speeds OwnedSpeeds(Player* bot)
+    {
+        Speeds best;
+        uint32 const ridingSkill = bot->GetPureSkillValue(SKILL_RIDING);
+        for (auto const& [spellId, playerSpell] : bot->GetSpellMap())
+        {
+            if (!playerSpell || playerSpell->State == PLAYERSPELL_REMOVED || !playerSpell->Active)
+                continue;
+            Speeds const speeds = SpeedsOf(spellId, ridingSkill);
+            best.ground = std::max(best.ground, speeds.ground);
+            best.flight = std::max(best.flight, speeds.flight);
+        }
+        if (bot->HasActiveSpell(SPELL_SWIFT_FLIGHT_FORM))
+            best.flight = std::max(best.flight, SWIFT_FLIGHT_FORM_SPEED);
+        else if (bot->HasActiveSpell(SPELL_FLIGHT_FORM))
+            best.flight = std::max(best.flight, FLIGHT_FORM_SPEED);
+        return best;
+    }
+
     uint32 TravelFormOf(Player* bot)
     {
         SpellInfo const* info = nullptr;

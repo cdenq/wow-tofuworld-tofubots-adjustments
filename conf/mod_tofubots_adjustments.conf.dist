@@ -526,6 +526,28 @@ TofuBotsAdjustments.Tools.SearchRange = 1500
 
 
 ################################################################################
+# Riding and mounts
+#
+# Whisper or party chat "train riding" to a player's own bot: it learns the riding ranks up to its master's riding skill, and Cold Weather Flying when he has it, at the nearest riding trainer on its map, walking there. "buy mount": it checks that it knows a mount for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%) and buys and learns the cheapest vendor mount of each kind it lacks. Both pay with the bot's own gold, do what the gold covers, and say what is missing. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
+################################################################################
+
+#
+#    TofuBotsAdjustments.RideShop.Enable
+#        Description: The train riding and buy mount commands for own bots.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+TofuBotsAdjustments.RideShop.Enable = 0
+
+#
+#    TofuBotsAdjustments.RideShop.SearchRange
+#        Description: Yards from the bot to the farthest riding trainer or mount vendor it walks to, on its own map (at least 50).
+#        Default:     1500
+
+TofuBotsAdjustments.RideShop.SearchRange = 1500
+
+
+################################################################################
 # Profession training
 #
 # Whisper or party chat "train <profession>" (alchemy, blacksmithing, enchanting, engineering, inscription, jewelcrafting, leatherworking, tailoring, cooking, first aid) to a player's own bot that is in his guild and at the guild hub (mod-autonomous-altbots' AutonomousAltBots.Hub.Map, X, Y, Z, and Radius). The bot plans the cheapest path from its skill to the profession's target (the skill its profession bonus needs: Alchemy 435, Blacksmithing 400, Enchanting 400, Engineering 410, Inscription 400, Jewelcrafting 375, Leatherworking 400, Tailoring 420, Cooking 350, First Aid 400) using what is in its bags and the guild bank tabs below, takes only the items and gold the plan needs, trains only the ranks and recipes the plan uses (and the bonus recipes), buys at the hub vendors, crafts at the hub stations, and puts back what it made, what it did not use, and the unused gold. "train stop" stops it. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the command.

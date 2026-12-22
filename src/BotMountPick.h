@@ -45,6 +45,19 @@ namespace TofuBots::MountPick
 
     Mounts ChooseMounts(Player* bot);
 
+    // Percent speed bonuses wherever the mount works, 0 for none. A flying mount has no ground speed here: it does not count as a ground mount.
+    struct Speeds
+    {
+        int32 ground = 0;
+        int32 flight = 0;
+    };
+
+    // What a mount spell gives a rider with this riding skill (both 0 when the spell is no mount or needs more skill).
+    Speeds SpeedsOf(uint32 spellId, uint32 ridingSkill);
+
+    // The fastest ground mount and the fastest flyer (a druid's flight form included) among the spells the bot knows, wherever it stands.
+    Speeds OwnedSpeeds(Player* bot);
+
     // Stops the bot and casts the mount or form instantly.
     SpellCastResult CastMount(Player* bot, uint32 spellId);
 
