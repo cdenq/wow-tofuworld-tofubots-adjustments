@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): "harvest" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
- * The bot gathers every herb, ore node, and skinnable corpse within Harvest.Range yards of itself that it has the skill and the tool for (stock playerbots' LootObject rules: Herbalism, Mining with a pick, Skinning with a knife), nearest first, then goes back to what it did before. It uses stock playerbots' loot list and its "loot", "move to loot", and "open loot" actions, so gathering, looting, and storing work as for any bot. It trains nothing.
+ * The bot gathers every herb, ore node, and skinnable corpse within Harvest.Range yards of itself that it has the skill and the tool for (stock playerbots' LootObject rules: Herbalism, Mining with a pick, Skinning with a knife), nearest first. It uses stock playerbots' loot list and its "loot", "move to loot", and "open loot" actions, so gathering, looting, and storing work as for any bot. It trains nothing. It is an override of its stance and movement mode (BotTools.h): "stop profession", any movement command of the master, or another profession job ends it, and a Full Stay or Hold Ground bot walks back to its spot afterwards. Unbot calls it Gather.
  *
  * No playerbots file is edited: the strategy "tofu harvest" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Harvest.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
@@ -36,6 +36,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotTools.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
@@ -134,7 +135,7 @@ namespace
 
         bool IsActive() override
         {
-            return bot && !bot->IsInCombat() && HasJob(bot->GetGUID());
+            return bot && !TofuBots::Tools::Fighting(bot) && HasJob(bot->GetGUID());
         }
     };
 
@@ -168,15 +169,16 @@ namespace
 
             if (!targets)
             {
-                botAI->TellMaster("Nothing here I can harvest.");
+                botAI->TellMaster("Nothing to gather nearby.");
                 return true;
             }
+            TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Harvest);
             HarvestJob job;
             job.startMs = getMSTime();
             job.timeoutMs = JOB_BASE_MS + targets * JOB_PER_TARGET_MS;
             job.targets = targets;
             SetJob(bot->GetGUID(), job);
-            TofuBotReport::Say(bot, "Harvesting", std::to_string(targets) + (targets == 1 ? " node or corpse" : " nodes and corpses"));
+            TofuBotReport::Say(bot, "Gathering", std::to_string(targets) + (targets == 1 ? " node or corpse" : " nodes and corpses"));
             return true;
         }
     };
@@ -220,7 +222,7 @@ namespace
             else if (getMSTimeDiff(job.idleSinceMs, getMSTime()) > IDLE_END_MS)
             {
                 DropJob(bot->GetGUID());
-                botAI->TellMaster("Done harvesting.");
+                botAI->TellMaster("Done gathering.");
                 return true;
             }
             SetJob(bot->GetGUID(), job);
@@ -310,6 +312,14 @@ public:
         registered = true;
         if (!settings.enable)
             return;
+
+        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Harvest, { [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/) -> std::optional<TofuBots::Tools::Stopped>
+        {
+            if (!HasJob(bot->GetGUID()))
+                return std::nullopt;
+            DropJob(bot->GetGUID());
+            return TofuBots::Tools::Stopped{ "gathering", "" };
+        } });
 
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();

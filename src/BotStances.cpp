@@ -5,7 +5,7 @@
  *  - Follow (stock "follow") plus a reach check: strategy "tofu follow reach" (non-combat engine, on every bot through playerbots' NonCombatStrategies; acts only on own bots that follow). Every 2 s, while the bot is out of combat, follows, and is more than 15 yards from its master, it asks the path finder for a walkable path to him; master on another map, or no path (twice in a row), makes it unreachable: the bot stops, whispers once "I can't reach you from here, so I'm staying put. Summon me or come back.", and stock "follow" is 0 until a later check finds a path again (then it follows on its own and may whisper again the next time). Not checked while either is on a taxi, a transport, or a vehicle, while the master flies, or while the bot can fly.
  *  - Hold Ground (new strategy "hold ground", both engines; off while the bot also has "follow", which the stock "follow" whisper adds): it holds its spot (The spot, below). Within LEASH yards of the spot it moves as stock lets it (steps up to melee, backs off to cast or shoot, dodges, walks to heal). Trigger "tofu hold ground return" walks it back: out of combat once it has stood still for HOME_WAIT_MS more than 2 yards off its spot (so a harvest or shopping job is not called back between two steps), in combat when it is more than LEASH + LEASH_SLACK yards off. Multiplier "tofu hold ground": no fleeing and no stock follow; no reach (melee, spell, heal, pull) or movement spell toward a target farther than LEASH plus that reach from the spot; past LEASH + LEASH_SLACK none of the bot's own movement (AI_MOVES), only the return. Attacks, loot, commands, and job actions are not touched.
  *  - Full Stay (the stock name "stay", so Unbot's "co +stay" and "nc +stay" and the fishing loop keep working): the stock strategy plus multiplier "tofu full stay": for an own bot, the bot's own movement (AI_MOVES: fleeing, dodging, backing off, going behind, formation and random moves, walking to loot, stock follow, the dailies spread walk and the gathering pull), every reach (ReachTargetAction), and the movement spells (Charge, Intercept, Intervene, Feral Charge, Shadowstep, Blink, Disengage) are 0. Attacks still run, so it fights what is in reach or range, and it turns to face its target ("set facing"). Stock "move to position" (the walk back to the stay spot, which the fishing loop uses after its vendor trip) still runs, so a bot knocked off its spot returns to it (out of combat after the same HOME_WAIT_MS). Summon, commands, and the Tofu job actions still move it.
- *  - The spot (Hold Ground and Full Stay, one per bot, in memory; Chris, 2026-12-21): where the bot stood when its master gave the command ("stay", or "nc" or "co" with "+stay" or "+hold ground", in a whisper, party, or raid chat; giving it again takes the spot again). It is also taken where the bot stands when a mode comes on without a heard command (a login, a feature), after a teleport while alive (a summon), after a map change, while on a boat or zeppelin, and when the bot stands still farther than playerbots' ReactDistance from it. Full Stay keeps the stock "stay" position equal to it, because stock overwrites that position when a fight starts and clears it when the fight ends; a "stay" position someone else sets (summon, the fishing loop) becomes the spot.
+ *  - The spot (Hold Ground and Full Stay, one per bot, in memory; Chris, 2026-12-21): where the bot stood when its master gave the command ("stay", or "nc" or "co" with "+stay" or "+hold ground", in a whisper, party, or raid chat; giving it again takes the spot again). It is also taken where the bot stands when a mode comes on without a heard command (a login, a feature), after a teleport while alive (a summon), after a map change, while on a boat or zeppelin, and when the bot stands still farther than playerbots' ReactDistance from it and is not on a profession job (BotTools.h). Full Stay keeps the stock "stay" position equal to it, because stock overwrites that position when a fight starts and clears it when the fight ends; a "stay" position someone else sets (summon, the fishing loop) becomes the spot.
  *  - Leftover movement: taking "follow" away does not end the core follow (MoveFollow) that the single formation started, and stock "stay" only stops the current step, so while a mode is on every core follow is cleared (every SPOT_CHECK_MS), and the command itself clears any movement.
  * Random bots and selfbots keep stock stay and follow. No playerbots file is edited: the strategy contexts are added to the ten class registries on the first world tick ("stay" replaces the stock creator).
  */
@@ -50,6 +50,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotToggles.h"
+#include "BotTools.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -77,7 +78,7 @@ namespace
     std::string const T_REACH = "tofu follow reach";
     std::string const A_REACH_STOP = "tofu follow reach stop";
 
-    std::string const SUMMON = "summon";       // stock Summon to Me (a MovementAction)
+    std::string const SUMMON = "summon";       // stock Summon (a MovementAction)
     std::string const FOLLOW_ACTION = "follow"; // stock: walks the bot to its formation spot
 
     std::set<std::string> const MOVEMENT_SPELLS = { "charge", "intercept", "intervene", "feral charge - bear", "feral charge - cat", "shadowstep", "blink", "disengage" };
@@ -292,7 +293,7 @@ namespace
                 state.spot = state.heardSpot;
                 taken = commanded = true;
             }
-            else if (begins || state.teleported || bot->GetTransport() || state.spot.mapId != here.mapId || (still && DistanceFromSpot(bot, state.spot) > sPlayerbotAIConfig.ReactDistance))
+            else if (begins || state.teleported || bot->GetTransport() || state.spot.mapId != here.mapId || (still && !TofuBots::Tools::Working(bot) && DistanceFromSpot(bot, state.spot) > sPlayerbotAIConfig.ReactDistance))
             {
                 state.spot = here;
                 taken = true;
@@ -674,6 +675,14 @@ bool TofuBots::Stances::MayWalkTo(Player* bot, PlayerbotAI* botAI, WorldObject c
     if (!enable || ModeOf(botAI) != Mode::HoldGround || !GetSpot(bot, spot))
         return true;
     return target->GetMapId() == spot.mapId && DistanceFromSpot(target, spot) <= LEASH + reach;
+}
+
+void TofuBots::Stances::SpotMoved(Player* bot)
+{
+    std::lock_guard<std::mutex> guard(spotLock);
+    auto it = spots.find(bot->GetGUID());
+    if (it != spots.end())
+        it->second.teleported = true;
 }
 
 class TofuBotStances_WorldScript : public WorldScript

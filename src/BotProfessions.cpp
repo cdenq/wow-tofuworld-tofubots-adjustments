@@ -2,10 +2,12 @@
  * mod-tofubots-adjustments (Tofu Worldview): "train <profession>" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
  * At the GM Island guild hub (the hub point and radius of mod-autonomous-altbots' AutonomousAltBots.Hub.* keys), the bot levels one crafting profession from its skill to that profession's target (TARGETS: the skill its profession bonus needs, and the Cooking and Jewelcrafting dailies), as a player would, in a hands-off loop that keeps going until the target:
+ *  0. It gets the tools of the profession first (TofuBots::Tools, BotTools.h: bags, own bank, guild bank, then a vendor) and stops when it cannot.
  *  1. It reads its bags and the guild bank tabs in Professions.GuildBankTabs (1 and 2) and plans the cheapest path: at each skill it picks the recipe with the lowest gold cost per expected skill point, counting reagents in its bags or those tabs as free (ties go to fewer casts, then to the recipe whose scarcest reagent is most plentiful there), vendor reagents at the hub vendors' price, intermediates as recipes of their own, and dust, essences, shards, gems, and pigments from disenchanting, prospecting, or milling items in those tabs (expected yields from the loot tables). It trains only the ranks and recipes the path uses, plus the profession's bonus recipes (BONUS). It learns recipes from hub trainers; only when no trainer or known recipe can raise the skill at all does it learn one from a recipe item (pattern, plan, manual, formula, design) in its bags or those tabs, the one that stays useful longest. It never buys recipes from vendors. Skill gain: the live SkillGain.Crafting points per skill-up, and the SkillChance bands as the four-band core patch 0002 uses them (Orange and Yellow below the yellow-gray midpoint, Green from it to gray, Grey at gray).
  *  2. It walks to a guild vault and takes exactly the planned items and the gold the plan costs beyond what it carries, then to the vendors, trainers, and crafting stations of the hub (forge, anvil, and the other spell focus objects), and crafts. Enchanting enchants its own equipped gear (overwriting enchants). After each plan it deposits back into those tabs everything it crafted, what is left of what it withdrew, and the unused part of the gold it withdrew (it keeps its own gold and its tools), then plans again.
- *  3. When nothing can be made, it names what to bring for the next stretch (Planner::ShoppingList: the recipe needing the fewest missing items per skill point) and waits; when the gold is short (its own plus the guild bank's), it names the shortfall and waits. A wait ends when its bags or gold change (a trade) or every MATERIAL_RECHECK_MS (the tabs). Each line is said once.
- *  4. It stops, saying why, only on 'train stop', a follow command from its master, a rank its level cannot train, no hub trainer for the next rank, MAX_STUCK plans in a row that raised nothing, or the target. Leaving the hub pauses it; a relog or restart picks it up again (toggle TOGGLE, value the profession).
+ *  3. On a snag it walks to the nearest guild vault of the hub, waits there, and says once what it needs: when nothing can be made, what to bring for the next stretch (Planner::ShoppingList: the recipe needing the fewest missing items per skill point) or a recipe it could learn; when the gold is short (its own plus the guild bank's), the shortfall. The wait ends when its bags or gold change (a trade) or every MATERIAL_RECHECK_MS (the tabs).
+ *  4. It stops by itself, saying why, only for a tool it cannot get, a rank its level cannot train, no hub trainer for the next rank, MAX_STUCK plans in a row that raised nothing, or the target. "train stop", "stop profession", any movement command of its master, or another profession job ends it too (BotTools.cpp; it leaves guild bank items in its bags then). Leaving the hub pauses it (it follows its master again meanwhile); a relog or restart picks it up again (toggle TOGGLE, value the profession).
+ * It is an override of the bot's stance and movement mode (BotTools.h): while it runs the bot does not follow or fight on its own, and afterwards it follows, or walks back to its Full Stay or Hold Ground spot.
  * Every line it says and each step goes to Server.log as "TofuBotsAdjustments: train <bot>: <text>".
  *
  * Guild bank reads and moves run on the world thread (the queue below), as mod-autonomous-altbots' multibox does. No playerbots file is edited: the strategy "tofu professions" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Professions.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
@@ -17,7 +19,6 @@
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameObject.h"
-#include "Group.h"
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "Item.h"
@@ -59,6 +60,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotToggles.h"
+#include "BotTools.h"
 #include "BotRiding.h"
 #include "MoveSpline.h"
 #include "TofuBotReport.h"
@@ -100,9 +102,9 @@ namespace
     constexpr uint32 LOOP_CHECK_MS = 5 * IN_MILLISECONDS;          // waiting or away from the hub: how often it looks again
     constexpr uint32 MATERIAL_RECHECK_MS = 30 * IN_MILLISECONDS;   // waiting: how often it reads the tabs again
     constexpr uint32 BANK_REFUSED_MS = 5 * MINUTE * IN_MILLISECONDS; // after the guild bank refused gold, its gold does not count this long
-    constexpr uint32 FOLLOW_WINDOW_MS = 10 * IN_MILLISECONDS;      // a follow command from the master counts this long
     constexpr uint32 MAX_STUCK = 3;                                // plans in a row that raised nothing before it stops
     constexpr uint32 BANK_WAIT_MS = 10 * IN_MILLISECONDS;
+    constexpr uint32 VAULT_WALK_MS = 60 * IN_MILLISECONDS;         // waiting: at most this long on the way to the vault
     constexpr uint32 IDLE_CAST_MS = 400;         // after a cast ends, before the next (loot arrives)
     constexpr uint32 CAST_RETRY_MS = 1500;       // extra wait per cast in a row that would not start
     constexpr uint32 MAX_CAST_FAILS = 3;         // casts in a row that would not start before it gives up on that step
@@ -1659,7 +1661,7 @@ namespace
 
     // ---------------------------------------------------------------- jobs
 
-    // The loop: Snapshot (ask the world thread for the tabs) -> WaitSnapshot -> plan -> ToVaultTake/WaitTake (planned items and gold) -> Buying -> Steps (ranks, recipes, processing, crafts) -> ToVaultGive/WaitGive (made items, leftovers, unused gold) -> Snapshot again. When nothing can be made, or the gold is short, it says what it needs once and goes to Waiting, which plans again when its bags or gold change or every MATERIAL_RECHECK_MS (the tabs).
+    // The loop: Snapshot (ask the world thread for the tabs) -> WaitSnapshot -> plan -> ToVaultTake/WaitTake (planned items and gold) -> Buying -> Steps (ranks, recipes, processing, crafts) -> ToVaultGive/WaitGive (made items, leftovers, unused gold) -> Snapshot again. When nothing can be made, or the gold is short, it says what it needs once and goes to Waiting: it walks to the vault, stands there, and plans again when its bags or gold change or every MATERIAL_RECHECK_MS (the tabs).
     enum class Phase : uint8
     {
         Snapshot,
@@ -1689,6 +1691,8 @@ namespace
         bool announced = false;              // the "Training ... from ... to ..." line was said
         bool fromWait = false;               // the plan being made follows a wait (say the plan line again)
         bool paused = false;                 // away from the hub
+        bool toolsReady = false;             // its tools were checked since the job began
+        bool atVault = false;                // Waiting: it reached the vault (or gave up walking there)
         bool ending = false;                 // the deposit under way is the last one (then Done)
         Plan plan;
         size_t step = 0;
@@ -1708,7 +1712,6 @@ namespace
 
     std::mutex jobLock;
     std::unordered_map<ObjectGuid, TrainJob> jobs;
-    std::unordered_map<ObjectGuid, uint32> followAsked; // master's follow commands to a training bot (under jobLock)
 
     bool HasJob(ObjectGuid guid)
     {
@@ -1736,28 +1739,10 @@ namespace
         {
             std::lock_guard<std::mutex> guard(jobLock);
             jobs.erase(guid);
-            followAsked.erase(guid);
         }
         std::lock_guard<std::mutex> guard(bankLock);
         bankQueue.erase(guid);
         bankResults.erase(guid);
-    }
-
-    void NoteFollow(ObjectGuid guid)
-    {
-        std::lock_guard<std::mutex> guard(jobLock);
-        followAsked[guid] = getMSTime();
-    }
-
-    bool TakeFollow(ObjectGuid guid)
-    {
-        std::lock_guard<std::mutex> guard(jobLock);
-        auto itr = followAsked.find(guid);
-        if (itr == followAsked.end())
-            return false;
-        bool const recent = getMSTimeDiff(itr->second, getMSTime()) <= FOLLOW_WINDOW_MS;
-        followAsked.erase(itr);
-        return recent;
     }
 
     bool TrainingOn(Player* bot)
@@ -1869,6 +1854,21 @@ namespace
         return job;
     }
 
+    // TofuBots::Tools: ends training at once (no walk to the vault); nothing when it is not training.
+    std::optional<TofuBots::Tools::Stopped> StopTraining(Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/)
+    {
+        uint32 const low = bot->GetGUID().GetCounter();
+        std::optional<TrainJob> const job = GetJob(bot->GetGUID());
+        if (!job && !TrainingOn(bot))
+            return std::nullopt;
+        Profession const* profession = job ? job->profession : FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE));
+        TofuBots::Toggles::Set(low, TOGGLE, false);
+        DropJob(bot->GetGUID());
+        TofuBots::Tools::Stopped const stopped{ "training" + (profession ? " " + SkillName(profession->skill) : std::string()), job && (!job->withdrawn.empty() || job->goldWithdrawn) ? "guild bank items still in its bags" : "" };
+        TrainLog(bot, TofuBotReport::Text("Stopped " + stopped.what, stopped.detail));
+        return stopped;
+    }
+
     // ---------------------------------------------------------------- trigger and actions
 
     class TofuTrainJobTrigger : public Trigger
@@ -1876,15 +1876,15 @@ namespace
     public:
         TofuTrainJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, JOB) {}
 
-        // Out of combat, alive: every tick while it works; every LOOP_CHECK_MS while it waits or is away from the hub; and to pick training up again after a relog (the toggle is on, no job in memory).
+        // Out of combat, alive: every tick while it works or walks to the vault; every LOOP_CHECK_MS while it waits there or is away from the hub; and to pick training up again after a relog (the toggle is on, no job in memory).
         bool IsActive() override
         {
-            if (!bot || !bot->IsAlive() || bot->IsInCombat())
+            if (!bot || !bot->IsAlive() || TofuBots::Tools::Fighting(bot))
                 return false;
             std::optional<TrainJob> job = GetJob(bot->GetGUID());
             if (!job)
                 return TrainingOn(bot) && IsTrainBot(bot, botAI);
-            if (job->phase == Phase::Waiting || job->paused)
+            if ((job->phase == Phase::Waiting && job->atVault) || job->paused)
                 return getMSTimeDiff(job->checkMs, getMSTime()) >= LOOP_CHECK_MS;
             return true;
         }
@@ -1904,16 +1904,13 @@ namespace
             uint32 const low = bot->GetGUID().GetCounter();
             if (param == "stop")
             {
-                std::optional<TrainJob> job = GetJob(bot->GetGUID());
-                if (job || TrainingOn(bot))
+                if (std::optional<TofuBots::Tools::Stopped> const stopped = StopTraining(bot, botAI, true))
                 {
-                    Profession const* profession = job ? job->profession : FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE));
-                    TofuBots::Toggles::Set(low, TOGGLE, false);
-                    DropJob(bot->GetGUID());
-                    TrainSay(bot, botAI, "Stopped training" + (profession ? " " + SkillName(profession->skill) : std::string()), job && (!job->withdrawn.empty() || job->goldWithdrawn) ? "guild bank items still in its bags" : "");
+                    TofuBots::Tools::DropTrip(bot);
+                    TofuBotReport::Say(bot, "Stopped " + stopped->what, stopped->detail);
                 }
                 else
-                    botAI->TellMaster("I am not training.");
+                    botAI->TellMaster("Not training.");
                 return true;
             }
             Profession const* profession = FindProfession(param);
@@ -1951,6 +1948,7 @@ namespace
                 return true;
             }
 
+            TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Training);
             TofuBots::Toggles::SetValue(low, TOGGLE, profession->name);
             SetJob(bot->GetGUID(), NewJob(bot, profession));
             TrainSay(bot, botAI, "Training " + SkillName(profession->skill) + " to " + std::to_string(profession->target) + ": I will use what is in my bags and guild bank tabs " + TabsText() + ", ask you for what is missing and wait for it, and tell you if anything stops me.");
@@ -1990,8 +1988,20 @@ namespace
             }
             TrainJob job = *found;
 
-            if (TakeFollow(guid))
-                return Quit(job, "following you");
+            // A trip for its tools runs (BotTools.cpp).
+            if (TofuBots::Tools::Fetching(bot))
+                return false;
+            if (!job.toolsReady && AtHub(bot))
+            {
+                std::string why;
+                TofuBots::Tools::ToolState const state = TofuBots::Tools::Need(bot, job.profession->skill, why);
+                if (state == TofuBots::Tools::ToolState::Fetching)
+                    return true;
+                if (state == TofuBots::Tools::ToolState::Missing)
+                    return End(job, "missing " + why);
+                job.toolsReady = true;
+                SetJob(guid, job);
+            }
 
             uint32 const now = getMSTime();
             if (!AtHub(bot))
@@ -2285,6 +2295,12 @@ namespace
                 }
                 case Phase::Waiting:
                 {
+                    if (!job.atVault)
+                    {
+                        Spot const* vault = NearestOf(bot, idx.vaults);
+                        job.atVault = !vault || WalkTo(vault->x, vault->y, vault->z, ARRIVE_DISTANCE) || getMSTimeDiff(job.phaseMs, getMSTime()) > VAULT_WALK_MS;
+                        return true;
+                    }
                     // Plan again when the bags or the gold changed (a trade, loot) or every MATERIAL_RECHECK_MS (the tabs).
                     job.checkMs = getMSTime();
                     if (BagSignature(bot) != job.bagSig || bot->GetMoney() != job.moneyAt || getMSTimeDiff(job.phaseMs, job.checkMs) >= MATERIAL_RECHECK_MS)
@@ -2636,6 +2652,7 @@ namespace
             }
             job.stuck = 0;
             job.phase = Phase::Waiting;
+            job.atVault = false;
             job.phaseMs = getMSTime();
             job.checkMs = job.phaseMs;
             job.bagSig = BagSignature(bot);
@@ -2668,15 +2685,6 @@ namespace
             if (!HasThingsToGive(job))
                 return Done(job, "");
             job.phase = Phase::ToVaultGive;
-            return true;
-        }
-
-        // A follow command: stop at once (no walk to the vault).
-        bool Quit(TrainJob& job, std::string const& reason)
-        {
-            TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), TOGGLE, false);
-            DropJob(bot->GetGUID());
-            TrainSay(bot, botAI, "Stopped training " + Name(job), reason + (HasThingsToGive(job) ? "; guild bank items and crafts still in its bags" : ""));
             return true;
         }
 
@@ -2796,10 +2804,18 @@ public:
         AppendAll();
         appended = true;
         std::call_once(indexOnce, BuildIndex);
+        // Away from the hub it is paused and follows its master.
+        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Training, { [](Player* bot)
+        {
+            if (!TrainingOn(bot))
+                return HasJob(bot->GetGUID()); // ending: it puts its things back
+            std::optional<TrainJob> const job = GetJob(bot->GetGUID());
+            return job && !job->paused;
+        }, StopTraining });
         std::string tabs;
         for (uint8 tab : settings.tabs)
             tabs += (tabs.empty() ? "" : ",") + std::to_string(tab + 1);
-        LOG_INFO("module", "TofuBotsAdjustments: profession training enabled (train <profession> at the hub as a hands-off loop: guild bank tabs {}, asks for missing materials and gold and waits).", tabs);
+        LOG_INFO("module", "TofuBotsAdjustments: profession training enabled (train <profession> at the hub as a hands-off loop: guild bank tabs {}, waits at a guild vault and asks for missing materials and gold; any movement command ends it).", tabs);
     }
 
 private:
@@ -2813,64 +2829,16 @@ private:
     bool appended = false;
 };
 
-namespace
-{
-    // A follow command from the master: stock "follow" (with an optional role prefix), or a strategy change that adds follow or removes stay (Unbot's Follow sends "nc +follow,-stay" and "co -stay"). Same rule as fish train.
-    bool IsFollowCommand(std::string msg)
-    {
-        std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        while (!msg.empty() && msg[0] == '@')
-        {
-            size_t const space = msg.find(' ');
-            if (space == std::string::npos)
-                return false;
-            msg = msg.substr(space + 1);
-        }
-        size_t const first = msg.find_first_not_of(' ');
-        if (first == std::string::npos)
-            return false;
-        msg = msg.substr(first);
-        if (msg == "follow" || msg.rfind("follow ", 0) == 0)
-            return true;
-        if (msg.rfind("nc ", 0) == 0 || msg.rfind("co ", 0) == 0)
-            return msg.find("+follow") != std::string::npos || msg.find("-stay") != std::string::npos;
-        return false;
-    }
-
-    void NoteFollowIfTraining(Player* target)
-    {
-        if (target && HasJob(target->GetGUID()))
-            NoteFollow(target->GetGUID());
-    }
-}
-
 class TofuBotProfessions_PlayerScript : public PlayerScript
 {
 public:
-    TofuBotProfessions_PlayerScript() : PlayerScript("TofuBotProfessions_PlayerScript", { PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
+    TofuBotProfessions_PlayerScript() : PlayerScript("TofuBotProfessions_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
 
     // The job goes; the toggle stays, so training picks up again after the relog.
     void OnPlayerLogout(Player* player) override
     {
         if (player)
             DropJob(player->GetGUID());
-    }
-
-    // Follow commands to a training bot end training (noted here, acted on by the bot's loop). Never blocks the message.
-    bool OnPlayerCanUseChat(Player* /*player*/, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
-    {
-        if (settings.enable && receiver && IsFollowCommand(msg))
-            NoteFollowIfTraining(receiver);
-        return true;
-    }
-
-    bool OnPlayerCanUseChat(Player* /*player*/, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
-    {
-        if (!settings.enable || !group || !IsFollowCommand(msg))
-            return true;
-        for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
-            NoteFollowIfTraining(itr->GetSource());
-        return true;
     }
 };
 

@@ -29,6 +29,7 @@ void AddSC_tofubots_stances();
 void AddSC_tofubots_mark_tag();
 void AddSC_tofubots_flights();
 void AddSC_tofubots_resets();
+void AddSC_tofubots_orders();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -59,4 +60,5 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_mark_tag();
     AddSC_tofubots_flights();
     AddSC_tofubots_resets();
+    AddSC_tofubots_orders();
 }

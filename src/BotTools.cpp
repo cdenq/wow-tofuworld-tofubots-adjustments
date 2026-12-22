@@ -1,16 +1,28 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): "buy tools" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
+ * mod-tofubots-adjustments (Tofu Worldview): the shared part of the profession jobs of a player's own bots (altbots, class bots, autonomous alts while grouped with him), and "buy tools" and "stop profession". Interface: BotTools.h.
  *
- * The bot looks at its professions, finds the tools it lacks (bags or equipped, by the core's totem category test where the tool has one, so a Gnomish Army Knife counts), checks it has the gold for all of them, then walks to the nearest vendor on its map that sells one of them for gold with unlimited stock and is not hostile to its faction, buys every missing tool that vendor sells, and goes on to the next vendor for the rest. It says what it bought, "I need <gold> more to buy <tools>." when short (the shape of the training shortfall line), and "I could not buy <tool>: <reason>." for each failure.
+ * Profession jobs as overrides (Chris, 2026-12-22): train <profession> (BotProfessions.cpp), fish (BotFishing.cpp), harvest (BotHarvest.cpp), train riding and buy mount (BotRideShop.cpp), and the tool trip below register here. While one runs, the multiplier "tofu profession work" keeps the bot from following, staying, or going back to its spot, and, out of combat, from starting or joining fights, casting, eating, or looting on its own; its strategies are not touched, so when the job ends its own stance and movement mode go on by themselves. A bot attacked itself defends as usual, and the master's attack commands run. A Full Stay or Hold Ground bot walks back to where it stood when the job began ("tofu work return"); that spot is in memory, so after a relog it is where the bot logged in. One job runs at a time: a new one ends the others.
+ * Ending one: "stop profession", or any movement command of the master (summon, follow, stay, hold ground: TofuBots::Orders::IsMoveCommand), noted in the chat hooks and acted on by the bot's own update, also in combat. After a movement command it does not walk back.
  *
- * Vendor spawns are read once from the loaded creature data (non-instanced maps only). No playerbots file is edited: the strategy "tofu tools" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Tools.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
+ * Tools: for one skill, or for "buy tools" the gathering tools (skinning knife, mining pick, fishing pole, each for a skill it has). Order: bags and equipped (the core's totem category test where the tool has one, so a Gnomish Army Knife counts); its own bank, taken directly, no banker needed; the guild bank, every tab its rank may take from, at the nearest guild vault; then vendors: the nearest on its map that sells one for gold with unlimited stock and is not hostile, and on to the next for the rest. Gold it lacks for the vendor comes from the guild bank when it may take it. Enchanting and Engineering also take a rod or an engineer's tool from the banks when there is one; the training plan makes them otherwise.
+ *
+ * Vendor and guild vault spawns are read once from the loaded spawn data (non-instanced maps only). Guild bank reads and moves run on the world thread. No playerbots file is edited: the strategy "tofu tools" is registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick; TofuBotsAdjustments.Tools.Enable turns only "buy tools" on or off.
  */
+
+#include "BotTools.h"
 
 #include "Config.h"
 #include "Creature.h"
+#include "DatabaseEnv.h"
 #include "DBCStores.h"
+#include "GameObject.h"
+#include "Group.h"
+#include "Guild.h"
+#include "GuildMgr.h"
 #include "Item.h"
 #include "Log.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -19,14 +31,20 @@
 #include "WorldSession.h"
 
 #include "Action.h"
+#include "AttackAction.h"
 #include "ChatCommandTrigger.h"
 #include "ChatHelper.h"
 #include "Event.h"
+#include "GenericSpellActions.h"
+#include "LastMovementValue.h"
 #include "MovementActions.h"
+#include "Multiplier.h"
 #include "NamedObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PositionAction.h"
+#include "PositionValue.h"
 #include "Strategy.h"
 #include "Trigger.h"
 
@@ -41,14 +59,18 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotOrders.h"
+#include "BotRiding.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <list>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -62,6 +84,23 @@ namespace
     std::string const CMD_BUY = "buy tools";
     std::string const ACT_BUY = "tofu buy tools";
     std::string const JOB = "tofu tools job";
+    std::string const CMD_STOP = "stop profession";
+    std::string const ACT_STOP = "tofu stop profession";
+    std::string const RETURN = "tofu work return"; // back to its Full Stay or Hold Ground spot after a job
+    std::string const MULTIPLIER_NAME = "tofu profession work";
+
+    // The master's attack commands: they run while a job is on.
+    std::set<std::string> const ATTACK_COMMANDS = { "attack my target", "pull my target", "attack rti target", "pull rti target" };
+    // The bot's own movement mode and riding, off while a job holds it.
+    std::set<std::string> const OWN_MOVES = { "follow", "stay", "tofu hold ground return", "tofu follow reach stop", "tofu follow fly", "tofu follow glide", "tofu passive follow mount", "tofu gathering mount", "check mount state" };
+    // Actions that start or join a fight, walk the bot off, or sit it down, none of them a chat command: off while a job holds it out of combat.
+    std::set<std::string> const OWN_ERRANDS = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "attack least hp target", "pet attack", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "tofu gathering pull", "tofu gathering engage", "tofu gathering help", "tofu gathering taunt", "reach melee", "reach spell", "reach pull", "reach party member to heal", "reach party member to resurrect", "loot", "move to loot", "open loot", "eat", "drink" };
+
+    constexpr uint32 WORK_CHECK_MS = 200;
+    constexpr uint32 FOOT_CHECK_MS = 1000;                          // while a job runs: off its mount, and none put on it
+    constexpr float HOME_MARGIN = 2.0f;                             // this close to its spot is back
+    constexpr uint32 RETURN_MAX_MS = 10 * MINUTE * IN_MILLISECONDS;
+    constexpr uint32 BANK_WAIT_MS = 10 * IN_MILLISECONDS;
 
     constexpr float ARRIVE_DISTANCE = 30.0f;   // from the vendor's spawn point: look for the vendor itself
     constexpr float VENDOR_FIND_RANGE = 60.0f; // around the spawn point (vendors may wander)
@@ -69,23 +108,28 @@ namespace
     constexpr uint32 JOB_MAX_MS = 10 * MINUTE * IN_MILLISECONDS;
     constexpr float WALK_SPEED = 7.0f; // yards per second, run speed on foot
 
-    // A profession's tool: what the core tests (a totem category when the tool has one, else the item itself) and the stock item vendors sell (item_template at core 020e207). The Arclight Spanner is not in the list: no vendor sells it.
+    // A profession's tool: what the core tests (the item's totem category when it has one, else the item itself) and the stock item vendors sell (item_template at core 020e207). bankOnly: taken from the banks when there is one, never missed (no vendor sells it; the training plan makes it).
     struct Tool
     {
         uint32 skill;
         uint32 item;
-        uint32 totemCategory; // 0: test the item itself
-        bool fishingPole;     // any fishing pole counts
+        bool fishingPole = false; // any fishing pole counts
+        bool gathering = false;   // "buy tools" gets it
+        bool bankOnly = false;
     };
 
     std::vector<Tool> const TOOLS = {
-        { SKILL_BLACKSMITHING, 5956, 162, false },  // Blacksmith Hammer
-        { SKILL_MINING, 2901, 165, false },         // Mining Pick
-        { SKILL_SKINNING, 7005, 166, false },       // Skinning Knife
-        { SKILL_JEWELCRAFTING, 20815, 0, false },   // Jeweler's Kit
-        { SKILL_JEWELCRAFTING, 20824, 0, false },   // Simple Grinder
-        { SKILL_INSCRIPTION, 39505, 121, false },   // Virtuoso Inking Set
-        { SKILL_FISHING, 6256, 0, true },           // Fishing Pole
+        { SKILL_BLACKSMITHING, 5956 },                          // Blacksmith Hammer
+        { SKILL_ENGINEERING, 5956 },
+        { SKILL_ENGINEERING, 6219, false, false, true },        // Arclight Spanner
+        { SKILL_ENGINEERING, 10498, false, false, true },       // Gyromatic Micro-Adjustor
+        { SKILL_ENCHANTING, 6218, false, false, true },         // Runed Copper Rod
+        { SKILL_JEWELCRAFTING, 20815 },                         // Jeweler's Kit
+        { SKILL_JEWELCRAFTING, 20824 },                         // Simple Grinder
+        { SKILL_INSCRIPTION, 39505 },                           // Virtuoso Inking Set
+        { SKILL_MINING, 2901, false, true },                    // Mining Pick
+        { SKILL_SKINNING, 7005, false, true },                  // Skinning Knife
+        { SKILL_FISHING, 6256, true, true },                    // Fishing Pole
     };
 
     struct Settings
@@ -116,8 +160,17 @@ namespace
         std::vector<uint32> tools; // TOOLS items it sells for gold with unlimited stock
     };
 
+    struct VaultSpawn
+    {
+        uint32 entry;
+        float x;
+        float y;
+        float z;
+    };
+
     std::once_flag vendorCacheOnce;
     std::unordered_map<uint32, std::vector<VendorSpawn>> vendorsByMap;
+    std::unordered_map<uint32, std::vector<VaultSpawn>> vaultsByMap;
 
     void BuildVendorCache()
     {
@@ -152,7 +205,17 @@ namespace
             vendorsByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.posX, data.posY, data.posZ, known->second });
             ++count;
         }
-        LOG_INFO("module", "TofuBotsAdjustments: buy tools found {} tool vendor spawn(s) on {} map(s).", count, vendorsByMap.size());
+        uint32 vaults = 0;
+        for (auto const& [spawnId, data] : sObjectMgr->GetAllGOData())
+        {
+            MapEntry const* mapEntry = sMapStore.LookupEntry(data.mapid);
+            GameObjectTemplate const* goTemplate = sObjectMgr->GetGameObjectTemplate(data.id);
+            if (!mapEntry || mapEntry->Instanceable() || !goTemplate || goTemplate->type != GAMEOBJECT_TYPE_GUILD_BANK)
+                continue;
+            vaultsByMap[data.mapid].push_back({ data.id, data.posX, data.posY, data.posZ });
+            ++vaults;
+        }
+        LOG_INFO("module", "TofuBotsAdjustments: tools found {} tool vendor spawn(s) on {} map(s) and {} guild vault spawn(s).", count, vendorsByMap.size(), vaults);
     }
 
     std::vector<VendorSpawn> const* VendorsOn(uint32 mapId)
@@ -160,6 +223,26 @@ namespace
         std::call_once(vendorCacheOnce, BuildVendorCache);
         auto itr = vendorsByMap.find(mapId);
         return itr == vendorsByMap.end() ? nullptr : &itr->second;
+    }
+
+    std::optional<VaultSpawn> NearestVault(Player* bot)
+    {
+        std::call_once(vendorCacheOnce, BuildVendorCache);
+        std::optional<VaultSpawn> best;
+        auto itr = vaultsByMap.find(bot->GetMapId());
+        if (itr == vaultsByMap.end())
+            return best;
+        float bestDist = settings.searchRange;
+        for (VaultSpawn const& vault : itr->second)
+        {
+            float const dist = bot->GetExactDist(vault.x, vault.y, vault.z);
+            if (dist <= bestDist)
+            {
+                best = vault;
+                bestDist = dist;
+            }
+        }
+        return best;
     }
 
     bool HostileTo(Player* bot, uint32 faction)
@@ -171,37 +254,85 @@ namespace
 
     // ---------------------------------------------------------------- what the bot lacks
 
-    bool HasFishingPole(Player* bot)
+    // Whether this item serves as the tool.
+    bool Serves(Player* bot, Tool const& tool, ItemTemplate const* proto)
+    {
+        if (!proto)
+            return false;
+        if (tool.fishingPole)
+            return proto->Class == ITEM_CLASS_WEAPON && proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE && bot->CanUseItem(proto) == EQUIP_ERR_OK;
+        if (proto->ItemId == tool.item)
+            return true;
+        ItemTemplate const* own = sObjectMgr->GetItemTemplate(tool.item);
+        return own && own->TotemCategory && bot->IsTotemCategoryCompatiableWith(proto, own->TotemCategory);
+    }
+
+    // Equipped or in the bags.
+    bool HasTool(Player* bot, Tool const& tool)
     {
         for (uint8 slot = EQUIPMENT_SLOT_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
             if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                if (item->GetTemplate()->Class == ITEM_CLASS_WEAPON && item->GetTemplate()->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE)
+                if (Serves(bot, tool, item->GetTemplate()))
                     return true;
         for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
             if (Bag* container = bot->GetBagByPos(bag))
                 for (uint32 slot = 0; slot < container->GetBagSize(); ++slot)
                     if (Item* item = container->GetItemByPos(static_cast<uint8>(slot)))
-                        if (item->GetTemplate()->Class == ITEM_CLASS_WEAPON && item->GetTemplate()->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE)
+                        if (Serves(bot, tool, item->GetTemplate()))
                             return true;
         return false;
     }
 
-    bool HasTool(Player* bot, Tool const& tool)
+    std::vector<Tool> Without(Player* bot, std::vector<Tool> tools)
     {
-        if (tool.fishingPole)
-            return HasFishingPole(bot);
-        if (tool.totemCategory)
-            return bot->HasItemTotemCategory(tool.totemCategory);
-        return bot->HasItemCount(tool.item, 1, false);
+        std::erase_if(tools, [bot](Tool const& tool) { return HasTool(bot, tool); });
+        return tools;
     }
 
-    std::vector<uint32> MissingTools(Player* bot)
+    // Lacking tools of one skill, or with skill 0 the gathering tools for the skills it has.
+    std::vector<Tool> MissingTools(Player* bot, uint32 skill)
     {
-        std::vector<uint32> missing;
+        std::vector<Tool> tools;
         for (Tool const& tool : TOOLS)
-            if (bot->HasSkill(tool.skill) && !HasTool(bot, tool))
-                missing.push_back(tool.item);
-        return missing;
+            if (skill ? tool.skill == skill : (tool.gathering && bot->HasSkill(tool.skill)))
+                tools.push_back(tool);
+        return Without(bot, tools);
+    }
+
+    bool OnlyBankOnly(std::vector<Tool> const& tools)
+    {
+        return std::all_of(tools.begin(), tools.end(), [](Tool const& tool) { return tool.bankOnly; });
+    }
+
+    // The bot's own bank, slots and bank bags, moved into its bags the way the bank window does it (WorldSession::HandleAutoStoreBankItemOpcode, without the banker). Returns the items taken.
+    std::vector<uint32> TakeFromOwnBank(Player* bot, std::vector<Tool> const& tools)
+    {
+        std::vector<uint32> taken;
+        for (Tool const& tool : tools)
+        {
+            Item* found = nullptr;
+            auto consider = [&](Item* item)
+            {
+                if (item && !found && Serves(bot, tool, item->GetTemplate()))
+                    found = item;
+            };
+            for (uint8 slot = BANK_SLOT_ITEM_START; slot < BANK_SLOT_ITEM_END; ++slot)
+                consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+            for (uint8 bag = BANK_SLOT_BAG_START; bag < BANK_SLOT_BAG_END; ++bag)
+                if (Bag* container = bot->GetBagByPos(bag))
+                    for (uint32 slot = 0; slot < container->GetBagSize(); ++slot)
+                        consider(container->GetItemByPos(static_cast<uint8>(slot)));
+            if (!found || HasTool(bot, tool))
+                continue;
+            uint32 const entry = found->GetEntry();
+            ItemPosCountVec dest;
+            if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, found, false) != EQUIP_ERR_OK)
+                continue;
+            bot->RemoveItem(found->GetBagSlot(), found->GetSlot(), true);
+            bot->StoreItem(dest, found, true);
+            taken.push_back(entry);
+        }
+        return taken;
     }
 
     std::string ItemText(uint32 item)
@@ -230,14 +361,141 @@ namespace
         std::vector<uint32> items; // what to buy there
     };
 
+    enum class Phase : uint8
+    {
+        LookWait, // the world thread reads the guild bank
+        ToVault,
+        TakeWait, // the world thread takes the tools and gold
+        Vendors
+    };
+
     struct ToolJob
     {
+        Phase phase = Phase::Vendors;
+        uint32 skill = 0; // for a job of this skill; 0: "buy tools"
         uint32 mapId = 0;
         uint32 startMs = 0;
         uint32 timeoutMs = 0;
+        uint32 askedMs = 0;
+        VaultSpawn vault{};
+        uint32 gold = 0; // to take from the guild bank for the vendors
+        std::vector<Tool> tools;
         std::vector<Stop> stops;
-        std::vector<uint32> bought;
+        std::vector<uint32> got;
+        std::vector<std::pair<uint32, std::string>> failed; // item, why
     };
+
+    // ---------------------------------------------------------------- guild bank (world thread)
+
+    struct BankAsk
+    {
+        std::vector<Tool> tools;
+        bool take = false; // false: only look
+        uint32 gold = 0;
+    };
+
+    struct BankAnswer
+    {
+        std::vector<uint32> items; // looked: an item there for each tool found; took: what it got
+        uint64 gold = 0;           // looked: the guild's gold; took: copper taken
+    };
+
+    std::mutex bankLock;
+    std::unordered_map<ObjectGuid, BankAsk> bankAsks;
+    std::unordered_map<ObjectGuid, BankAnswer> bankAnswers;
+
+    void AskBank(ObjectGuid guid, BankAsk const& ask)
+    {
+        std::lock_guard<std::mutex> guard(bankLock);
+        bankAnswers.erase(guid);
+        bankAsks[guid] = ask;
+    }
+
+    std::optional<BankAnswer> TakeAnswer(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(bankLock);
+        auto itr = bankAnswers.find(guid);
+        if (itr == bankAnswers.end())
+            return std::nullopt;
+        BankAnswer const answer = itr->second;
+        bankAnswers.erase(itr);
+        return answer;
+    }
+
+    // Every tab. The core refuses a tab, an item, or gold the bot's rank may not take, then the next slot is tried.
+    BankAnswer RunAsk(Player* bot, BankAsk const& ask)
+    {
+        BankAnswer answer;
+        Guild* guild = bot->GetGuildId() ? sGuildMgr->GetGuildById(bot->GetGuildId()) : nullptr;
+        if (!guild)
+            return answer;
+        struct Slot
+        {
+            uint8 tab;
+            uint8 slot;
+            uint32 item;
+            uint32 count;
+        };
+        std::vector<Slot> slots;
+        if (QueryResult result = CharacterDatabase.Query("SELECT gbi.TabId, gbi.SlotId, ii.itemEntry, ii.count FROM guild_bank_item gbi JOIN item_instance ii ON ii.guid = gbi.item_guid WHERE gbi.guildid = {} ORDER BY gbi.TabId, gbi.SlotId", guild->GetId()))
+        {
+            do
+            {
+                Field* f = result->Fetch();
+                slots.push_back({ f[0].Get<uint8>(), f[1].Get<uint8>(), f[2].Get<uint32>(), f[3].Get<uint32>() });
+            } while (result->NextRow());
+        }
+        for (Tool const& tool : ask.tools)
+        {
+            if (HasTool(bot, tool))
+                continue;
+            for (Slot const& slot : slots)
+            {
+                if (!Serves(bot, tool, sObjectMgr->GetItemTemplate(slot.item)))
+                    continue;
+                if (ask.take)
+                {
+                    guild->SwapItemsWithInventory(bot, true, slot.tab, slot.slot, NULL_BAG, NULL_SLOT, slot.count > 1 ? 1 : 0);
+                    if (!HasTool(bot, tool))
+                        continue;
+                }
+                answer.items.push_back(slot.item);
+                break;
+            }
+        }
+        if (!ask.take)
+            answer.gold = guild->GetTotalBankMoney();
+        else if (ask.gold && guild->HandleMemberWithdrawMoney(bot->GetSession(), ask.gold))
+            answer.gold = ask.gold;
+        return answer;
+    }
+
+    void ProcessAsks()
+    {
+        std::unordered_map<ObjectGuid, BankAsk> work;
+        {
+            std::lock_guard<std::mutex> guard(bankLock);
+            work.swap(bankAsks);
+        }
+        for (auto const& [guid, ask] : work)
+        {
+            BankAnswer answer;
+            if (Player* bot = ObjectAccessor::FindPlayer(guid); bot && bot->IsInWorld())
+                answer = RunAsk(bot, ask);
+            std::lock_guard<std::mutex> guard(bankLock);
+            bankAnswers[guid] = answer;
+        }
+    }
+
+    // ---------------------------------------------------------------- the jobs in memory
+
+    struct Outcome
+    {
+        uint32 skill = 0;
+        std::string why; // empty: it has them
+    };
+
+    std::unordered_map<ObjectGuid, Outcome> outcomes; // of a trip for another job, until that job reads it (under jobLock)
 
     std::mutex jobLock;
     std::unordered_map<ObjectGuid, ToolJob> jobs;
@@ -265,8 +523,38 @@ namespace
 
     void DropJob(ObjectGuid guid)
     {
+        {
+            std::lock_guard<std::mutex> guard(jobLock);
+            jobs.erase(guid);
+            outcomes.erase(guid);
+        }
+        std::lock_guard<std::mutex> guard(bankLock);
+        bankAsks.erase(guid);
+        bankAnswers.erase(guid);
+    }
+
+    // Says it for "buy tools"; for a job of a skill, that job reads why.
+    void EndJob(Player* bot, ToolJob const& job)
+    {
+        DropJob(bot->GetGUID());
+        if (!job.got.empty())
+            TofuBotReport::Say(bot, "Got tools", JoinItems(job.got));
+        std::string why;
+        for (auto const& [item, reason] : job.failed)
+        {
+            if (!job.skill)
+                TofuBotReport::Say(bot, "Could not get a tool, " + reason, ItemText(item));
+            why += (why.empty() ? "" : "; ") + ItemText(item) + ": " + reason;
+        }
+        if (!job.skill)
+            return;
+        std::vector<Tool> const missing = MissingTools(bot, job.skill);
+        if (why.empty() && !OnlyBankOnly(missing))
+            why = "tools";
+        if (OnlyBankOnly(missing))
+            why.clear();
         std::lock_guard<std::mutex> guard(jobLock);
-        jobs.erase(guid);
+        outcomes[bot->GetGUID()] = { job.skill, why };
     }
 
     // Nearest-first route from the bot's position: each stop is the nearest vendor that sells any tool still left, buying every left tool it sells. Tools no vendor in range sells end up in unreachable.
@@ -324,7 +612,7 @@ namespace
 
     bool IsToolsBot(Player* bot, PlayerbotAI* botAI)
     {
-        if (!settings.enable || !bot || !botAI)
+        if (!bot || !botAI)
             return false;
         Player* master = botAI->GetMaster();
         if (!master || master == bot || !TofuBots::IsClientPlayer(master))
@@ -332,7 +620,260 @@ namespace
         return TofuBots::IsOwnBot(bot);
     }
 
-    // ---------------------------------------------------------------- trigger and actions
+    // ---------------------------------------------------------------- the tool trip
+
+    uint32 PriceOf(uint32 item)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        return proto ? static_cast<uint32>(std::max(0, proto->BuyPrice)) : 0;
+    }
+
+    // The stock item of each tool still missing that a vendor could sell.
+    std::vector<uint32> ToBuy(Player* bot, ToolJob const& job)
+    {
+        std::vector<uint32> items;
+        for (Tool const& tool : Without(bot, job.tools))
+            if (!tool.bankOnly)
+                items.push_back(tool.item);
+        return items;
+    }
+
+    uint32 TripTimeout(float yards) { return std::min(JOB_MAX_MS, JOB_BASE_MS + static_cast<uint32>(2.0f * yards / WALK_SPEED * IN_MILLISECONDS)); }
+
+    // On to the vendors for what the banks did not have; ends the job when nothing can be bought.
+    void GoToVendors(Player* bot, ToolJob& job)
+    {
+        std::vector<uint32> unreachable;
+        std::vector<Stop> planned = PlanStops(bot, ToBuy(bot, job), unreachable);
+        for (uint32 item : unreachable)
+            job.failed.emplace_back(item, "no vendor within " + std::to_string(static_cast<uint32>(settings.searchRange)) + " yards sells it");
+        uint32 money = bot->GetMoney();
+        job.stops.clear();
+        for (Stop& stop : planned)
+        {
+            std::erase_if(stop.items, [&](uint32 item)
+            {
+                uint32 const price = PriceOf(item);
+                if (price <= money)
+                {
+                    money -= price;
+                    return false;
+                }
+                job.failed.emplace_back(item, "needs " + ChatHelper::formatMoney(price - money) + " more");
+                return true;
+            });
+            if (!stop.items.empty())
+                job.stops.push_back(stop);
+        }
+        if (job.stops.empty())
+        {
+            EndJob(bot, job);
+            return;
+        }
+        float route = 0.0f;
+        float x = bot->GetPositionX(), y = bot->GetPositionY(), z = bot->GetPositionZ();
+        for (Stop const& stop : job.stops)
+        {
+            float const dx = stop.vendor.x - x, dy = stop.vendor.y - y, dz = stop.vendor.z - z;
+            route += std::sqrt(dx * dx + dy * dy + dz * dz);
+            x = stop.vendor.x;
+            y = stop.vendor.y;
+            z = stop.vendor.z;
+        }
+        job.phase = Phase::Vendors;
+        job.startMs = getMSTime();
+        job.timeoutMs = TripTimeout(route);
+        SetJob(bot->GetGUID(), job);
+    }
+
+    // Starts a trip for these tools; it may end at once (own bank, or nothing to be had).
+    void StartJob(Player* bot, uint32 skill, std::vector<Tool> const& tools)
+    {
+        ToolJob job;
+        job.skill = skill;
+        job.mapId = bot->GetMapId();
+        job.startMs = getMSTime();
+        job.got = TakeFromOwnBank(bot, tools);
+        job.tools = Without(bot, tools);
+        if (job.tools.empty())
+        {
+            EndJob(bot, job);
+            return;
+        }
+        std::optional<VaultSpawn> const vault = bot->GetGuildId() ? NearestVault(bot) : std::nullopt;
+        if (vault)
+        {
+            job.vault = *vault;
+            job.phase = Phase::LookWait;
+            job.askedMs = job.startMs;
+            AskBank(bot->GetGUID(), { job.tools, false, 0 });
+            SetJob(bot->GetGUID(), job);
+            return;
+        }
+        if (OnlyBankOnly(job.tools))
+            EndJob(bot, job);
+        else
+            GoToVendors(bot, job);
+    }
+
+    // ---------------------------------------------------------------- one job at a time, and stopping it
+
+    std::array<TofuBots::Tools::JobHooks, static_cast<size_t>(TofuBots::Tools::Job::Count)> hooks; // set on the first world tick, before any bot is in the world
+
+    struct Work
+    {
+        bool running = false;
+        bool returning = false; // walking back to home
+        bool hasHome = false;   // it held a spot (Full Stay or Hold Ground) when the job began
+        uint32 mapId = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        uint32 checkMs = 0;
+        uint32 footMs = 0;
+        uint32 returnMs = 0;
+    };
+
+    std::mutex workLock;
+    std::unordered_map<ObjectGuid, Work> works;   // own bots with a job or on the way back
+    std::unordered_set<ObjectGuid> calledAway;    // the master gave a movement command
+
+    std::optional<Work> GetWork(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(workLock);
+        auto itr = works.find(guid);
+        if (itr == works.end())
+            return std::nullopt;
+        return itr->second;
+    }
+
+    void SetWork(ObjectGuid guid, Work const& work)
+    {
+        std::lock_guard<std::mutex> guard(workLock);
+        if (work.running || work.returning)
+            works[guid] = work;
+        else
+            works.erase(guid);
+    }
+
+    void DropWork(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(workLock);
+        works.erase(guid);
+        calledAway.erase(guid);
+    }
+
+    void CallAway(Player* master, Player* bot)
+    {
+        if (!bot || bot == master)
+            return;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI || botAI->GetMaster() != master)
+            return;
+        std::lock_guard<std::mutex> guard(workLock);
+        calledAway.insert(bot->GetGUID());
+    }
+
+    bool TakeCalledAway(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(workLock);
+        return calledAway.erase(guid) != 0;
+    }
+
+    bool AnyRunning(Player* bot)
+    {
+        return std::any_of(hooks.begin(), hooks.end(), [bot](TofuBots::Tools::JobHooks const& hook) { return hook.running && hook.running(bot); });
+    }
+
+    // Ends the jobs of the bot but this one, one line each. False when there was none.
+    bool StopJobs(Player* bot, PlayerbotAI* botAI, bool byCommand, TofuBots::Tools::Job except = TofuBots::Tools::Job::Count)
+    {
+        bool any = false;
+        for (size_t i = 0; i < hooks.size(); ++i)
+        {
+            if (!hooks[i].stop || i == static_cast<size_t>(except))
+                continue;
+            std::optional<TofuBots::Tools::Stopped> const stopped = hooks[i].stop(bot, botAI, byCommand);
+            if (!stopped)
+                continue;
+            any = true;
+            TofuBotReport::Say(bot, "Stopped " + stopped->what, stopped->detail);
+        }
+        return any;
+    }
+
+    // Full Stay or Hold Ground, read from the non-combat engine as BotStances.cpp does.
+    bool HoldsSpot(PlayerbotAI* botAI)
+    {
+        if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            return true;
+        return botAI->HasStrategy("hold ground", BOT_STATE_NON_COMBAT) && !botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT);
+    }
+
+    void NoteHome(Player* bot, PlayerbotAI* botAI, Work& work)
+    {
+        work.hasHome = HoldsSpot(botAI);
+        work.mapId = bot->GetMapId();
+        bot->GetPosition(work.x, work.y, work.z);
+        if (!botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            return;
+        PositionInfo stay = botAI->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get()["stay"];
+        if (stay.isSet() && stay.mapId == work.mapId)
+        {
+            work.x = stay.x;
+            work.y = stay.y;
+            work.z = stay.z;
+        }
+    }
+
+    // Every WORK_CHECK_MS on the bot's own update: acts on a movement command, sees jobs begin and end, and keeps a working bot on foot and off the core's follow.
+    void CheckWork(Player* bot, PlayerbotAI* botAI)
+    {
+        ObjectGuid const guid = bot->GetGUID();
+        bool const called = TakeCalledAway(guid);
+        uint32 const now = getMSTime();
+        Work work = GetWork(guid).value_or(Work());
+        if (!called && work.checkMs && getMSTimeDiff(work.checkMs, now) < WORK_CHECK_MS)
+            return;
+        work.checkMs = now;
+        if (called)
+        {
+            StopJobs(bot, botAI, false);
+            work.returning = false;
+        }
+        bool const running = AnyRunning(bot);
+        if (running)
+        {
+            if (!work.running && !work.returning)
+                NoteHome(bot, botAI, work);
+            work.running = true;
+            work.returning = false;
+            bool const free = bot->IsAlive() && !bot->IsInFlight() && !bot->GetVehicle() && !bot->IsBeingTeleported() && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
+            if (free && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+            {
+                bot->GetMotionMaster()->Clear();
+                bot->GetMotionMaster()->MoveIdle();
+                bot->StopMoving();
+                botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().Set(nullptr);
+            }
+            if (free && !TofuBots::Tools::Fighting(bot) && (!work.footMs || getMSTimeDiff(work.footMs, now) >= FOOT_CHECK_MS))
+            {
+                work.footMs = now;
+                TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
+            }
+        }
+        else if (work.running)
+        {
+            work.running = false;
+            work.returning = !called && work.hasHome && HoldsSpot(botAI) && bot->GetMapId() == work.mapId && bot->GetExactDist(work.x, work.y, work.z) > HOME_MARGIN;
+            work.returnMs = now;
+        }
+        else if (work.returning && (bot->GetMapId() != work.mapId || !HoldsSpot(botAI) || getMSTimeDiff(work.returnMs, now) > RETURN_MAX_MS))
+            work.returning = false;
+        SetWork(guid, work);
+    }
+
+    // ---------------------------------------------------------------- triggers and actions
 
     class TofuToolsJobTrigger : public Trigger
     {
@@ -341,7 +882,7 @@ namespace
 
         bool IsActive() override
         {
-            return bot && !bot->IsInCombat() && HasJob(bot->GetGUID());
+            return bot && !TofuBots::Tools::Fighting(bot) && HasJob(bot->GetGUID());
         }
     };
 
@@ -352,61 +893,82 @@ namespace
 
         bool Execute(Event event) override
         {
-            if (!IsToolsBot(bot, botAI) || event.getOwner() != botAI->GetMaster())
-                return false;
-            if (!bot->IsAlive())
+            if (!settings.enable || !IsToolsBot(bot, botAI) || event.getOwner() != botAI->GetMaster() || !bot->IsAlive())
                 return false;
             if (HasJob(bot->GetGUID()))
             {
-                botAI->TellMaster("I am already on my way to buy tools.");
+                botAI->TellMaster("Already getting tools.");
                 return true;
             }
-
-            std::vector<uint32> const missing = MissingTools(bot);
+            bool const gathers = std::any_of(TOOLS.begin(), TOOLS.end(), [this](Tool const& tool) { return tool.gathering && bot->HasSkill(tool.skill); });
+            if (!gathers)
+            {
+                botAI->TellMaster("No gathering skill, so no tool to get.");
+                return true;
+            }
+            std::vector<Tool> const missing = MissingTools(bot, 0);
             if (missing.empty())
             {
-                botAI->TellMaster("I have every tool my professions need.");
+                botAI->TellMaster("Has every gathering tool it needs.");
                 return true;
             }
-
-            uint64 cost = 0;
-            for (uint32 item : missing)
-                if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item))
-                    cost += static_cast<uint64>(proto->BuyPrice);
-            if (cost > bot->GetMoney())
-            {
-                TofuBotReport::Say(bot, "Need more gold to buy tools", ChatHelper::formatMoney(static_cast<uint32>(cost - bot->GetMoney())) + " for " + JoinItems(missing));
-                return true;
-            }
-
-            std::vector<uint32> unreachable;
-            std::vector<Stop> stops = PlanStops(bot, missing, unreachable);
-            for (uint32 item : unreachable)
-                TofuBotReport::Say(bot, "No vendor within " + std::to_string(static_cast<uint32>(settings.searchRange)) + " yards sells", ItemText(item));
-            if (stops.empty())
-                return true;
-
-            float route = 0.0f;
-            float x = bot->GetPositionX(), y = bot->GetPositionY(), z = bot->GetPositionZ();
-            for (Stop const& stop : stops)
-            {
-                float const dx = stop.vendor.x - x, dy = stop.vendor.y - y, dz = stop.vendor.z - z;
-                route += std::sqrt(dx * dx + dy * dy + dz * dz);
-                x = stop.vendor.x;
-                y = stop.vendor.y;
-                z = stop.vendor.z;
-            }
-            ToolJob job;
-            job.mapId = bot->GetMapId();
-            job.startMs = getMSTime();
-            job.timeoutMs = std::min(JOB_MAX_MS, JOB_BASE_MS + static_cast<uint32>(2.0f * route / WALK_SPEED * IN_MILLISECONDS));
-            job.stops = std::move(stops);
-            SetJob(bot->GetGUID(), job);
+            TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::ToolTrip);
+            StartJob(bot, 0, missing);
             return true;
         }
     };
 
-    // Walks to each stop's vendor and buys there; when the route is done, says what it bought.
+    class TofuStopProfessionAction : public Action
+    {
+    public:
+        TofuStopProfessionAction(PlayerbotAI* botAI) : Action(botAI, ACT_STOP) {}
+
+        bool Execute(Event event) override
+        {
+            if (!IsToolsBot(bot, botAI) || event.getOwner() != botAI->GetMaster())
+                return false;
+            if (!StopJobs(bot, botAI, true))
+                botAI->TellMaster("Not busy with a profession.");
+            return true;
+        }
+    };
+
+    class TofuWorkReturnTrigger : public Trigger
+    {
+    public:
+        TofuWorkReturnTrigger(PlayerbotAI* botAI) : Trigger(botAI, RETURN) {}
+
+        bool IsActive() override
+        {
+            if (!bot || !bot->IsAlive() || TofuBots::Tools::Fighting(bot))
+                return false;
+            std::optional<Work> const work = GetWork(bot->GetGUID());
+            return work && work->returning;
+        }
+    };
+
+    class TofuWorkReturnAction : public MovementAction
+    {
+    public:
+        TofuWorkReturnAction(PlayerbotAI* botAI) : MovementAction(botAI, RETURN) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            std::optional<Work> work = GetWork(bot->GetGUID());
+            if (!work || !work->returning || bot->GetMapId() != work->mapId)
+                return false;
+            if (bot->GetExactDist(work->x, work->y, work->z) > HOME_MARGIN)
+            {
+                MoveTo(work->mapId, work->x, work->y, work->z);
+                return true;
+            }
+            work->returning = false;
+            SetWork(bot->GetGUID(), *work);
+            return true;
+        }
+    };
+
+    // Looks in the guild bank, goes to the vault when it has something for it, then walks to each stop's vendor and buys there.
     class TofuToolsJobAction : public MovementAction
     {
     public:
@@ -422,42 +984,118 @@ namespace
                 DropJob(bot->GetGUID());
                 return false;
             }
-            if (job->stops.empty())
-                return Finish(*job);
-            Stop& stop = job->stops.front();
             if (bot->GetMapId() != job->mapId)
-                return FailAll(*job, "I left the map I was buying on");
-            if (getMSTimeDiff(job->startMs, getMSTime()) > job->timeoutMs)
-                return FailAll(*job, "I could not reach the vendor in time");
+                return FailAll(*job, "left the map");
             if (bot->IsNonMeleeSpellCast(false))
                 return true;
+            switch (job->phase)
+            {
+                case Phase::LookWait:
+                    return Look(*job);
+                case Phase::ToVault:
+                    return ToVault(*job);
+                case Phase::TakeWait:
+                    return Take(*job);
+                case Phase::Vendors:
+                    break;
+            }
+            return Shop(*job);
+        }
+
+    private:
+        bool Waited(ToolJob const& job) const { return getMSTimeDiff(job.askedMs, getMSTime()) > BANK_WAIT_MS; }
+
+        bool Vendors(ToolJob& job)
+        {
+            if (OnlyBankOnly(Without(bot, job.tools)))
+                EndJob(bot, job);
+            else
+                GoToVendors(bot, job);
+            return true;
+        }
+
+        bool Look(ToolJob& job)
+        {
+            std::optional<BankAnswer> const answer = TakeAnswer(bot->GetGUID());
+            if (!answer)
+                return Waited(job) ? Vendors(job) : true;
+            // Gold for what the bank does not have, from the bank too when the bot has too little.
+            std::vector<uint32> unreachable;
+            uint64 cost = 0;
+            for (Stop const& stop : PlanStops(bot, ToBuy(bot, job), unreachable))
+                for (uint32 item : stop.items)
+                    if (std::find(answer->items.begin(), answer->items.end(), item) == answer->items.end())
+                        cost += PriceOf(item);
+            job.gold = cost > bot->GetMoney() && cost - bot->GetMoney() <= answer->gold ? static_cast<uint32>(cost - bot->GetMoney()) : 0;
+            if (answer->items.empty() && !job.gold)
+                return Vendors(job);
+            job.phase = Phase::ToVault;
+            job.startMs = getMSTime();
+            job.timeoutMs = TripTimeout(bot->GetExactDist(job.vault.x, job.vault.y, job.vault.z));
+            SetJob(bot->GetGUID(), job);
+            return true;
+        }
+
+        bool ToVault(ToolJob& job)
+        {
+            if (bot->GetExactDist(job.vault.x, job.vault.y, job.vault.z) > INTERACTION_DISTANCE - 1.0f)
+            {
+                if (getMSTimeDiff(job.startMs, getMSTime()) > job.timeoutMs)
+                    return Vendors(job);
+                MoveTo(job.mapId, job.vault.x, job.vault.y, job.vault.z);
+                return true;
+            }
+            bot->StopMoving();
+            AskBank(bot->GetGUID(), { job.tools, true, job.gold });
+            job.phase = Phase::TakeWait;
+            job.askedMs = getMSTime();
+            SetJob(bot->GetGUID(), job);
+            return true;
+        }
+
+        bool Take(ToolJob& job)
+        {
+            std::optional<BankAnswer> const answer = TakeAnswer(bot->GetGUID());
+            if (!answer && !Waited(job))
+                return true;
+            if (answer)
+                job.got.insert(job.got.end(), answer->items.begin(), answer->items.end());
+            return Vendors(job);
+        }
+
+        bool Shop(ToolJob& job)
+        {
+            if (job.stops.empty())
+                return Finish(job);
+            Stop& stop = job.stops.front();
+            if (getMSTimeDiff(job.startMs, getMSTime()) > job.timeoutMs)
+                return FailAll(job, "could not reach the vendor in time");
 
             if (bot->GetExactDist(stop.vendor.x, stop.vendor.y, stop.vendor.z) > ARRIVE_DISTANCE)
             {
-                if (!MoveTo(job->mapId, stop.vendor.x, stop.vendor.y, stop.vendor.z) && !IsMovingAllowed())
-                    return FailAll(*job, "I cannot move right now");
+                if (!MoveTo(job.mapId, stop.vendor.x, stop.vendor.y, stop.vendor.z) && !IsMovingAllowed())
+                    return FailAll(job, "cannot move right now");
                 return true;
             }
 
             Creature* vendor = FindVendor(stop.vendor);
             if (!vendor)
             {
-                FailStop(stop, "the vendor is not there");
-                return NextStop(*job);
+                FailStop(job, stop, "the vendor is not there");
+                return NextStop(job);
             }
             if (!bot->IsWithinDistInMap(vendor, INTERACTION_DISTANCE))
             {
                 if (!MoveTo(vendor, INTERACTION_DISTANCE - 1.0f) && !IsMovingAllowed())
-                    return FailAll(*job, "I cannot move right now");
+                    return FailAll(job, "cannot move right now");
                 return true;
             }
 
             bot->StopMoving();
-            Buy(vendor, stop, *job);
-            return NextStop(*job);
+            Buy(vendor, stop, job);
+            return NextStop(job);
         }
 
-    private:
         Creature* FindVendor(VendorSpawn const& spawn)
         {
             Creature* best = nullptr;
@@ -496,39 +1134,42 @@ namespace
                         }
                 if (!slot)
                 {
-                    TofuBotReport::Say(bot, "Could not buy, " + vendor->GetName() + " does not sell it", ItemText(item));
+                    job.failed.emplace_back(item, vendor->GetName() + " does not sell it");
                     continue;
                 }
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 if (proto && proto->BuyPrice > 0 && bot->GetMoney() < static_cast<uint32>(proto->BuyPrice))
                 {
-                    TofuBotReport::Say(bot, "Could not buy, not enough gold", ItemText(item) + ", " + ChatHelper::formatMoney(static_cast<uint32>(proto->BuyPrice - bot->GetMoney())) + " short");
+                    job.failed.emplace_back(item, "needs " + ChatHelper::formatMoney(static_cast<uint32>(proto->BuyPrice - bot->GetMoney())) + " more");
                     continue;
                 }
                 ItemPosCountVec room;
                 if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item, 1) != EQUIP_ERR_OK)
                 {
-                    TofuBotReport::Say(bot, "Could not buy, bags full", ItemText(item));
+                    job.failed.emplace_back(item, "bags full");
                     continue;
                 }
                 bot->BuyItemFromVendorSlot(vendor->GetGUID(), *slot, item, 1, NULL_BAG, NULL_SLOT);
                 if (bot->HasItemCount(item, 1, false))
-                    job.bought.push_back(item);
+                    job.got.push_back(item);
                 else
-                    TofuBotReport::Say(bot, "Could not buy from " + vendor->GetName(), ItemText(item));
+                    job.failed.emplace_back(item, vendor->GetName() + " would not sell it");
             }
         }
 
-        void FailStop(Stop const& stop, std::string const& reason)
+        void FailStop(ToolJob& job, Stop const& stop, std::string const& reason)
         {
             for (uint32 item : stop.items)
-                TofuBotReport::Say(bot, "Could not buy, " + reason, ItemText(item));
+                job.failed.emplace_back(item, reason);
         }
 
         bool FailAll(ToolJob& job, std::string const& reason)
         {
+            if (job.stops.empty())
+                for (uint32 item : ToBuy(bot, job))
+                    job.failed.emplace_back(item, reason);
             for (Stop const& stop : job.stops)
-                FailStop(stop, reason);
+                FailStop(job, stop, reason);
             job.stops.clear();
             return Finish(job);
         }
@@ -544,10 +1185,34 @@ namespace
 
         bool Finish(ToolJob const& job)
         {
-            DropJob(bot->GetGUID());
-            if (!job.bought.empty())
-                TofuBotReport::Say(bot, "Bought tools", JoinItems(job.bought));
+            EndJob(bot, job);
             return true;
+        }
+    };
+
+    // While a job holds the bot: no movement mode, no riding along, and, out of combat, no fights, spells, meals, or loot of its own. Commands run.
+    class TofuWorkMultiplier : public Multiplier
+    {
+    public:
+        TofuWorkMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, MULTIPLIER_NAME) {}
+
+        float GetValue(Action* action) override
+        {
+            if (!action || !bot)
+                return 1.0f;
+            std::optional<Work> const work = GetWork(bot->GetGUID());
+            if (!work || (!work->running && bot->IsInCombat()))
+                return 1.0f;
+            std::string const name = action->getName();
+            if (OWN_MOVES.count(name) || dynamic_cast<ReturnToStayPositionAction*>(action))
+                return 0.0f;
+            if (!work->running || TofuBots::Tools::Fighting(bot))
+                return 1.0f;
+            if (ATTACK_COMMANDS.count(name) || name.compare(0, 9, "tofu mark") == 0 || name.compare(0, 8, "tofu tag") == 0)
+                return 1.0f;
+            if (OWN_ERRANDS.count(name) || dynamic_cast<AttackAction*>(action) || dynamic_cast<CastSpellAction*>(action))
+                return 0.0f;
+            return 1.0f;
         }
     };
 
@@ -563,8 +1228,12 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(CMD_BUY, { NextAction(ACT_BUY, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_STOP, { NextAction(ACT_STOP, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(JOB, { NextAction(JOB, ACTION_MOVE + 9.0f) }));
+            triggers.push_back(new TriggerNode(RETURN, { NextAction(RETURN, ACTION_MOVE + 9.0f) }));
         }
+
+        void InitMultipliers(std::vector<Multiplier*>& multipliers) override { multipliers.push_back(new TofuWorkMultiplier(botAI)); }
     };
 
     class TofuToolsStrategyContext : public NamedObjectContext<Strategy>
@@ -582,7 +1251,9 @@ namespace
         TofuToolsTriggerContext()
         {
             creators[CMD_BUY] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_BUY); };
+            creators[CMD_STOP] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuToolsJobTrigger(botAI); };
+            creators[RETURN] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuWorkReturnTrigger(botAI); };
         }
     };
 
@@ -592,7 +1263,9 @@ namespace
         TofuToolsActionContext()
         {
             creators[ACT_BUY] = [](PlayerbotAI* botAI) -> Action* { return new TofuBuyToolsAction(botAI); };
+            creators[ACT_STOP] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopProfessionAction(botAI); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuToolsJobAction(botAI); };
+            creators[RETURN] = [](PlayerbotAI* botAI) -> Action* { return new TofuWorkReturnAction(botAI); };
         }
     };
 
@@ -614,6 +1287,73 @@ namespace
     }
 }
 
+void TofuBots::Tools::RegisterJob(Job job, JobHooks const& jobHooks)
+{
+    hooks[static_cast<size_t>(job)] = jobHooks;
+}
+
+bool TofuBots::Tools::Working(Player* bot)
+{
+    return bot && GetWork(bot->GetGUID()).has_value();
+}
+
+void TofuBots::Tools::StopOthers(Player* bot, PlayerbotAI* botAI, Job except)
+{
+    StopJobs(bot, botAI, false, except);
+}
+
+TofuBots::Tools::ToolState TofuBots::Tools::Need(Player* bot, uint32 skill, std::string& why)
+{
+    auto takeOutcome = [&]() -> std::optional<ToolState>
+    {
+        std::lock_guard<std::mutex> guard(jobLock);
+        auto itr = outcomes.find(bot->GetGUID());
+        if (itr == outcomes.end())
+            return std::nullopt;
+        Outcome const outcome = itr->second;
+        outcomes.erase(itr);
+        if (outcome.skill != skill)
+            return std::nullopt;
+        // An old success says nothing about a tool lost since.
+        if (outcome.why.empty() && !OnlyBankOnly(MissingTools(bot, skill)))
+            return std::nullopt;
+        why = outcome.why;
+        return why.empty() ? ToolState::Ready : ToolState::Missing;
+    };
+    if (HasJob(bot->GetGUID()))
+        return ToolState::Fetching;
+    if (std::optional<ToolState> const state = takeOutcome())
+        return *state;
+    std::vector<Tool> const missing = MissingTools(bot, skill);
+    if (missing.empty())
+        return ToolState::Ready;
+    StartJob(bot, skill, missing);
+    if (HasJob(bot->GetGUID()))
+        return ToolState::Fetching;
+    return takeOutcome().value_or(ToolState::Missing);
+}
+
+bool TofuBots::Tools::Fighting(Player* bot)
+{
+    return bot->IsInCombat() || TofuBots::Orders::Attacking(bot);
+}
+
+void TofuBots::Tools::DropTrip(Player* bot)
+{
+    {
+        std::lock_guard<std::mutex> guard(jobLock);
+        auto itr = jobs.find(bot->GetGUID());
+        if (itr != jobs.end() && !itr->second.skill)
+            return; // "buy tools" is a job of its own
+    }
+    DropJob(bot->GetGUID());
+}
+
+bool TofuBots::Tools::Fetching(Player* bot)
+{
+    return bot && HasJob(bot->GetGUID());
+}
+
 class TofuBotTools_WorldScript : public WorldScript
 {
 public:
@@ -626,15 +1366,22 @@ public:
 
     void OnUpdate(uint32 /*diff*/) override
     {
+        ProcessAsks();
         if (registered)
         {
-            if (appended)
-                AppendAll();
+            AppendAll();
             return;
         }
         registered = true;
-        if (!settings.enable)
-            return;
+        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::ToolTrip, { [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/) -> std::optional<TofuBots::Tools::Stopped>
+        {
+            std::optional<ToolJob> const job = GetJob(bot->GetGUID());
+            DropJob(bot->GetGUID());
+            // A trip for another job: that job says it stopped.
+            if (!job || job->skill)
+                return std::nullopt;
+            return TofuBots::Tools::Stopped{ "getting tools", "" };
+        } });
 
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();
@@ -647,9 +1394,8 @@ public:
         RegisterIn<ShamanAiObjectContext>();
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
-        appended = true;
         std::call_once(vendorCacheOnce, BuildVendorCache);
-        LOG_INFO("module", "TofuBotsAdjustments: buy tools enabled (vendors within {} yards on the bot's map).", static_cast<uint32>(settings.searchRange));
+        LOG_INFO("module", "TofuBotsAdjustments: profession jobs as overrides enabled (stop profession, or any movement command, ends them; tools from the bags, the own bank, the guild bank, then vendors within {} yards on the bot's map; buy tools {}).", static_cast<uint32>(settings.searchRange), settings.enable ? "on" : "off");
     }
 
 private:
@@ -660,18 +1406,56 @@ private:
     }
 
     bool registered = false;
-    bool appended = false;
 };
 
 class TofuBotTools_PlayerScript : public PlayerScript
 {
 public:
-    TofuBotTools_PlayerScript() : PlayerScript("TofuBotTools_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
+    TofuBotTools_PlayerScript() : PlayerScript("TofuBotTools_PlayerScript", { PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
+
+    void OnPlayerUpdate(Player* player, uint32 /*diff*/) override
+    {
+        if (!player || !player->IsInWorld())
+            return;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+        if (!botAI)
+            return;
+        Player* master = botAI->GetMaster();
+        if (!master || master == player || !TofuBots::IsClientPlayer(master))
+        {
+            DropWork(player->GetGUID()); // its player is gone (an autonomous alt on its own again): nothing holds it any more
+            return;
+        }
+        if (IsToolsBot(player, botAI))
+            CheckWork(player, botAI);
+        else
+            DropWork(player->GetGUID());
+    }
 
     void OnPlayerLogout(Player* player) override
     {
-        if (player)
-            DropJob(player->GetGUID());
+        if (!player)
+            return;
+        DropJob(player->GetGUID());
+        DropWork(player->GetGUID());
+    }
+
+    using PlayerScript::OnPlayerCanUseChat; // keep the base overloads visible
+
+    // The master's movement commands are only noted, never blocked.
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
+    {
+        if (player && receiver && TofuBots::Orders::IsMoveCommand(msg))
+            CallAway(player, receiver);
+        return true;
+    }
+
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
+    {
+        if (player && group && TofuBots::Orders::IsMoveCommand(msg))
+            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                CallAway(player, itr->GetSource());
+        return true;
     }
 };
 

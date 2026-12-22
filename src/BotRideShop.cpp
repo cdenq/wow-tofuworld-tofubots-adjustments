@@ -1,9 +1,9 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): "train riding" and "buy mount" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
- * "train riding": the bot learns every riding rank up to its master's riding skill, and Cold Weather Flying when he knows it, at the nearest riding trainers on its map. "buy mount": the bot checks that it knows a mount fast enough for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%; a druid's flight form counts as its flyer) and, for each kind it lacks, buys and learns the cheapest one a vendor on its map sells for gold (the nearest vendor on a tie).
+ * "train riding": the bot learns every riding rank up to its master's riding skill, and Cold Weather Flying when he knows it, at the nearest riding trainers on its map, then does what "buy mount" does (also with nothing left to train). "buy mount": the bot checks that it knows a mount fast enough for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%; a druid's flight form counts as its flyer) and, for each kind it lacks, buys and learns the cheapest one a vendor on its map sells for gold (the nearest vendor on a tie).
  *
- * Both run once per command and pay with the bot's own gold: the bot does what its gold covers, cheapest first, and says at once what is left out and why (gold, level, or no trainer or vendor in range). It walks to each stop, on foot.
+ * Both run once per command and pay with the bot's own gold: the bot does what its gold covers, cheapest first, and says at once what is left out and why (gold, level, or no trainer or vendor in range). It walks to each stop, on foot, as an override of its stance and movement mode (BotTools.h): "stop profession", any movement command of the master, or another profession job ends it.
  *
  * Trainer and vendor spawns are read once from the loaded creature data (non-instanced maps only). No playerbots file is edited: the strategy "tofu ride shop" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.RideShop.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
@@ -49,6 +49,7 @@
 
 #include "BotMountPick.h"
 #include "BotRiding.h"
+#include "BotTools.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
@@ -392,9 +393,100 @@ namespace
 
         bool IsActive() override
         {
-            return bot && !bot->IsInCombat() && HasJob(bot->GetGUID());
+            return bot && !TofuBots::Tools::Fighting(bot) && HasJob(bot->GetGUID());
         }
     };
+
+    struct Offer
+    {
+        NpcSpawn const* vendor = nullptr;
+        uint32 item = 0;
+        uint32 price = 0;
+    };
+
+    // The cheapest mount of this kind, at least this fast, that the bot can use and does not know; the nearest vendor on a tie.
+    Offer Cheapest(Player* bot, bool flying, int32 need, uint32 skill)
+    {
+        Offer best;
+        for (NpcSpawn const* vendor : InRange(bot, vendorsByMap))
+        {
+            for (uint32 item : vendor->offers)
+            {
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+                uint32 const mount = TaughtMount(proto);
+                if (!mount || bot->HasSpell(mount) || bot->CanUseItem(proto) != EQUIP_ERR_OK)
+                    continue;
+                if (proto->RequiredReputationFaction && static_cast<uint32>(bot->GetReputationRank(proto->RequiredReputationFaction)) < proto->RequiredReputationRank)
+                    continue;
+                TofuBots::MountPick::Speeds const speeds = TofuBots::MountPick::SpeedsOf(mount, skill);
+                if ((flying ? speeds.flight : speeds.ground) < need)
+                    continue;
+                if (!sConditionMgr->IsObjectMeetToConditions(bot, sConditionMgr->GetConditionsForNpcVendorEvent(vendor->entry, item)))
+                    continue;
+                uint32 const price = PriceAt(bot, vendor->faction, static_cast<uint32>(proto->BuyPrice));
+                if (best.vendor && (price > best.price || (price == best.price && bot->GetExactDist(vendor->x, vendor->y, vendor->z) >= bot->GetExactDist(best.vendor->x, best.vendor->y, best.vendor->z))))
+                    continue;
+                best = { vendor, item, price };
+            }
+        }
+        return best;
+    }
+
+    // "buy mount", also after riding training. tell: say so when there is nothing to buy.
+    void BuyMounts(Player* bot, PlayerbotAI* botAI, bool tell)
+    {
+        uint32 const skill = bot->GetPureSkillValue(SKILL_RIDING);
+        if (skill < RIDING_APPRENTICE)
+        {
+            if (tell)
+                botAI->TellMaster("No riding skill, so no mount to buy. Use train riding first.");
+            return;
+        }
+        int32 const groundNeed = skill >= RIDING_JOURNEYMAN ? 100 : 60;
+        int32 const flightNeed = skill >= RIDING_ARTISAN ? 280 : (skill >= RIDING_EXPERT ? 150 : 0);
+        TofuBots::MountPick::Speeds const owned = TofuBots::MountPick::OwnedSpeeds(bot);
+        bool const wantGround = owned.ground < groundNeed;
+        bool const wantFlight = owned.flight < flightNeed;
+        if (!wantGround && !wantFlight)
+        {
+            if (tell)
+                botAI->TellMaster("Already has the mounts for its riding skill.");
+            return;
+        }
+
+        std::vector<Stop> stops;
+        std::vector<std::string> unsold;
+        std::vector<std::string> unpaid;
+        uint64 spent = 0;
+        uint64 unpaidCost = 0;
+        auto plan = [&](bool flying, int32 need)
+        {
+            Offer const offer = Cheapest(bot, flying, need, skill);
+            if (!offer.vendor)
+            {
+                unsold.push_back(std::string(flying ? "flying" : "ground") + " mount of " + std::to_string(need) + "% speed it can use");
+                return;
+            }
+            if (spent + offer.price > bot->GetMoney())
+            {
+                unpaid.push_back(ItemText(offer.item));
+                unpaidCost += offer.price;
+                return;
+            }
+            spent += offer.price;
+            AddWare(stops, *offer.vendor, offer.item);
+        };
+        if (wantGround)
+            plan(false, groundNeed);
+        if (wantFlight)
+            plan(true, flightNeed);
+
+        if (!unpaid.empty())
+            TofuBotReport::Say(bot, "Need more gold to buy a mount", ChatHelper::formatMoney(static_cast<uint32>(spent + unpaidCost - bot->GetMoney())) + " for " + Join(unpaid));
+        if (!unsold.empty())
+            TofuBotReport::Say(bot, "No vendor within " + RangeText() + " sells", Join(unsold));
+        StartJob(bot, false, std::move(stops));
+    }
 
     class TofuTrainRidingAction : public Action
     {
@@ -420,9 +512,12 @@ namespace
             if (wanted.empty())
             {
                 botAI->TellMaster("Riding already matches yours.");
+                TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::RideShop);
+                BuyMounts(bot, botAI, false);
                 return true;
             }
 
+            TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::RideShop);
             std::vector<NpcSpawn const*> const trainers = InRange(bot, trainersByMap);
             std::vector<Stop> stops;
             std::vector<std::string> tooLow;
@@ -492,7 +587,10 @@ namespace
                 TofuBotReport::Say(bot, "Level too low to train riding", Join(tooLow));
             if (!noTrainer.empty())
                 TofuBotReport::Say(bot, "No riding trainer within " + RangeText() + " teaches", Join(noTrainer));
-            StartJob(bot, true, std::move(stops));
+            if (stops.empty())
+                BuyMounts(bot, botAI, false);
+            else
+                StartJob(bot, true, std::move(stops)); // the mounts come after it (Finish)
             return true;
         }
     };
@@ -506,93 +604,9 @@ namespace
         {
             if (!MayStart(bot, botAI, event))
                 return false;
-
-            uint32 const skill = bot->GetPureSkillValue(SKILL_RIDING);
-            if (skill < RIDING_APPRENTICE)
-            {
-                botAI->TellMaster("No riding skill, so no mount to buy. Use train riding first.");
-                return true;
-            }
-            int32 const groundNeed = skill >= RIDING_JOURNEYMAN ? 100 : 60;
-            int32 const flightNeed = skill >= RIDING_ARTISAN ? 280 : (skill >= RIDING_EXPERT ? 150 : 0);
-            TofuBots::MountPick::Speeds const owned = TofuBots::MountPick::OwnedSpeeds(bot);
-            bool const wantGround = owned.ground < groundNeed;
-            bool const wantFlight = owned.flight < flightNeed;
-            if (!wantGround && !wantFlight)
-            {
-                botAI->TellMaster("Already has the mounts for its riding skill.");
-                return true;
-            }
-
-            std::vector<Stop> stops;
-            std::vector<std::string> unsold;
-            std::vector<std::string> unpaid;
-            uint64 spent = 0;
-            uint64 unpaidCost = 0;
-            auto plan = [&](bool flying, int32 need)
-            {
-                Offer const offer = Cheapest(flying, need, skill);
-                if (!offer.vendor)
-                {
-                    unsold.push_back(std::string(flying ? "flying" : "ground") + " mount of " + std::to_string(need) + "% speed it can use");
-                    return;
-                }
-                if (spent + offer.price > bot->GetMoney())
-                {
-                    unpaid.push_back(ItemText(offer.item));
-                    unpaidCost += offer.price;
-                    return;
-                }
-                spent += offer.price;
-                AddWare(stops, *offer.vendor, offer.item);
-            };
-            if (wantGround)
-                plan(false, groundNeed);
-            if (wantFlight)
-                plan(true, flightNeed);
-
-            if (!unpaid.empty())
-                TofuBotReport::Say(bot, "Need more gold to buy a mount", ChatHelper::formatMoney(static_cast<uint32>(spent + unpaidCost - bot->GetMoney())) + " for " + Join(unpaid));
-            if (!unsold.empty())
-                TofuBotReport::Say(bot, "No vendor within " + RangeText() + " sells", Join(unsold));
-            StartJob(bot, false, std::move(stops));
+            TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::RideShop);
+            BuyMounts(bot, botAI, true);
             return true;
-        }
-
-    private:
-        struct Offer
-        {
-            NpcSpawn const* vendor = nullptr;
-            uint32 item = 0;
-            uint32 price = 0;
-        };
-
-        // The cheapest mount of this kind, at least this fast, that the bot can use and does not know; the nearest vendor on a tie.
-        Offer Cheapest(bool flying, int32 need, uint32 skill)
-        {
-            Offer best;
-            for (NpcSpawn const* vendor : InRange(bot, vendorsByMap))
-            {
-                for (uint32 item : vendor->offers)
-                {
-                    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-                    uint32 const mount = TaughtMount(proto);
-                    if (!mount || bot->HasSpell(mount) || bot->CanUseItem(proto) != EQUIP_ERR_OK)
-                        continue;
-                    if (proto->RequiredReputationFaction && static_cast<uint32>(bot->GetReputationRank(proto->RequiredReputationFaction)) < proto->RequiredReputationRank)
-                        continue;
-                    TofuBots::MountPick::Speeds const speeds = TofuBots::MountPick::SpeedsOf(mount, skill);
-                    if ((flying ? speeds.flight : speeds.ground) < need)
-                        continue;
-                    if (!sConditionMgr->IsObjectMeetToConditions(bot, sConditionMgr->GetConditionsForNpcVendorEvent(vendor->entry, item)))
-                        continue;
-                    uint32 const price = PriceAt(bot, vendor->faction, static_cast<uint32>(proto->BuyPrice));
-                    if (best.vendor && (price > best.price || (price == best.price && bot->GetExactDist(vendor->x, vendor->y, vendor->z) >= bot->GetExactDist(best.vendor->x, best.vendor->y, best.vendor->z))))
-                        continue;
-                    best = { vendor, item, price };
-                }
-            }
-            return best;
         }
     };
 
@@ -773,6 +787,8 @@ namespace
             DropJob(bot->GetGUID());
             if (!job.done.empty())
                 TofuBotReport::Say(bot, job.training ? "Trained riding" : "Bought and learned a mount", Join(job.done));
+            if (job.training)
+                BuyMounts(bot, botAI, false);
             return true;
         }
     };
@@ -865,6 +881,15 @@ public:
         if (!settings.enable)
             return;
 
+        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::RideShop, { [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/) -> std::optional<TofuBots::Tools::Stopped>
+        {
+            std::optional<ShopJob> const job = GetJob(bot->GetGUID());
+            if (!job)
+                return std::nullopt;
+            DropJob(bot->GetGUID());
+            return TofuBots::Tools::Stopped{ job->training ? "training riding" : "buying a mount", "" };
+        } });
+
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();
         RegisterIn<DruidAiObjectContext>();
@@ -878,7 +903,7 @@ public:
         AppendAll();
         appended = true;
         std::call_once(spawnCacheOnce, BuildSpawnCache);
-        LOG_INFO("module", "TofuBotsAdjustments: ride shop enabled (train riding, buy mount; trainers and vendors within {} yards on the bot's map).", static_cast<uint32>(settings.searchRange));
+        LOG_INFO("module", "TofuBotsAdjustments: ride shop enabled (train riding, which also buys mounts, and buy mount; trainers and vendors within {} yards on the bot's map).", static_cast<uint32>(settings.searchRange));
     }
 
 private:

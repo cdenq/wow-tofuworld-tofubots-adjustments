@@ -2,11 +2,11 @@
  * mod-tofubots-adjustments (Tofu Worldview): the Pacifist and Passive stances for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-19; reworked 2026-12-20.
  *
  * Unbot's stance buttons pick one of four stances; Defensive (no strategy) and Aggressive (stock "grind") are stock. Stance, movement mode (Follow, Hold Ground, Full Stay; BotStances.cpp), and the master's attack command are separate axes (Chris, 2026-12-20). This file adds:
- *  - "pacifist" (new strategy, both engines): the bot never fights, not even when a mob hits it or its master. Assist, grind, pulls, every attack, and every spell on a unit it could attack are 0. It still heals, cures, buffs, eats, drinks, loots, mounts, and takes every command but the attack commands.
+ *  - "pacifist" (new strategy, both engines): the bot never fights, not even when a mob hits it or its master. Assist, grind, pulls, every attack, and every spell on a unit it could attack are 0. It still heals, cures, buffs, eats, drinks, loots, mounts, and takes every command.
  *  - "passive" (the stock name, so random bots keep stock passive): for an own bot, it does nothing but take commands, follow or stay, and mount. On top of the pacifist rules every spell cast (heals, cures, and buffs included) and eating and drinking are 0.
  * Pacifist also stops spells that harm or hit enemies around the bot (any spell that is not positive, such as Thunder Clap, Consecration, Frost Nova, or Fan of Knives, and the attacking totems and traps).
  * Switching to either stance mid-fight stops the fight at once: a check every STOP_CHECK_MS per own bot interrupts a hostile cast or channel, turns off auto attack and Auto Shot, clears the target, and sends its pet and guardians back to follow on passive (their stance goes back to Playerbots.DefaultPetStance when the bot leaves the stance). The movement mode is untouched: on Follow the bot follows its master also while still in combat (stock "follow" is only in the non-combat engine), on Full Stay it stays, and on Hold Ground it returns to its spot.
- * The master's attack commands ("attack", "pull", "attack rti", "pull rti") do nothing on these stances; the bot says it can't attack and why. "summon" and the Tofu "mark" always run; the Tofu "tag" runs on Pacifist only (BotMarkTag.cpp never picks a Passive bot).
+ * The master's commands run over the stance (Chris, 2026-12-22): on an attack command the stance rests, pets included, until the order ends (BotOrders.cpp, Attacking), so the bot fights, heals, and cures as its class does, then it goes back to the stance without a word. "summon" and the Tofu "mark" and "tag" always run.
  * Random bots and selfbots keep stock passive (the stock multiplier) and never get pacifist. No playerbots file is edited: the strategy and trigger contexts are added to the ten class registries on the first world tick, which replaces the stock creator of "passive".
  */
 
@@ -45,6 +45,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotOrders.h"
 #include "TofuBotsCommon.h"
 
 #include <atomic>
@@ -66,7 +67,7 @@ namespace
     std::string const TOFU_MARK_PREFIX = "tofu mark"; // BotMarkTag.cpp: "tofu mark", "tofu mark tag job"
     std::string const TOFU_TAG_PREFIX = "tofu tag";   // BotMarkTag.cpp: "tofu tag"
 
-    // The master's attack commands (stock actions of the chat commands "attack", "pull", "attack rti", "pull rti"): refused on Pacifist and Passive, with a reply.
+    // The master's attack commands (stock action names; BotOrders.cpp notes the order).
     std::set<std::string> const ATTACK_COMMANDS = { "attack my target", "pull my target", "attack rti target", "pull rti target" };
     // Actions that pick a target or start a fight on the bot's own: 0 on Pacifist and Passive.
     std::set<std::string> const PICKS_TARGETS = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "attack least hp target", "pet attack", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "tofu gathering pull", "tofu gathering engage", "tofu gathering taunt" };
@@ -79,7 +80,6 @@ namespace
     std::set<std::string> const FOOD = { "eat", "drink" };
 
     constexpr uint32 STOP_CHECK_MS = 200;               // how often an own bot on Pacifist or Passive is checked for a fight to drop
-    constexpr uint32 REFUSE_REPEAT_MS = 3 * IN_MILLISECONDS; // at most one "I can't attack" reply per bot in this time
     constexpr uint32 STANCE_FOLLOW_CHECK_MS = 500;
 
     bool enable = false;
@@ -101,15 +101,7 @@ namespace
 
     bool HasEither(PlayerbotAI* botAI, std::string const& name) { return botAI->HasStrategy(name, BOT_STATE_NON_COMBAT) || botAI->HasStrategy(name, BOT_STATE_COMBAT); }
 
-    // The stance name ("Pacifist" or "Passive") for the reply, or empty when the bot is on neither.
-    std::string StanceOf(PlayerbotAI* botAI)
-    {
-        if (HasEither(botAI, PASSIVE_NAME))
-            return "Passive";
-        if (HasEither(botAI, PACIFIST_NAME))
-            return "Pacifist";
-        return "";
-    }
+    bool OnStance(PlayerbotAI* botAI) { return HasEither(botAI, PASSIVE_NAME) || HasEither(botAI, PACIFIST_NAME); }
 
     bool StartsWith(std::string const& text, std::string const& prefix) { return text.compare(0, prefix.size(), prefix) == 0; }
 
@@ -118,7 +110,6 @@ namespace
     struct StanceState
     {
         uint32 lastCheckMs = 0;
-        uint32 lastRefuseMs = 0;
         bool petsHeld = false; // this file set the bot's pets passive
     };
 
@@ -224,31 +215,13 @@ namespace
         bot->SetSelection(ObjectGuid::Empty);
     }
 
-    // The reply to an attack command on Pacifist or Passive, at most once per REFUSE_REPEAT_MS.
-    void RefuseAttack(Player* bot, PlayerbotAI* botAI, std::string const& stance)
-    {
-        uint32 const now = getMSTime();
-        {
-            std::lock_guard<std::mutex> guard(stateLock);
-            StanceState& state = states[bot->GetGUID()];
-            if (state.lastRefuseMs && getMSTimeDiff(state.lastRefuseMs, now) < REFUSE_REPEAT_MS)
-                return;
-            state.lastRefuseMs = now;
-        }
-        // Identical for every bot on that stance, so the channel folds it: "Refused to attack, set to Pacifist: a, b."
-        botAI->TellMaster("Refused to attack, set to " + stance + ".");
-    }
-
     // ---------------------------------------------------------------- shared rule
 
     // 1 or 0 for the actions both stances decide the same way; -1 when the stance's own rule decides.
-    float CommonRule(Player* bot, PlayerbotAI* botAI, Action* action, std::string const& name, std::string const& stance)
+    float CommonRule(Player* bot, PlayerbotAI* botAI, Action* action, std::string const& name)
     {
-        if (ATTACK_COMMANDS.count(name))
-        {
-            RefuseAttack(bot, botAI, stance);
-            return 0.0f;
-        }
+        if (TofuBots::Orders::Attacking(bot) || ATTACK_COMMANDS.count(name))
+            return 1.0f;
         if (COMMANDS.count(name) || StartsWith(name, TOFU_MARK_PREFIX) || StartsWith(name, TOFU_TAG_PREFIX))
             return 1.0f;
         if (PICKS_TARGETS.count(name))
@@ -279,7 +252,7 @@ namespace
         {
             if (!action || !bot || !IsOwnStanceBot(bot, botAI))
                 return 1.0f;
-            float const common = CommonRule(bot, botAI, action, action->getName(), "Pacifist");
+            float const common = CommonRule(bot, botAI, action, action->getName());
             return common >= 0.0f ? common : 1.0f;
         }
     };
@@ -296,7 +269,7 @@ namespace
             if (!IsOwnStanceBot(bot, botAI))
                 return stock.GetValue(action);
             std::string const name = action->getName();
-            float const common = CommonRule(bot, botAI, action, name, "Passive");
+            float const common = CommonRule(bot, botAI, action, name);
             if (common >= 0.0f)
                 return common;
             if (FOOD.count(name) || dynamic_cast<CastSpellAction*>(action))
@@ -318,7 +291,7 @@ namespace
 
         bool IsActive() override
         {
-            if (!bot || !bot->IsAlive() || !bot->IsInCombat() || !IsOwnStanceBot(bot, botAI))
+            if (!bot || !bot->IsAlive() || !bot->IsInCombat() || !IsOwnStanceBot(bot, botAI) || TofuBots::Orders::Attacking(bot))
                 return false;
             Player* master = botAI->GetMaster();
             if (!master || master->GetMapId() != bot->GetMapId())
@@ -410,7 +383,7 @@ public:
         RegisterIn<ShamanAiObjectContext>();
         RegisterIn<WarlockAiObjectContext>();
         registered = true;
-        LOG_INFO("module", "TofuBotsAdjustments: pacifist and passive stances for own bots enabled (pacifist never fights but heals and cures; passive does nothing; a fight stops at once on the switch, pets included; on Follow they follow in combat too; attack and pull are refused; summon and mark always run, tag on pacifist only; random bots keep stock passive).");
+        LOG_INFO("module", "TofuBotsAdjustments: pacifist and passive stances for own bots enabled (pacifist never fights but heals and cures; passive does nothing; a fight stops at once on the switch, pets included; on Follow they follow in combat too; attack rests the stance until the order ends; summon, mark, and tag always run; random bots keep stock passive).");
     }
 
 private:
@@ -447,7 +420,7 @@ public:
         if (!TofuBots::IsOwnBot(player))
             return;
 
-        bool const onStance = !StanceOf(botAI).empty();
+        bool const onStance = OnStance(botAI) && !TofuBots::Orders::Attacking(player);
         if (onStance && player->IsAlive())
         {
             StopFighting(player, botAI);
