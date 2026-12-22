@@ -1,8 +1,8 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the shared part of the profession jobs of a player's own bots (altbots, class bots, autonomous alts while grouped with him), and "buy tools" and "stop profession". Interface: BotTools.h.
+ * mod-tofubots-adjustments (Tofu Worldview): the shared part of the profession jobs of a player's own bots (altbots, class bots, autonomous alts while grouped with him), and "buy tools", "stop profession", "stop training", and "stop action". Interface: BotTools.h.
  *
  * Profession jobs as overrides (Chris, 2026-12-22): train <profession> (BotProfessions.cpp), fish (BotFishing.cpp), harvest (BotHarvest.cpp), train riding and buy mount (BotRideShop.cpp), and the tool trip below register here. While one runs, the multiplier "tofu profession work" keeps the bot from following, staying, or going back to its spot, and, out of combat, from starting or joining fights, casting, eating, or looting on its own; its strategies are not touched, so when the job ends its own stance and movement mode go on by themselves. A bot attacked itself defends as usual, and the master's attack commands run. A Full Stay or Hold Ground bot walks back to where it stood when the job began ("tofu work return"); that spot is in memory, so after a relog it is where the bot logged in. One job runs at a time: a new one ends the others.
- * Ending one: "stop profession", or any movement command of the master (summon, follow, stay, hold ground: TofuBots::Orders::IsMoveCommand), noted in the chat hooks and acted on by the bot's own update, also in combat. After a movement command it does not walk back.
+ * Ending one: "stop profession" (every job), "stop training" (train <profession>, fish train, train riding; Unbot's Stop Training), "stop action" (the rest: fish, harvest, buy tools, and out of combat a cast in progress such as a craft; Unbot's Stop Action), or any movement command of the master (summon, follow, stay, hold ground: TofuBots::Orders::IsMoveCommand), noted in the chat hooks and acted on by the bot's own update, also in combat. After a movement command it does not walk back.
  *
  * Tools: for one skill, or for "buy tools" the gathering tools (skinning knife, mining pick, fishing pole, each for a skill it has). Order: bags and equipped (the core's totem category test where the tool has one, so a Gnomish Army Knife counts); its own bank, taken directly, no banker needed; the guild bank, every tab its rank may take from, at the nearest guild vault; then vendors: the nearest on its map that sells one for gold with unlimited stock and is not hostile, and on to the next for the rest. Gold it lacks for the vendor comes from the guild bank when it may take it. Enchanting and Engineering also take a rod or an engineer's tool from the banks when there is one; the training plan makes them otherwise.
  *
@@ -86,6 +86,10 @@ namespace
     std::string const JOB = "tofu tools job";
     std::string const CMD_STOP = "stop profession";
     std::string const ACT_STOP = "tofu stop profession";
+    std::string const CMD_STOP_TRAINING = "stop training";
+    std::string const ACT_STOP_TRAINING = "tofu stop training";
+    std::string const CMD_STOP_ACTION = "stop action";
+    std::string const ACT_STOP_ACTION = "tofu stop action";
     std::string const RETURN = "tofu work return"; // back to its Full Stay or Hold Ground spot after a job
     std::string const MULTIPLIER_NAME = "tofu profession work";
 
@@ -780,25 +784,51 @@ namespace
         return calledAway.erase(guid) != 0;
     }
 
+    // The tool trip that runs belongs to another job.
+    bool TripForJob(Player* bot)
+    {
+        std::optional<ToolJob> const job = GetJob(bot->GetGUID());
+        return job && job->skill;
+    }
+
     bool AnyRunning(Player* bot)
     {
         return std::any_of(hooks.begin(), hooks.end(), [bot](TofuBots::Tools::JobHooks const& hook) { return hook.running && hook.running(bot); });
     }
 
-    // Ends the jobs of the bot but this one, one line each. False when there was none.
-    bool StopJobs(Player* bot, PlayerbotAI* botAI, bool byCommand, TofuBots::Tools::Job except = TofuBots::Tools::Job::Count)
+    enum class StopKind
+    {
+        Every,
+        Training, // jobs that train (JobHooks::training)
+        Action    // the others
+    };
+
+    // Ends the jobs of the bot of this kind but this one, one line each. False when there was none.
+    bool StopJobs(Player* bot, PlayerbotAI* botAI, bool byCommand, TofuBots::Tools::Job except = TofuBots::Tools::Job::Count, StopKind kind = StopKind::Every)
     {
         bool any = false;
         for (size_t i = 0; i < hooks.size(); ++i)
         {
             if (!hooks[i].stop || i == static_cast<size_t>(except))
                 continue;
+            if (kind != StopKind::Every)
+            {
+                // A tool trip for another job goes with that job.
+                if (i == static_cast<size_t>(TofuBots::Tools::Job::ToolTrip) && TripForJob(bot))
+                    continue;
+                bool const trains = hooks[i].training && hooks[i].training(bot);
+                if (trains != (kind == StopKind::Training))
+                    continue;
+            }
             std::optional<TofuBots::Tools::Stopped> const stopped = hooks[i].stop(bot, botAI, byCommand);
             if (!stopped)
                 continue;
             any = true;
             TofuBotReport::Say(bot, "Stopped " + stopped->what, stopped->detail);
         }
+        // The tool trip of the job that ended.
+        if (any && kind != StopKind::Every && TripForJob(bot))
+            TofuBots::Tools::DropTrip(bot);
         return any;
     }
 
@@ -931,6 +961,33 @@ namespace
                 botAI->TellMaster("Not busy with a profession.");
             return true;
         }
+    };
+
+    // "stop training" and "stop action".
+    class TofuStopKindAction : public Action
+    {
+    public:
+        TofuStopKindAction(PlayerbotAI* botAI, std::string const& name, StopKind kind) : Action(botAI, name), kind(kind) {}
+
+        bool Execute(Event event) override
+        {
+            if (!IsToolsBot(bot, botAI) || event.getOwner() != botAI->GetMaster())
+                return false;
+            bool stopped = StopJobs(bot, botAI, true, TofuBots::Tools::Job::Count, kind);
+            // A craft, enchant, or gathering cast of its own; training's casts are left alone.
+            if (kind == StopKind::Action && !stopped && !bot->IsInCombat() && !AnyRunning(bot) && bot->IsNonMeleeSpellCast(false))
+            {
+                bot->InterruptNonMeleeSpells(false);
+                TofuBotReport::Say(bot, "Stopped casting");
+                stopped = true;
+            }
+            if (!stopped)
+                botAI->TellMaster(kind == StopKind::Training ? "Not training." : "Nothing to stop.");
+            return true;
+        }
+
+    private:
+        StopKind kind;
     };
 
     class TofuWorkReturnTrigger : public Trigger
@@ -1229,6 +1286,8 @@ namespace
         {
             triggers.push_back(new TriggerNode(CMD_BUY, { NextAction(ACT_BUY, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_STOP, { NextAction(ACT_STOP, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_STOP_TRAINING, { NextAction(ACT_STOP_TRAINING, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_STOP_ACTION, { NextAction(ACT_STOP_ACTION, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(JOB, { NextAction(JOB, ACTION_MOVE + 9.0f) }));
             triggers.push_back(new TriggerNode(RETURN, { NextAction(RETURN, ACTION_MOVE + 9.0f) }));
         }
@@ -1252,6 +1311,8 @@ namespace
         {
             creators[CMD_BUY] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_BUY); };
             creators[CMD_STOP] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP); };
+            creators[CMD_STOP_TRAINING] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP_TRAINING); };
+            creators[CMD_STOP_ACTION] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP_ACTION); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuToolsJobTrigger(botAI); };
             creators[RETURN] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuWorkReturnTrigger(botAI); };
         }
@@ -1264,6 +1325,8 @@ namespace
         {
             creators[ACT_BUY] = [](PlayerbotAI* botAI) -> Action* { return new TofuBuyToolsAction(botAI); };
             creators[ACT_STOP] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopProfessionAction(botAI); };
+            creators[ACT_STOP_TRAINING] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopKindAction(botAI, ACT_STOP_TRAINING, StopKind::Training); };
+            creators[ACT_STOP_ACTION] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopKindAction(botAI, ACT_STOP_ACTION, StopKind::Action); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuToolsJobAction(botAI); };
             creators[RETURN] = [](PlayerbotAI* botAI) -> Action* { return new TofuWorkReturnAction(botAI); };
         }

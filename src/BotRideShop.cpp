@@ -888,7 +888,7 @@ public:
                 return std::nullopt;
             DropJob(bot->GetGUID());
             return TofuBots::Tools::Stopped{ job->training ? "training riding" : "buying a mount", "" };
-        } });
+        }, [](Player* /*bot*/) { return true; } });
 
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();

@@ -2811,7 +2811,7 @@ public:
                 return HasJob(bot->GetGUID()); // ending: it puts its things back
             std::optional<TrainJob> const job = GetJob(bot->GetGUID());
             return job && !job->paused;
-        }, StopTraining });
+        }, StopTraining, [](Player* /*bot*/) { return true; } });
         std::string tabs;
         for (uint8 tab : settings.tabs)
             tabs += (tabs.empty() ? "" : ",") + std::to_string(tab + 1);

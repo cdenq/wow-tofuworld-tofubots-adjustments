@@ -48,6 +48,20 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 - The core clears today's dailies, the weeklies, and the monthlies in memory only for game clients, so bots that were online at the reset kept their old lists. When the core moves a reset time forward, this clears the same list on every online bot, random bots included.
 - Log line at each reset: `TofuBotsAdjustments: daily quest reset: cleared on N online bot(s).` (also `weekly`, `monthly`).
 
+### Role (`src/BotRoles.cpp`, no keys)
+
+- `role`: the bot says its role (Tank, Healer, Melee, or Ranged), read from its talents.
+- `role all` in party or raid chat: one of the master's bots lists the whole group by role, players included, and who is offline (`Tank 1: a.`).
+
+### Hearthstone (`src/BotHearthstone.cpp`, no keys)
+
+- When a player sets his hearthstone, his own bots in his party or raid that are online get the same home, wherever they stand. Bots the innkeeper is hostile to are left out.
+- Report: `Hearthstone set to <place>: all <n> bots.`
+
+### Stopping profession work (`src/BotTools.cpp`)
+
+- `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`) and, out of combat, a cast in progress such as a craft.
+
 ### Group flights (`src/BotFlights.cpp`, keys `TofuBotsAdjustments.Flights.*`)
 
 - When a player learns a flight path, every own bot of his that is online learns it too, on any map. When he talks to a flight master, they learn that stop even if he knew it. `qnpc` with a flight master targeted sends the bots there to learn it.

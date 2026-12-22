@@ -2080,7 +2080,7 @@ public:
         TofuAutonomousAlt::SetHeldItemCheck(IsHeldForFishing);
         if (!settings.enable)
             return;
-        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Fishing, { [](Player* bot) { return LoopOn(bot) || HasServiceJob(bot->GetGUID()); }, StopFishing });
+        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Fishing, { [](Player* bot) { return LoopOn(bot) || HasServiceJob(bot->GetGUID()); }, StopFishing, LoopTrains });
 
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();

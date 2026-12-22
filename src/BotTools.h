@@ -38,6 +38,8 @@ namespace TofuBots::Tools
         bool (*running)(Player* bot) = nullptr;
         // Ends the job and everything it left on the bot (paused jobs too); nothing when there was none. byCommand: "stop profession" and the like, not a movement command. Bot's thread.
         std::optional<Stopped> (*stop)(Player* bot, PlayerbotAI* botAI, bool byCommand) = nullptr;
+        // What it does now is training: "stop training" ends it and "stop action" leaves it. nullptr: never. Any thread.
+        bool (*training)(Player* bot) = nullptr;
     };
 
     // Called once per job on the first world tick.
