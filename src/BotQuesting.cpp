@@ -11,7 +11,7 @@
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle, at the bot's formation slot (its distance and angle from the leader's facing), so vehicles keep the formation while moving; with no slot (melee) at VEHICLE_FOLLOW_DISTANCE and a random angle. Stock follow moves the bot's body, not the vehicle.
  *   spell mirror   when the master presses a spell of a vehicle he drives, whether or not his own cast works, each bot of his in another vehicle that has the same spell casts it once on the same target or position, as soon as its own range, line of sight, and cooldowns allow within MIRROR_HOLD_MS of the press. Pressing again renews it.
- *   spell list     when the bot takes a vehicle seat that can cast, it whispers the vehicle's spells once (the "vcast ?" text); again after it changes vehicle.
+ *   spell list     when the bot takes a vehicle seat that can cast, it says the vehicle's spells once (the "vcast ?" text); again after it changes vehicle. After a "ride" in party or raid chat the ride report lists them once per kind of vehicle instead (BotRideReport.cpp).
  *
  * No playerbots file is edited. Triggers, actions, and the strategy "tofu questing" are registered into the ten class registries (public statics of the class AiObjectContexts) on the first world tick, as bot spells does, and "+tofu questing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it; who may command is also checked in the actions.
  */
@@ -68,7 +68,9 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotQuestTally.h"
+#include "BotRideReport.h"
 #include "BotRiding.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 #include "TofuQuestReward.h"
 #include "TofuQuestVersions.h"
@@ -445,13 +447,8 @@ namespace
     std::string VehicleSpellText(Creature* vehicle)
     {
         std::string list;
-        for (uint8 i = 0; i < VEHICLE_BAR_SLOTS; ++i)
-        {
-            SpellInfo const* info = sSpellMgr->GetSpellInfo(vehicle->m_spells[i]);
-            if (!info || info->IsPassive())
-                continue;
-            list += " " + std::to_string(i + 1) + " " + ChatHelper::FormatSpell(info);
-        }
+        for (std::string const& piece : TofuBots::RideReport::SpellPieces(vehicle))
+            list += " " + piece;
         if (list.empty())
             return "My vehicle (" + vehicle->GetName() + ") has no spells I can cast.";
         return "Vehicle spells (" + vehicle->GetName() + "):" + list;
@@ -579,10 +576,11 @@ namespace
     }
 
     // Equips a lance from the bot's bags and records the weapons it replaced. Returns false with the text to say.
-    bool EquipLance(Player* bot, std::string const& mountName, std::string& text)
+    // text is what the bot says by itself; on failure, result and detail are the same for the ride report.
+    bool EquipLance(Player* bot, std::string const& mountName, std::string& text, std::string& result, std::string& detail)
     {
         Item* lance = nullptr;
-        InventoryResult result = EQUIP_ERR_ITEM_NOT_FOUND;
+        InventoryResult equipResult = EQUIP_ERR_ITEM_NOT_FOUND;
         for (Item* item : BagItems(bot))
         {
             if (!IsLance(item->GetTemplate()))
@@ -592,24 +590,27 @@ namespace
             if (check == EQUIP_ERR_OK)
             {
                 lance = item;
-                result = check;
+                equipResult = check;
                 break;
             }
             if (!lance)
             {
                 lance = item;
-                result = check;
+                equipResult = check;
             }
         }
         if (!lance)
         {
             text = "I need a lance to ride " + mountName + ", and I have none (Argent Lance, Alliance Lance, or Horde Lance).";
+            result = "No lance";
             return false;
         }
         std::string const lanceText = ChatHelper::FormatItem(lance->GetTemplate());
-        if (result != EQUIP_ERR_OK)
+        if (equipResult != EQUIP_ERR_OK)
         {
-            text = "I could not equip " + lanceText + ": " + EquipErrorText(result) + ".";
+            text = "I could not equip " + lanceText + ": " + EquipErrorText(equipResult) + ".";
+            result = "Could not equip a lance";
+            detail = EquipErrorText(equipResult);
             return false;
         }
 
@@ -624,6 +625,8 @@ namespace
             if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, room, offHand, false) != EQUIP_ERR_OK)
             {
                 text = "I could not equip " + lanceText + ": my bags have no room for my off hand.";
+                result = "Could not equip a lance";
+                detail = "no bag room for the off hand";
                 return false;
             }
         }
@@ -636,6 +639,7 @@ namespace
         if (!lance->IsEquipped())
         {
             text = "I could not equip " + lanceText + ".";
+            result = "Could not equip a lance";
             return false;
         }
         SetLanceSwap(bot->GetGUID(), swap);
@@ -1339,8 +1343,11 @@ namespace
             Player* master = CommandingMaster(bot, botAI, event);
             if (!master)
                 return false;
+            TofuBots::RideReport::Begin(master, bot);
             if (bot->GetVehicle())
             {
+                if (TofuBots::RideReport::AlreadyRiding(bot))
+                    return false;
                 botAI->TellMaster("I am already in a vehicle. Whisper 'leave vehicle' first.");
                 return false;
             }
@@ -1353,13 +1360,15 @@ namespace
                 target = NearestRideTarget(bot);
                 if (!target)
                 {
-                    botAI->TellMaster("I see nothing to get on within " + std::to_string(static_cast<uint32>(RIDE_SEARCH_RANGE)) + " yards. Target the vehicle or the NPC.");
+                    if (!TofuBots::RideReport::Failed(bot, "Nothing to get on within " + std::to_string(static_cast<uint32>(RIDE_SEARCH_RANGE)) + " yards"))
+                        botAI->TellMaster("I see nothing to get on within " + std::to_string(static_cast<uint32>(RIDE_SEARCH_RANGE)) + " yards. Target the vehicle or the NPC.");
                     return false;
                 }
             }
             if (!CanRide(target))
             {
-                botAI->TellMaster("I cannot get on that.");
+                if (!TofuBots::RideReport::Failed(bot, "Cannot get on that"))
+                    botAI->TellMaster("I cannot get on that.");
                 return false;
             }
             Job job;
@@ -1369,9 +1378,10 @@ namespace
             job.needsLance = NeedsLance(target);
             if (job.needsLance && !bot->HasAura(SPELL_LANCE_EQUIPPED))
             {
-                std::string text;
-                bool const equipped = EquipLance(bot, target->GetName(), text);
-                botAI->TellMaster(text);
+                std::string text, result, detail;
+                bool const equipped = EquipLance(bot, target->GetName(), text, result, detail);
+                if (!(equipped ? TofuBots::RideReport::LanceEquipped(bot) : TofuBots::RideReport::Failed(bot, result, detail)))
+                    botAI->TellMaster(text);
                 if (!equipped)
                     return false;
             }
@@ -1817,7 +1827,8 @@ namespace
             if (getMSTimeDiff(job->startMs, getMSTime()) > JOB_TIMEOUT_MS)
             {
                 DropJob(bot->GetGUID());
-                botAI->TellMaster("I could not get there in time; gave up.");
+                if (job->type != JobType::Ride || !TofuBots::RideReport::Failed(bot, "Could not get there in time"))
+                    botAI->TellMaster("I could not get there in time; gave up.");
                 return false;
             }
             if (bot->IsNonMeleeSpellCast(false))
@@ -1833,11 +1844,20 @@ namespace
             return false;
         }
 
+        // A ride that failed: the ride report has the result, or the bot says the text itself.
+        bool FailRide(std::string const& text, std::string const& result)
+        {
+            DropJob(bot->GetGUID());
+            if (!TofuBots::RideReport::Failed(bot, result))
+                botAI->TellMaster(text);
+            return false;
+        }
+
         bool DoRide(Job const& job)
         {
             Unit* target = botAI->GetUnit(job.unitTarget);
             if (!target || !target->IsInWorld() || target->GetMapId() != bot->GetMapId())
-                return Fail("What I should get on is gone.");
+                return FailRide("What I should get on is gone.", "It is gone");
             if (bot->GetVehicle())
             {
                 DropJob(bot->GetGUID());
@@ -1847,18 +1867,19 @@ namespace
             {
                 // MoveTo also returns false while an earlier move is still running, so only a bot that cannot move at all gives up at once; otherwise the job timeout ends it.
                 if (!MoveTo(target, RIDE_DISTANCE - 1.0f) && !IsMovingAllowed())
-                    return Fail("I cannot move right now.");
+                    return FailRide("I cannot move right now.", "Cannot move");
                 return true;
             }
 
             bot->StopMoving();
             if (job.needsLance && !bot->HasAura(SPELL_LANCE_EQUIPPED))
-                return Fail("I need a lance equipped to ride " + target->GetName() + ".");
+                return FailRide("I need a lance equipped to ride " + target->GetName() + ".", "Lost its lance on the way");
             // Mounted players cannot click vehicles; a druid leaves its form first (Chris, 2026-12-20; the core's vehicle entry removes mounts, not forms), and druid forms puts its spec form back after it gets out.
             TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
             if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
                 bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
             NoteLanceClick(bot->GetGUID());
+            TofuBots::RideReport::Clicked(bot);
             target->HandleSpellClick(bot);
             if (!bot->GetVehicle())
             {
@@ -1957,7 +1978,8 @@ namespace
                 std::lock_guard<std::mutex> guard(stateLock);
                 announcedVehicles[bot->GetGUID()] = vehicle->GetGUID();
             }
-            botAI->TellMaster(VehicleSpellText(vehicle));
+            if (!TofuBots::RideReport::ListsSpellsOf(bot))
+                botAI->TellMaster(VehicleSpellText(vehicle));
             return true;
         }
     };
@@ -2078,10 +2100,10 @@ namespace
             if (back.empty())
             {
                 if ((swap->mainHand && !mainHand) || (swap->offHand && !offHand))
-                    botAI->TellMaster("I could not find my weapons to put back on.");
+                    TofuBotReport::Say(bot, "Could not find the weapons to put back on");
                 return false;
             }
-            botAI->TellMaster("Put my " + (back.size() == 1 ? back[0] : back[0] + " and " + back[1]) + " back on.");
+            TofuBotReport::Say(bot, "Put weapons back on", back.size() == 1 ? back[0] : back[0] + " and " + back[1]);
             return true;
         }
     };
