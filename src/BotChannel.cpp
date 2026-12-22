@@ -6,6 +6,7 @@
  * - The master is put in the channel on the world thread the first time one of his bots has something to say (as /join does), at least 5 s after he logs in, so the client's own rejoin of the channels it remembers comes first. The core has no hook for joining or leaving a channel and its member check is private, so his client's CMSG_JOIN_CHANNEL and CMSG_LEAVE_CHANNEL packets for this channel are watched (ServerScript::CanPacketReceive, by account). Until he is in it, and after he leaves it with /leave (respected until his next login), the bots whisper as before.
  * - Summary lines that no bot says (the quest tally, BotQuestTally.cpp) are sent with the master as the sender.
  * - Report standard (playerbots fork TofuBotReport.h; claude/reference/bot-reports.md): a line about an open event of the master (TofuBotReport::Covers: it names the quest of an open quest round, or is a stock quest reply while one is open) is held back and written to Server.log, because the event's summary reports it. Every other line from his own bots, except answers to a whisper command, waits FOLD_MS after his bots' last line and is folded by result: a result two or more bots gave becomes one line "<result>: a, b." ("all <n> bots" when it is every own bot in his group; a TofuBotReport::Say detail in parentheses after the name), sent by the master; a result one bot gave is sent by that bot as it said it. This works with the channel on or off (off: whispers and system messages, as BotLine and MasterLine do).
+ * - Opened containers: stock playerbots says "Opened item: <name>" per bot and item, seconds apart. Those lines wait OPENED_QUIET_MS after the last one (at most OPENED_MAX_MS after the first) and go out as one line: "Opened <item>: a, b." for one kind of item, "Opened items: a (<item>, <item>), b (<item>)." for several.
  */
 
 #include "BotChannel.h"
@@ -46,6 +47,9 @@ namespace
     constexpr size_t MAX_LINE = 240; // the client cuts chat messages at 255 characters
     constexpr uint32 FOLD_MS = 1500; // a master's bot lines wait this long after his bots' last line, then fold by result
     constexpr uint32 FOLD_CHECK_MS = 250;
+    constexpr uint32 OPENED_QUIET_MS = 4000; // opened containers: wait this long after the last one, because bots open theirs one at a time
+    constexpr uint32 OPENED_MAX_MS = 20000;  // but no longer than this after the first
+    std::string const OPENED_PREFIX = "Opened item: "; // stock OpenItemAction::OpenItem
 
     struct Settings
     {
@@ -84,6 +88,30 @@ namespace
         std::vector<FoldLine> lines;
     };
     std::unordered_map<ObjectGuid, FoldQueue> folds;
+
+    // Containers a master's bots opened, waiting for their one line: per bot (in arrival order) the names of what it opened, each once.
+    struct OpenedQueue
+    {
+        uint32 firstMs = 0;
+        uint32 lastMs = 0;
+        std::vector<std::pair<std::string, std::vector<std::string>>> bots;
+    };
+    std::unordered_map<ObjectGuid, OpenedQueue> openedItems;
+
+    void NoteOpened(ObjectGuid master, std::string const& botName, std::string const& item)
+    {
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(lock);
+        OpenedQueue& queue = openedItems[master];
+        if (queue.bots.empty())
+            queue.firstMs = now;
+        queue.lastMs = now;
+        auto it = std::find_if(queue.bots.begin(), queue.bots.end(), [&botName](auto const& entry) { return entry.first == botName; });
+        if (it == queue.bots.end())
+            queue.bots.push_back({ botName, { item } });
+        else if (std::find(it->second.begin(), it->second.end(), item) == it->second.end())
+            it->second.push_back(item);
+    }
 
     void LoadSettings()
     {
@@ -167,6 +195,11 @@ namespace
             LOG_INFO("module", "TofuBotsAdjustments: report: {} to {} (in the summary): {}", bot->GetName(), master->GetName(), text);
             return true;
         }
+        if (text.compare(0, OPENED_PREFIX.size(), OPENED_PREFIX) == 0)
+        {
+            NoteOpened(master->GetGUID(), bot->GetName(), text.substr(OPENED_PREFIX.size()));
+            return true;
+        }
         FoldLine line;
         line.bot = bot->GetGUID();
         line.botName = bot->GetName();
@@ -195,6 +228,45 @@ namespace
                     if (IsOwnBotOf(member, master))
                         ++count;
         return count;
+    }
+
+    // World thread: posts each master's one line about the containers his bots opened, once they have been quiet for OPENED_QUIET_MS.
+    void FlushOpened()
+    {
+        uint32 const now = getMSTime();
+        std::vector<std::pair<ObjectGuid, OpenedQueue>> ready;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            for (auto it = openedItems.begin(); it != openedItems.end();)
+            {
+                if (getMSTimeDiff(it->second.lastMs, now) < OPENED_QUIET_MS && getMSTimeDiff(it->second.firstMs, now) < OPENED_MAX_MS)
+                {
+                    ++it;
+                    continue;
+                }
+                ready.emplace_back(it->first, std::move(it->second));
+                it = openedItems.erase(it);
+            }
+        }
+        for (auto const& [masterGuid, queue] : ready)
+        {
+            Player* master = ObjectAccessor::FindPlayer(masterGuid);
+            if (!master || !master->IsInWorld())
+                continue;
+            std::string const& first = queue.bots.front().second.front();
+            bool const oneKind = std::all_of(queue.bots.begin(), queue.bots.end(), [&first](auto const& entry) { return entry.second.size() == 1 && entry.second.front() == first; });
+            std::vector<std::pair<std::string, std::string>> names;
+            for (auto const& [botName, items] : queue.bots)
+            {
+                std::string detail;
+                if (!oneKind)
+                    for (std::string const& item : items)
+                        detail += (detail.empty() ? "" : ", ") + item;
+                names.push_back({ botName, detail });
+            }
+            for (std::string const& text : TofuBotReport::ResultLines(oneKind ? "Opened " + first : "Opened items", names, OwnBotCount(master)))
+                TofuBots::Channel::MasterLine(master, text);
+        }
     }
 
     // World thread: sends the masters' folded lines once their bots have been quiet for FOLD_MS.
@@ -344,6 +416,7 @@ public:
         {
             foldTimer = 0;
             FlushFolds();
+            FlushOpened();
         }
         joinTimer += diff;
         if (joinTimer < JOIN_CHECK_MS)
