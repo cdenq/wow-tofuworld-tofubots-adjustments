@@ -152,6 +152,12 @@ Whisper or party chat `buy tools` from the bot's master (own bots only). For eac
 
 - Startup log lines: `TofuBotsAdjustments: buy tools found <n> tool vendor spawn(s) on <m> map(s).`, `TofuBotsAdjustments: buy tools enabled (vendors within 1500 yards on the bot's map).`
 
+### Riding and mounts on command (`src/BotRideShop.cpp`, keys `TofuBotsAdjustments.RideShop.*`)
+
+Whisper or party chat from the bot's master (own bots only). `train riding`: the bot learns the riding ranks up to its master's riding skill, and Cold Weather Flying when he has it, at the nearest riding trainers on its map. `buy mount`: the bot checks that it knows a mount for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%; a druid's flight form counts as its flyer), then buys and learns the cheapest vendor mount of each kind it lacks. Both walk there, pay with the bot's own gold, do what the gold covers, and say what is left out and why.
+
+- Startup log lines: `TofuBotsAdjustments: ride shop found <n> riding trainer spawn(s) and <m> mount vendor spawn(s).`, `TofuBotsAdjustments: ride shop enabled (train riding, buy mount; trainers and vendors within 1500 yards on the bot's map).`
+
 ### Profession training (`src/BotProfessions.cpp`, keys `TofuBotsAdjustments.Professions.*`)
 
 Whisper or party chat `train <profession>` from the bot's master (own bots only): `alchemy`, `blacksmithing`, `enchanting`, `engineering`, `inscription`, `jewelcrafting`, `leatherworking`, `tailoring`, `cooking`, or `first aid`; `train stop` stops it. The bot must be in its master's guild and at the guild hub (mod-autonomous-altbots' `AutonomousAltBots.Hub.*` point and radius). It levels the profession to its target, the skill its profession bonus needs: Alchemy 435 (the Northrend flasks Mixology boosts), Blacksmithing 400, Enchanting 400, Engineering 410, Inscription 400, Jewelcrafting 375 (dailies), Leatherworking 400, Tailoring 420, Cooking 350 (dailies), First Aid 400 (past 350 the only trainer bandage is Frostweave Bandage, so it stops where that turns gray if that is below 400).
@@ -322,6 +328,13 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Tools.Enable` | 0 | The `buy tools` command (read at startup to register) |
 | `TofuBotsAdjustments.Tools.SearchRange` | 1500 | Yards from the bot to the farthest vendor it walks to (at least 50) |
 
+### Riding and mounts
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TofuBotsAdjustments.RideShop.Enable` | 0 | The `train riding` and `buy mount` commands (read at startup to register) |
+| `TofuBotsAdjustments.RideShop.SearchRange` | 1500 | Yards to the farthest riding trainer or mount vendor on the bot's map |
+
 ### Profession training, harvest, stances, and movement
 
 | Key | Default | Meaning |
@@ -350,7 +363,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
-- `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`. `src/BotSkills.cpp`: `skills`.
+- `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`. `src/BotRideShop.cpp`: `train riding` and `buy mount`. `src/BotSkills.cpp`: `skills`.
 - `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Hold Ground, and Full Stay; `src/BotMarkTag.cpp`: `mark` and `tag`.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, passive follow, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.
