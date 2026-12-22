@@ -852,6 +852,9 @@ namespace TofuBots::Riding
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         if (bot->GetShapeshiftForm() != FORM_NONE)
             botAI->RemoveShapeshift();
+        // Stock RemoveShapeshift leaves Tree of Life on, and a mount cast fails in it (SPELL_FAILED_NOT_SHAPESHIFT).
+        if (bot->GetShapeshiftForm() == FORM_TREE)
+            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
 
         for (uint32 const spell : spells)
         {

@@ -181,6 +181,9 @@ namespace
     bool InTravelForm(Player* bot) { return bot->GetShapeshiftForm() == FORM_TRAVEL; }
 
     // Travel or Aquatic Form: the forms that close a gap in combat.
+    // Any druid form, Tree of Life included (stock RemoveShapeshift leaves it on).
+    void LeaveForm(Player* bot) { bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT); }
+
     bool InGapForm(Player* bot) { return InTravelForm(bot) || bot->GetShapeshiftForm() == FORM_AQUA; }
 
     bool InMovementForm(Player* bot)
@@ -530,7 +533,7 @@ namespace
 
         bool Execute(Event /*event*/) override
         {
-            botAI->RemoveShapeshift();
+            LeaveForm(bot);
             return true;
         }
     };
@@ -551,7 +554,7 @@ namespace
             SpellInfo const* info = spell && bot->HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
             if (info && int32(bot->GetPower(POWER_MANA)) >= info->CalcPowerCost(bot, info->GetSchoolMask()))
                 return false;  // on the global cooldown: try again next tick
-            botAI->RemoveShapeshift();
+            LeaveForm(bot);
             return true;
         }
     };
@@ -565,7 +568,7 @@ namespace
 
         bool Execute(Event /*event*/) override
         {
-            botAI->RemoveShapeshift();
+            LeaveForm(bot);
             return true;
         }
     };
@@ -586,7 +589,7 @@ namespace
                 return false;
             Note(lastBreakMs, bot);
             if (current)
-                botAI->RemoveShapeshift();
+                LeaveForm(bot);
             return botAI->CastSpell(spell, bot);
         }
     };
