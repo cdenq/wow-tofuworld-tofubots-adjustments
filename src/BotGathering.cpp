@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments, gathering (Tofu Worldview): two strategies for a player's paladin bots on gathering trips, turned on by the master's whisper "gathering defensive" or "gathering aggressive" ("gathering off" turns it off, "gathering" alone reports) and kept per character in acore_characters.tofubots_bot_toggles (toggles "gathering defensive" and "gathering aggressive"; at most one is on, and turning one on turns dailies and passive follow off). The fight itself is the bot's stock spec strategy (ret "dps", prot "tank", holy "heal"), AoE included.
+ * mod-tofubots-adjustments, gathering (Tofu Worldview): two strategies for a player's paladin bots on gathering trips, turned on by the master's whisper "gathering defensive" or "gathering aggressive" ("gathering off" turns it off, "gathering" alone reports) and kept per character in acore_characters.tofubots_bot_toggles (toggles "gathering defensive" and "gathering aggressive"; at most one is on, and turning one on turns dailies off). The fight itself is the bot's stock spec strategy (ret "dps", prot "tank", holy "heal"), AoE included.
  *
  * Both strategies:
  *   - Mount: out of combat and outdoors the bot mounts at once (instant cast, fastest flyer usable here, else ground; BotFollowCommon.h) and stays mounted while its master walks or dismounts. It never waits for loot.
@@ -101,7 +101,6 @@ namespace
     std::string const ACT_COMMAND = "tofu gathering command";
     std::string const SYNC = "tofu gathering sync";               // trigger and action
     std::string const DAILIES_TOGGLE = "dailies";                 // BotDailies.cpp's toggle
-    std::string const PASSIVE_TOGGLE = "passive follow";          // BotDailies.cpp's passive follow toggle
 
     std::string const T_MOUNT = "tofu gathering mount";
     std::string const T_AURA = "tofu gathering aura";
@@ -732,7 +731,7 @@ namespace
         // Aggressive stays on foot while a tag is on the way, and below the start thresholds, where stock eating and drinking can run.
         if (mode == Mode::Aggressive && (PhaseOf(bot) != Phase::None || !ReadyToPull(bot)))
             return false;
-        return !MountsToCast(bot, botAI, false).empty();
+        return !MountsToCast(bot, botAI).empty();
     }
 
     bool AuraActive(Player* bot, PlayerbotAI* botAI)
@@ -792,7 +791,7 @@ namespace
 
         bool isUseful() override { return MountActive(bot, botAI); }
 
-        bool Execute(Event /*event*/) override { return MountNow(bot, botAI, false) != 0; }
+        bool Execute(Event /*event*/) override { return MountNow(bot, botAI) != 0; }
     };
 
     class TofuGatheringAuraAction : public Action
@@ -875,7 +874,7 @@ namespace
             if (!inReach)
             {
                 // Out of combat, ride there.
-                if (!bot->IsMounted() && !bot->IsInCombat() && bot->IsStandState() && MountNow(bot, botAI, false))
+                if (!bot->IsMounted() && !bot->IsInCombat() && bot->IsStandState() && MountNow(bot, botAI))
                     return true;
                 return MoveTo(target->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
             }
@@ -964,17 +963,14 @@ namespace
             }
 
             bool const dailiesWasOn = TofuBots::Toggles::IsOn(guid, DAILIES_TOGGLE);
-            bool const passiveWasOn = TofuBots::Toggles::IsOn(guid, PASSIVE_TOGGLE);
             bool const aggressive = param == "aggressive";
             std::string const& chosen = aggressive ? AGGRESSIVE : DEFENSIVE;
             TofuBots::Toggles::Set(guid, aggressive ? DEFENSIVE : AGGRESSIVE, false);
             TofuBots::Toggles::Set(guid, chosen, true);
             if (dailiesWasOn)
                 TofuBots::Toggles::Set(guid, DAILIES_TOGGLE, false);
-            if (passiveWasOn)
-                TofuBots::Toggles::Set(guid, PASSIVE_TOGGLE, false);
             ApplyGathering(bot, botAI, false);
-            TofuBotReport::Say(bot, "Gathering on", chosen + (dailiesWasOn ? ", dailies off" : "") + (passiveWasOn ? ", passive follow off" : ""));
+            TofuBotReport::Say(bot, "Gathering on", chosen + (dailiesWasOn ? ", dailies off" : ""));
             return true;
         }
     };

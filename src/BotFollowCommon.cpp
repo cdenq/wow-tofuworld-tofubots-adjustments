@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): helpers shared by passive follow and gathering. See BotFollowCommon.h.
+ * mod-tofubots-adjustments (Tofu Worldview): helpers for gathering. See BotFollowCommon.h.
  *
- * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): LootAction::Execute removes the bot's mount aura before it loots; CheckMountStateAction::isUseful refuses in combat, on a taxi or vehicle, in arenas and battlegrounds, indoors, while casting, below Playerbots.UseGroundMountAtMinLevel, and in a disallowed transform.
+ * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): CheckMountStateAction::isUseful refuses in combat, on a taxi or vehicle, in arenas and battlegrounds, indoors, while casting, below Playerbots.UseGroundMountAtMinLevel, and in a disallowed transform.
  */
 
 #include "BotFollowCommon.h"
@@ -25,12 +25,7 @@ namespace TofuBots::FollowCommon
     using TofuBots::MountPick::OnFlyer;
     using TofuBots::MountPick::TravelFormOf;
 
-    bool HasLootWaiting(PlayerbotAI* botAI)
-    {
-        return botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get();
-    }
-
-    bool CanMountNow(Player* bot, PlayerbotAI* botAI, bool waitForLoot)
+    bool CanMountNow(Player* bot, PlayerbotAI* botAI)
     {
         if (!bot->IsAlive() || bot->IsInCombat() || botAI->GetState() == BOT_STATE_COMBAT)
             return false;
@@ -44,15 +39,13 @@ namespace TofuBots::FollowCommon
             return false;
         if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
             return false;
-        if (!TofuBots::Riding::MayTry(bot))
-            return false;
-        return !waitForLoot || !HasLootWaiting(botAI);
+        return TofuBots::Riding::MayTry(bot);
     }
 
-    std::vector<uint32> MountsToCast(Player* bot, PlayerbotAI* botAI, bool waitForLoot)
+    std::vector<uint32> MountsToCast(Player* bot, PlayerbotAI* botAI)
     {
         std::vector<uint32> spells;
-        if (!CanMountNow(bot, botAI, waitForLoot) || TofuBots::Riding::WantedMounts(bot, botAI, spells))
+        if (!CanMountNow(bot, botAI) || TofuBots::Riding::WantedMounts(bot, botAI, spells))
             return spells;
         // The master is on foot. A mount or form would be lost in water; on a flyer there is nothing better.
         if (TofuBots::Riding::Swims(bot) || OnFlyer(bot))
@@ -71,9 +64,9 @@ namespace TofuBots::FollowCommon
         return spells;
     }
 
-    uint32 MountNow(Player* bot, PlayerbotAI* botAI, bool waitForLoot)
+    uint32 MountNow(Player* bot, PlayerbotAI* botAI)
     {
-        std::vector<uint32> const spells = MountsToCast(bot, botAI, waitForLoot);
+        std::vector<uint32> const spells = MountsToCast(bot, botAI);
         return spells.empty() ? 0 : TofuBots::Riding::Take(bot, botAI, spells);
     }
 

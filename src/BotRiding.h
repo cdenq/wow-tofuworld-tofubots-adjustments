@@ -28,7 +28,7 @@ namespace TofuBots::Riding
     // Whether the table decides for this bot: bot mount on, a master on its map and in its group who is a real player (any master for a druid with druid forms on), and not in a battleground or arena.
     bool Owns(Player* bot, PlayerbotAI* botAI);
 
-    // For passive follow and gathering, which mount on their own terms: while the master rides, the spells the table wants the bot to cast now, best first (none: it stays as it is). False when he does not ride, or the table does not decide.
+    // For gathering, which mounts on its own terms: while the master rides, the spells the table wants the bot to cast now, best first (none: it stays as it is). False when he does not ride, or the table does not decide.
     bool WantedMounts(Player* bot, PlayerbotAI* botAI, std::vector<uint32>& spells);
 
     // False while the bot is held for an errand (GetOffFor), and for a few seconds after a Take failed, or got only a later choice.

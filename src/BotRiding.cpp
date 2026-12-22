@@ -3,7 +3,7 @@
  *
  * The rules are the table in BotRideTable.h. Here:
  *   - Every RIDE_CHECK_MS each bot the table decides for (Owns) reads its master's row, its own column, and what it can take where it stands, and takes the first step that works (Tick, on the bot's own map thread, PlayerScript::OnPlayerUpdate). A bot in the air lands before it changes to anything that walks, or gets off. Not while it fights or has a living target close by (then stock "check mount state" runs), casts, has loot in reach, is held for an errand (GetOffFor), or is indoors; "stay" bots only get off.
- *   - Passive follow and gathering bots mount on their own terms (when, and that they stay mounted while the master walks), but take what the table says while he rides (WantedMounts).
+ *   - Gathering bots mount on their own terms (when, and that they stay mounted while the master walks), but take what the table says while he rides (WantedMounts).
  *   - Strategy "tofu follow fly", on every bot in both engines: "tofu follow fly" takes off with a flying master and lands (the stock flight-flag step, which stock runs only inside its own movement actions), and "tofu follow glide" moves a bot over a master on the ground, to a far master on foot, or down to land. The glide is a straight spline of its own, because the core's follow would path along the ground; it stands in for stock "follow", just above its relevance, so commands, loot, and errands come first.
  *   - Its multiplier turns off stock "check mount state" for the bots the table decides for, "follow" while the bot glides, and spells and form changes of a bot riding in Travel Form, Ghost Wolf, or a flight form, which would drop the form.
  *   - When a fight starts, a bot leaves Ghost Wolf and flight forms (its spells do not work in them, and stock takes only mounts off); Travel and Aquatic Form: BotDruidForms.cpp.
@@ -50,7 +50,6 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
-#include "BotDailiesCommon.h"
 #include "BotDruidForms.h"
 #include "BotMountPick.h"
 #include "BotToggles.h"
@@ -236,7 +235,7 @@ namespace
     // These strategies decide themselves when the bot mounts.
     bool MountsOnItsOwn(PlayerbotAI* botAI)
     {
-        return botAI->HasStrategy("passive follow", BOT_STATE_NON_COMBAT) || botAI->HasStrategy("gathering defensive", BOT_STATE_NON_COMBAT) || botAI->HasStrategy("gathering aggressive", BOT_STATE_NON_COMBAT);
+        return botAI->HasStrategy("gathering defensive", BOT_STATE_NON_COMBAT) || botAI->HasStrategy("gathering aggressive", BOT_STATE_NON_COMBAT);
     }
 
     // Flat while either is off the ground, so a bot over its master, or one whose master dives, counts as near.
@@ -388,10 +387,9 @@ namespace
             return;
         if (Fighting(bot, botAI))
         {
-            // A bot cannot cast its spells in these forms, and stock takes only mounts off. Passive follow keeps riding, except against a big boss. High up with a flying master a druid stays in the air until it has a target close by, as mounted bots do.
-            if (!botAI->HasStrategy("passive follow", BOT_STATE_COMBAT) || TofuBots::Dailies::InBigBossFight(bot))
-                if (bot->GetShapeshiftForm() == FORM_GHOSTWOLF || (InFlightForm(bot) && (!InAir(botAI->GetMaster()) || TargetClose(bot, botAI))))
-                    GetOff(bot);
+            // A bot cannot cast its spells in these forms, and stock takes only mounts off. High up with a flying master a druid stays in the air until it has a target close by, as mounted bots do.
+            if (bot->GetShapeshiftForm() == FORM_GHOSTWOLF || (InFlightForm(bot) && (!InAir(botAI->GetMaster()) || TargetClose(bot, botAI))))
+                GetOff(bot);
             return;
         }
         if (TargetClose(bot, botAI))

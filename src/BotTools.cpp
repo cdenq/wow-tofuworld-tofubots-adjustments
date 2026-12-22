@@ -96,7 +96,7 @@ namespace
     // The master's attack commands: they run while a job is on.
     std::set<std::string> const ATTACK_COMMANDS = { "attack my target", "pull my target", "attack rti target", "pull rti target" };
     // The bot's own movement mode and riding, off while a job holds it.
-    std::set<std::string> const OWN_MOVES = { "follow", "stay", "tofu hold ground return", "tofu follow reach stop", "tofu follow fly", "tofu follow glide", "tofu passive follow mount", "tofu gathering mount", "check mount state" };
+    std::set<std::string> const OWN_MOVES = { "follow", "stay", "tofu hold ground return", "tofu follow reach stop", "tofu follow fly", "tofu follow glide", "tofu gathering mount", "check mount state" };
     // Actions that start or join a fight, walk the bot off, or sit it down, none of them a chat command: off while a job holds it out of combat.
     std::set<std::string> const OWN_ERRANDS = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "attack least hp target", "pet attack", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "tofu gathering pull", "tofu gathering engage", "tofu gathering help", "tofu gathering taunt", "reach melee", "reach spell", "reach pull", "reach party member to heal", "reach party member to resurrect", "loot", "move to loot", "open loot", "eat", "drink" };
 

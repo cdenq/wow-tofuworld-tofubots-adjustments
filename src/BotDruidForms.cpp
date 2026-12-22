@@ -270,12 +270,6 @@ namespace
         return TofuBots::Toggles::IsOn(guid, "profession training") || TofuBots::Toggles::IsOn(guid, "fishing training") || TofuBots::Toggles::IsOn(guid, "fishing gear");
     }
 
-    // A "passive follow" bot (BotPassiveFollow.cpp) keeps its own mount or form out of combat.
-    bool PassiveFollowBot(PlayerbotAI* botAI)
-    {
-        return botAI->HasStrategy("passive follow", BOT_STATE_NON_COMBAT);
-    }
-
     bool Follows(PlayerbotAI* botAI)
     {
         return botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) && !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
@@ -311,7 +305,7 @@ namespace
     // Out of combat, not beside a master the riding table answers for: whether the bot should be in Travel Form now (hysteresis: LEAVE_DISTANCE once in it).
     bool WantsTravel(PlayerbotAI* botAI, Player* bot)
     {
-        if (InCombat(botAI, bot) || PassiveFollowBot(botAI) || TofuBots::Riding::Owns(bot, botAI) || !CommonTravelChecks(botAI, bot) || !bot->IsOutdoors() || Swims(bot) || !SpellIdOf(botAI, TRAVEL_FORM))
+        if (InCombat(botAI, bot) || TofuBots::Riding::Owns(bot, botAI) || !CommonTravelChecks(botAI, bot) || !bot->IsOutdoors() || Swims(bot) || !SpellIdOf(botAI, TRAVEL_FORM))
             return false;
         ShapeshiftForm const form = bot->GetShapeshiftForm();
         if (form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC || form == FORM_AQUA)
@@ -438,7 +432,7 @@ namespace
     {
         if (InCombat(botAI, bot) || bot->IsMounted() || bot->IsInFlight() || bot->GetVehicle() || InMovementForm(bot))
             return false;
-        if (Swims(bot) || Underwater(bot) || bot->IsSitState() || BusyWithLoop(bot) || PassiveFollowBot(botAI))
+        if (Swims(bot) || Underwater(bot) || bot->IsSitState() || BusyWithLoop(bot))
             return false;
         if (Player* master = MasterHere(botAI, bot))
             if (TofuBots::Riding::MainRides(master))
@@ -488,7 +482,7 @@ namespace
 
     bool LeaveTravelNeeded(PlayerbotAI* botAI, Player* bot)
     {
-        return InTravelForm(bot) && !InCombat(botAI, bot) && !PassiveFollowBot(botAI) && !TofuBots::Riding::Owns(bot, botAI) && !WantsTravel(botAI, bot);
+        return InTravelForm(bot) && !InCombat(botAI, bot) && !TofuBots::Riding::Owns(bot, botAI) && !WantsTravel(botAI, bot);
     }
 
     bool GapCloseNeeded(PlayerbotAI* botAI, Player* bot)

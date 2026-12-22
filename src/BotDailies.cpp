@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree for Frost and Unholy, and "dailies assist" (the stock spec strategies plus grind-mode quest pulls) for everyone else; and the "passive follow" toggle.
+ * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree for Frost and Unholy, and "dailies assist" (the stock spec strategies plus grind-mode quest pulls) for everyone else.
  *
- * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; every other bot (healer specs and Blood death knights included) keeps its stock spec strategies (assist, attack, heal the group at the stock thresholds, mount and dismount with its master as stock and bot mount do) and gets "dailies assist" in both engines: in grind mode (the stock "grind" non-combat strategy, set by the master) out of combat it attacks the nearest quest target, and in combat it opens on a quest target out of melee range with a class ranged opener once; it also takes off and lands with its master (strategy "tofu follow fly", which every bot has, BotPassiveFollow.cpp). The master's whisper "passive follow" is a second toggle, exclusive with dailies and gathering, that runs "passive follow" on any class (BotPassiveFollow.cpp: stays on its fastest mount, follows, never starts a fight, fights back only when on foot in combat). The toggles are stored per character (BotToggles.h, table tofubots_bot_toggles) and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
+ * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; every other bot (healer specs and Blood death knights included) keeps its stock spec strategies (assist, attack, heal the group at the stock thresholds, mount and dismount with its master as stock and bot mount do) and gets "dailies assist" in both engines: in grind mode (the stock "grind" non-combat strategy, set by the master) out of combat it attacks the nearest quest target, and in combat it opens on a quest target out of melee range with a class ranged opener once; it also takes off and lands with its master (strategy "tofu follow fly", which every bot has, BotRiding.cpp). The toggle is exclusive with gathering, stored per character (BotToggles.h, table tofubots_bot_toggles), and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
  *
  * Big boss: an elite, rare elite, boss, or rare of at least BigBossLevel with more than BigBossMinHealth maximum health; a big boss also counts as elite for every elite rule.
  * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter on cooldown in combat; no Bone Shield (stock "nc" keeps trying it); a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
@@ -14,7 +14,7 @@
  * dailies assist class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (playerbots tanks and Unholy dailies death knights); rogues never stealth.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
- * No playerbots file is edited. The death knight strategies, triggers, and actions are registered into the death knight registry, and the toggles, "dailies assist" (with the quest target, engage, and opener triggers and actions), and "passive follow" into all ten class registries, on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
+ * No playerbots file is edited. The death knight strategies, triggers, and actions are registered into the death knight registry, and the toggle and "dailies assist" (with the quest target, engage, and opener triggers and actions) into all ten class registries, on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
  */
 
 #include "Config.h"
@@ -68,8 +68,6 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
-#include "BotDailiesCommon.h"
-#include "BotPassiveFollow.h"
 #include "BotRiding.h"
 #include "BotGathering.h"
 #include "BotToggles.h"
@@ -92,7 +90,6 @@ namespace
     // ---------------------------------------------------------------- names
 
     std::string const TOGGLE = "dailies";                       // stored toggle and whisper command
-    std::string const PASSIVE_TOGGLE = "passive follow";        // stored toggle and whisper command of passive follow (BotPassiveFollow.cpp)
     std::string const TOGGLE_STRATEGY = "tofu dailies toggle";  // always present: the command and the re-apply check
     std::string const TOGGLE_ENTRY = "+" + TOGGLE_STRATEGY;
     std::string const NC_STRATEGY = "dailies nc";
@@ -100,7 +97,6 @@ namespace
     std::string const OFFTANK_STRATEGY = "dailies offtank";      // combat, while the bot tanks for its dead master
 
     std::string const ACT_TOGGLE = "tofu dailies toggle";
-    std::string const ACT_PASSIVE_TOGGLE = "tofu passive follow toggle";
     std::string const SYNC = "tofu dailies sync";
     std::string const OFFTANK_CHECK = "tofu dailies offtank check";
 
@@ -241,7 +237,6 @@ namespace
         s.defensiveHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DefensiveHealthPct", 50.0f);
         s.deathPactHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DeathPactHealthPct", 20.0f);
         settings = s;
-        TofuBots::PassiveFollow::Configure(sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Mount.Log", false, false));
     }
 
     // ---------------------------------------------------------------- helpers
@@ -336,46 +331,6 @@ namespace
         std::lock_guard<std::mutex> guard(takeoverLock);
         auto it = takeovers.find(bot->GetGUID().GetRawValue());
         return it != takeovers.end() && getMSTimeDiff(it->second, getMSTime()) < STONEFORM_WINDOW_MS;
-    }
-
-    // Big boss mode for passive follow (TofuBots::Dailies::InBigBossFight).
-    constexpr float BIG_BOSS_RANGE = 100.0f;
-    constexpr uint32 BIG_BOSS_CACHE_MS = 500;
-
-    std::mutex bigBossLock;
-    std::unordered_map<uint64, std::pair<uint32, bool>> bigBossCache;   // raw bot GUID to (getMSTime of the check, result)
-
-    bool FightsBigBoss(Unit* unit)
-    {
-        Unit* victim = unit->GetVictim();
-        if (victim && victim->IsAlive() && IsBigBoss(victim))
-            return true;
-        for (Unit* attacker : unit->getAttackers())
-            if (attacker && attacker->IsAlive() && IsBigBoss(attacker))
-                return true;
-        return false;
-    }
-
-    bool CheckBigBossFight(Player* bot)
-    {
-        if (FightsBigBoss(bot))
-            return true;
-        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
-            if (Player* master = botAI->GetMaster())
-                if (master != bot && master->IsInWorld() && master->IsInMap(bot) && bot->IsWithinDistInMap(master, BIG_BOSS_RANGE) && FightsBigBoss(master))
-                    return true;
-        Group* group = bot->GetGroup();
-        if (!group)
-            return false;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->GetSource();
-            if (!member || member == bot || !member->IsInWorld() || !member->IsInMap(bot) || !bot->IsWithinDistInMap(member, BIG_BOSS_RANGE))
-                continue;
-            if (FightsBigBoss(member))
-                return true;
-        }
-        return false;
     }
 
     // Unholy aoe: the enemy with the most current health within the aoe range of a non-elite current target (the target included), while the pack is big enough for aoe. The group kills the current target first, so diseases spread from the last one to die.
@@ -700,12 +655,6 @@ namespace
         return settings.enable && IsEligibleBot(bot) && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE);
     }
 
-    // Passive follow: its own toggle, exclusive with dailies (dailies wins if both are somehow on).
-    bool PassiveActive(Player* bot)
-    {
-        return settings.enable && IsEligibleBot(bot) && !DailiesActive(bot) && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), PASSIVE_TOGGLE);
-    }
-
     // The death knight part: the variant of its tree in place of the stock spec strategies while on (the stock tank strategies while an Unholy bot tanks for its dead master), the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
     bool ApplyDeathKnight(Player* bot, PlayerbotAI* botAI, bool dryRun)
     {
@@ -811,12 +760,6 @@ namespace
         return ApplyBothEngines(botAI, ASSIST_STRATEGY, want, dryRun);
     }
 
-    // The passive follow part: "passive follow" in both engines while its toggle is on (and dailies is off), gone otherwise.
-    bool ApplyPassive(Player* bot, PlayerbotAI* botAI, bool dryRun)
-    {
-        return ApplyBothEngines(botAI, TofuBots::PassiveFollow::STRATEGY, PassiveActive(bot), dryRun);
-    }
-
     // Brings the bot's strategies in line with its toggle (see the top of the file). With dryRun nothing changes. Returns true when something does (or would).
     bool ApplyDailies(Player* bot, PlayerbotAI* botAI, bool dryRun)
     {
@@ -824,10 +767,7 @@ namespace
         if (dryRun && deathKnight)
             return true;
         bool const assist = ApplyAssist(bot, botAI, dryRun);
-        if (dryRun && assist)
-            return true;
-        bool const passive = ApplyPassive(bot, botAI, dryRun);
-        return deathKnight || assist || passive;
+        return deathKnight || assist;
     }
 
     // ---------------------------------------------------------------- triggers
@@ -1676,10 +1616,7 @@ namespace
             TofuBots::Toggles::Set(guid, TOGGLE, on);
             // Dailies and gathering are exclusive: turning dailies on turns gathering off (its 2-second sync removes the strategies).
             if (on)
-            {
                 TofuBots::Gathering::TurnOff(guid);
-                TofuBots::Toggles::Set(guid, PASSIVE_TOGGLE, false);
-            }
             ApplyDailies(bot, botAI, false);
 
             if (!on)
@@ -1696,37 +1633,6 @@ namespace
                     TofuBotReport::Say(bot, "Dailies on", ASSIST_STRATEGY);
                     break;
             }
-            return true;
-        }
-    };
-
-    // The "passive follow" whisper: flips the toggle; turning it on turns dailies and gathering off.
-    class TofuPassiveFollowToggleAction : public Action
-    {
-    public:
-        TofuPassiveFollowToggleAction(PlayerbotAI* botAI) : Action(botAI, ACT_PASSIVE_TOGGLE) {}
-
-        bool Execute(Event event) override
-        {
-            Player* master = botAI->GetMaster();
-            if (!master || master == bot || event.getOwner() != master || !TofuBots::IsClientPlayer(master))
-                return false;
-            if (!IsEligibleBot(bot))
-            {
-                botAI->TellMaster("I cannot run passive follow.");
-                return true;
-            }
-
-            uint32 const guid = bot->GetGUID().GetCounter();
-            bool const on = !TofuBots::Toggles::IsOn(guid, PASSIVE_TOGGLE);
-            TofuBots::Toggles::Set(guid, PASSIVE_TOGGLE, on);
-            if (on)
-            {
-                TofuBots::Toggles::Set(guid, TOGGLE, false);
-                TofuBots::Gathering::TurnOff(guid);
-            }
-            ApplyDailies(bot, botAI, false);
-            botAI->TellMaster(on ? "Passive follow on." : "Passive follow off.");
             return true;
         }
     };
@@ -1988,7 +1894,7 @@ namespace
             triggers.push_back(new TriggerNode(T_QUEST_TARGET, { NextAction(A_ENGAGE, 4.5f) }));
             // In combat: above stock reach melee and reach spell, as the death knight grind pull.
             triggers.push_back(new TriggerNode(T_OPENER, { NextAction(A_OPENER, ACTION_HIGH + 6.0f) }));
-            // Take-off and landing: strategy "tofu follow fly", which every bot has (BotPassiveFollow.cpp).
+            // Take-off and landing: strategy "tofu follow fly", which every bot has (BotRiding.cpp).
 
             // Class rules (the class is fixed; the spec is read when the strategies are built, which a talent change redoes).
             Player* bot = botAI->GetBot();
@@ -2031,7 +1937,6 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(TOGGLE, { NextAction(ACT_TOGGLE, ACTION_PASSTHROUGH) }));
-            triggers.push_back(new TriggerNode(PASSIVE_TOGGLE, { NextAction(ACT_PASSIVE_TOGGLE, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(SYNC, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(OFFTANK_CHECK, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
         }
@@ -2054,7 +1959,6 @@ namespace
         ToggleTriggerContext()
         {
             creators[TOGGLE] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, TOGGLE); };
-            creators[PASSIVE_TOGGLE] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, PASSIVE_TOGGLE); };
             creators[SYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, SYNC, SyncNeeded, SYNC_INTERVAL_MS); };
             creators[OFFTANK_CHECK] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, OFFTANK_CHECK, OfftankChangeNeeded); };
         }
@@ -2066,7 +1970,6 @@ namespace
         ToggleActionContext()
         {
             creators[ACT_TOGGLE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesToggleAction(botAI); };
-            creators[ACT_PASSIVE_TOGGLE] = [](PlayerbotAI* botAI) -> Action* { return new TofuPassiveFollowToggleAction(botAI); };
             creators[SYNC] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesSyncAction(botAI); };
         }
     };
@@ -2254,7 +2157,6 @@ public:
         RegisterToggleIn<ShamanAiObjectContext>();
         RegisterToggleIn<WarlockAiObjectContext>();
 
-        TofuBots::PassiveFollow::Register();
         TofuBots::Riding::RegisterFlight();
 
         DKAiObjectContext::sharedStrategyContexts.Add(new DailiesStrategyContext());
@@ -2263,7 +2165,7 @@ public:
 
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, dailies assist; passive follow toggle; big boss level {} or higher with more than {} health).", settings.bigBossLevel, settings.bigBossMinHealth);
+        LOG_INFO("module", "TofuBotsAdjustments: dailies enabled (variants: dailies frost, dailies unholy, dailies assist; big boss level {} or higher with more than {} health).", settings.bigBossLevel, settings.bigBossMinHealth);
     }
 
 private:
@@ -2277,36 +2179,6 @@ private:
     bool registered = false;
     bool appended = false;
 };
-
-namespace TofuBots::Dailies
-{
-    bool IsBigBoss(Unit* unit)
-    {
-        return ::IsBigBoss(unit);
-    }
-
-    bool InBigBossFight(Player* bot)
-    {
-        if (!bot)
-            return false;
-        uint64 const key = bot->GetGUID().GetRawValue();
-        uint32 const now = getMSTime();
-        {
-            std::lock_guard<std::mutex> guard(bigBossLock);
-            auto it = bigBossCache.find(key);
-            if (it != bigBossCache.end() && getMSTimeDiff(it->second.first, now) < BIG_BOSS_CACHE_MS)
-                return it->second.second;
-        }
-        bool const result = CheckBigBossFight(bot);
-        std::lock_guard<std::mutex> guard(bigBossLock);
-        bigBossCache[key] = { now, result };
-        // Entries of bots that logged out are dropped once stale.
-        if (bigBossCache.size() > 256)
-            for (auto it = bigBossCache.begin(); it != bigBossCache.end();)
-                it = getMSTimeDiff(it->second.first, now) >= BIG_BOSS_CACHE_MS ? bigBossCache.erase(it) : std::next(it);
-        return result;
-    }
-}
 
 void AddSC_tofubots_dailies()
 {
