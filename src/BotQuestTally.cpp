@@ -9,11 +9,16 @@
  *   qnpc      the master's bots walk to the quest giver he targeted, turn in and accept there (BotQuesting.cpp); done when the bot reports, with what it did as lines of the summary ("Turned in <quest>: a, b."), failed with its reason when it gives up or after GiverTimeoutMs.
  * Bots whose class or race can never take the quest are left out of the count and named in the summary as such, unless the quest has listed class and faction copies (TofuQuestVersions, mod-autonomous-altbots' Multibox.QuestVersions): then the bot's own copy counts in its place (accepted, turned in, or abandoned), and the summary says how many bots did it with their own copy.
  *
- * qnpc rounds and the quest check use every own bot of his (TofuBots::IsOwnBot), as the qnpc and qsync commands do.
+ * qnpc rounds, the quest sync, and the quest wipe use every own bot of his (TofuBots::IsOwnBot), as the qnpc, qsync, and qhard commands do.
  *
- * Quest check (qsync): compares each own bot's quest log with the master's; a bot matches his quest only with that quest or an equivalent (the same title in the same zone, an Alliance and Horde pair of player_factionchange_quests, or a listed copy), in its log or turned in (a daily, weekly, or monthly this period); a bot whose class or race cannot take his quest works toward an equivalent it can take, else it is named under "<quest> cannot be taken (class or race)"; a chain step it needs is named as its own copy. The report follows the report standard: first "Checked quests: x/y bots match your quest log: A, B." ("all N bots match ..." when all do), then for each quest he has that bots lack, the chain walked backwards, one line per step with its bots: "<quest> not available, requires <earlier quest>: A, B." down to the first quest they can act on: "<quest> available, pick it up from <giver> (<zone>): A.", "<quest> complete, turn it in to <giver> (<zone>): A.", "<quest> in progress, finish it: A.", or a last "not available" line that requires a level, room in the quest log, or names why it cannot be taken; then one line per quest bots have that he does not: "<quest> not in your log: A, B." ("all N bots" when every checked bot, more than one, shares a line).
+ * Quest sync (qsync, Unbot's Sync Quests): every bot that hears it (whispered: that bot; party or raid chat: all of them) gets each quest of the master's log that it lacks and can take now, as the core decides it (CanTakeQuest: class, race, level, skill, reputation, chain, exclusive group, dailies done, conditions), with his kill, object, and player-kill counts and the quest items he holds (made up for it). Quests that cannot be shared by a player are given too: item-started, giver-only, timed (with the time he has left), and escort quests; no giver script runs, so an escort is not started again. A bot matches his quest only with that quest or an equivalent (the same title in the same zone, an Alliance and Horde pair of player_factionchange_quests, or a listed copy), in its log or turned in (a daily, weekly, or monthly this period); a bot whose class or race cannot take his quest gets an equivalent it can take. A copy on the bot's quest shelf comes back into its log. A bot with a full log first shelves a quest he does not have in his (complete ones first); when none can go, the new quest goes on its shelf.
+ * The report follows the report standard: first "Synced quests: x/y bots match your quest log: A, B." ("all N bots match ..." when all do; counted after the quests were given), then what was done, one line per quest with its bots ("Got <quest>: A.", "Took <quest> back from the quest shelf: A.", "Shelved <quest> to make room: A.", "Got <quest> on the quest shelf, log full: A."), then for each quest a bot still lacks, the chain walked backwards, one line per step with its bots: "<quest> not available, requires <earlier quest>: A, B." down to the first quest they can act on: "<quest> available, pick it up from <giver> (<zone>): A.", "<quest> complete, turn it in to <giver> (<zone>): A.", "<quest> in progress, finish it: A.", or a last "not available" line that requires a level or names why it cannot be taken, "<quest> cannot be taken (class or race): A."; then one line per quest bots have that he does not: "<quest> not in your log: A, B." ("all N bots" when every synced bot, more than one, shares a line).
  *
- * Hard sync (qhard): each bot drops every quest in its log and on its hidden quest shelf, then takes every quest of the master's log and shelf it can (CanTakeQuest; its own class or race copy where his is not for it), with his kill, object, and player-kill counts and the quest items he holds (made up for it). Whispered "qhard" syncs that bot, "qhard all" every own bot in his group; requests within HARD_SYNC_GATHER_MS make one run with one report: "Hard synced, took all <n> of your quests: x/y bots: A, B." ("all N bots."), one line per quest not taken with why and its bots ("<quest> not taken, <why>: A."), most bots first, then "Quests dropped: A (n), B (n)."
+ * Quest wipe (qhard, Unbot's Wipe Quests): each bot abandons every quest in its log and on its quest shelf, items included, and gets nothing back. Whispered "qhard" wipes that bot, "qhard all" every own bot in his group: "Wiped quests: x/y bots: A, B." ("all N bots."), "Had no quests: C." outside the count, "Kept <quest>, its item cannot be taken back: D." when a quest's source item is equipped, then "Quests abandoned: A (n), B (n)." No abandon hook fires, so nothing else (multibox, the abandon round, the master's own log) reacts.
+ *
+ * Both commands gather the bots that hear one chat line for REQUEST_GATHER_MS and make one run with one report.
+ *
+ * Full log when the master takes a quest: at the start of the accept round each of his bots that could take it shelves a quest (TofuQuestShelf::MakeRoom), so the share or multibox's fallback finds room; qnpc and other accepts that ask the core's log-full hook (core patch 0005, Tofu.Quests.LogFullHook) do the same. Random bots never do.
  *
  * Shelf mirror (mod-tofu-quest-shelf's listener, while QuestTally.Enable is 1): when the master shelves a quest, his multibox alts shelve their copy (with its progress) instead of abandoning it; when he takes one back, they take theirs back; when he drops one from his shelf, they drop theirs. "Shelved <quest>: x/y bots: A, B." counts the alts that had it, with a line per reason for the rest.
  *
@@ -60,11 +65,10 @@
 namespace
 {
     constexpr uint32 TURNIN_SUMMARY_DELAY_MS = 2000; // the turn-in summary waits this long, so the bots' own lines (multibox, stock talk to quest giver) come first
-    constexpr uint32 CHECK_REPEAT_MS = 3000;      // one qsync check per master in this time, however many bots heard the command
     constexpr uint32 GIVER_TIMEOUT_MS = 45000;
     constexpr int MAX_CHAIN_DEPTH = 8;
-    constexpr uint32 HARD_SYNC_GATHER_MS = 2000;  // qhard: bots that hear one party command within this time sync in one run
-    constexpr uint32 HARD_SYNC_REPEAT_MS = 5000;  // qhard: requests this soon after a run are dropped (late hearers of the same command)
+    constexpr uint32 REQUEST_GATHER_MS = 2000; // qsync and qhard: bots that hear one party command within this time are handled in one run
+    constexpr uint32 REQUEST_REPEAT_MS = 5000; // qsync and qhard: requests this soon after a run of the same command are dropped (late hearers of the same command), except for another bot after a run for one bot
 
     struct Settings
     {
@@ -120,6 +124,7 @@ namespace
         uint32 questId = 0;
         uint32 startMs = 0;
         bool rosterFilled = false;
+        bool roomMade = false; // accept: bots with a full log shelved a quest for it
         std::vector<BotEntry> bots;
         // qnpc
         ObjectGuid giver;
@@ -146,18 +151,27 @@ namespace
     };
     std::vector<OpenRound> openRounds;
     std::map<std::pair<ObjectGuid, uint32>, std::unordered_set<ObjectGuid>> shareAccepts;
-    std::vector<ObjectGuid> checkRequests;
-    std::unordered_map<ObjectGuid, uint32> lastCheckMs;
 
-    // qhard: per master, the bots that asked (or all of his bots) and when the first asked; and when his last run was.
-    struct HardSyncRequest
+    // qsync and qhard: per master, the bots that heard the command (or all of his bots) and when the first did; and when his last run of it was.
+    struct BotsRequest
     {
         uint32 firstMs = 0;
         bool all = false;
         std::vector<ObjectGuid> bots;
     };
-    std::unordered_map<ObjectGuid, HardSyncRequest> hardSyncRequests;
-    std::unordered_map<ObjectGuid, uint32> lastHardSyncMs;
+    struct LastRun
+    {
+        uint32 ms = 0;
+        bool all = false;
+        std::vector<ObjectGuid> bots;
+    };
+    struct RequestQueue
+    {
+        std::unordered_map<ObjectGuid, BotsRequest> open;
+        std::unordered_map<ObjectGuid, LastRun> lastRun;
+    };
+    RequestQueue syncRequests; // qsync
+    RequestQueue wipeRequests; // qhard
 
     // Shelf mirror: the master's shelf changes, queued on his map thread for the world thread.
     struct ShelfEvent
@@ -313,6 +327,8 @@ namespace
             return "did another quest of its group";
         if (!bot->SatisfyQuestNextChain(quest, false) || !bot->SatisfyQuestPrevChain(quest, false) || !bot->SatisfyQuestBreadcrumb(quest, false))
             return "past this part of the chain";
+        if (!bot->SatisfyQuestTimed(quest, false))
+            return "already on a timed quest";
         if (!bot->SatisfyQuestSkill(quest, false))
             return "lacks the profession skill";
         if (!bot->SatisfyQuestReputation(quest, false))
@@ -412,6 +428,17 @@ namespace
                 return;
         }
         QueueRound(std::move(round));
+    }
+
+    // The master took a quest: an own bot with a full log that could take it (or its own listed copy) shelves one of its quests. World thread, no map updating.
+    void MakeRoomFor(Player* bot, Quest const* quest)
+    {
+        if (!bot || !bot->IsInWorld() || !TofuBots::IsOwnBot(bot) || bot->SatisfyQuestLog(false))
+            return;
+        if (Quest const* mine = TofuQuestVersions::Mine(bot, quest))
+            quest = mine;
+        if (bot->GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false))
+            TofuQuestShelf::MakeRoom(bot);
     }
 
     // Turned in already: for good (not repeatable), or today, this week, or this month for a repeatable quest.
@@ -685,6 +712,13 @@ namespace
 
         // An accept waits for multibox's accept fallback too (0 when that is off); a share waits waitMs for the bots to answer.
         bool const timeUp = elapsed >= settings.waitMs + (round.kind == Kind::Accept ? TofuAutonomousAlt::MultiboxAcceptFallbackMs() : 0);
+        if (round.kind == Kind::Accept && !round.roomMade)
+        {
+            // Shares and multibox's fallback pass over a bot with a full log, so it makes room before the fallback comes.
+            round.roomMade = true;
+            for (BotEntry const& entry : round.bots)
+                MakeRoomFor(ObjectAccessor::FindPlayer(entry.guid), quest);
+        }
         bool open = false;
         for (BotEntry& entry : round.bots)
         {
@@ -709,7 +743,7 @@ namespace
         return true;
     }
 
-    // ---------------------------------------------------------------- quest check (qsync)
+    // ---------------------------------------------------------------- quest sync (qsync): what a bot still lacks
 
     // The earlier quest of the chain the bot should work on: one he turned in or holds first, else the first one listed.
     Quest const* PickPrevious(Player* bot, Player* master, Quest const* quest)
@@ -742,7 +776,7 @@ namespace
         return fallback;
     }
 
-    // One line of the quest check: a quest of a bot's chain and what it needs, or what the bot can do with it.
+    // One line of the quest sync report: a quest of a bot's chain and what it needs, or what the bot can do with it.
     enum class LinkKind
     {
         NotAvailable, // needs: "Requires <quest>." or "Requires level 20." and the like
@@ -792,7 +826,7 @@ namespace
         return links;
     }
 
-    // One quest check line in the report standard: "<quest> <state>, <what to do>: <bots>." ("all <n> bots" when every checked bot shares the step).
+    // One such line in the report standard: "<quest> <state>, <what to do>: <bots>." ("all <n> bots" when every synced bot shares the step).
     std::vector<std::string> LinkLines(Link const& link, std::vector<std::string> const& names, std::size_t botCount)
     {
         Quest const* quest = sObjectMgr->GetQuestTemplate(link.questId);
@@ -817,7 +851,7 @@ namespace
         return TofuBotReport::ResultLines(label, named, botCount);
     }
 
-    // Equivalent quests for the quest check: the same title in the same zone or sort (LogTitle and QuestSortID; class, race, giver, and faction copies such as the Argent Tournament valiant and champion dailies), the Alliance and Horde pairs of player_factionchange_quests, and the listed copies of TofuQuestVersions. Built once on the world thread (qsync runs there).
+    // Equivalent quests for the quest sync: the same title in the same zone or sort (LogTitle and QuestSortID; class, race, giver, and faction copies such as the Argent Tournament valiant and champion dailies), the Alliance and Horde pairs of player_factionchange_quests, and the listed copies of TofuQuestVersions. Built once on the world thread (qsync runs there).
     constexpr std::size_t MAX_SAME_TITLE_GROUP = 16; // larger same-title groups are generic or placeholder titles, not copies of one quest
 
     // One quest names the other as its previous, next, or follow-up quest: steps of one chain that share a title, not copies.
@@ -858,7 +892,7 @@ namespace
                 index[allianceId].push_back(hordeId);
                 index[hordeId].push_back(allianceId);
             }
-            LOG_INFO("module", "TofuBotsAdjustments: quest check found {} quest(s) with an equivalent (same title and zone, or an Alliance and Horde pair).", index.size());
+            LOG_INFO("module", "TofuBotsAdjustments: quest sync found {} quest(s) with an equivalent (same title and zone, or an Alliance and Horde pair).", index.size());
         });
         return index;
     }
@@ -881,7 +915,7 @@ namespace
         return result;
     }
 
-    // The bot has the quest for the quest check: in its log, turned in (not repeatable), or a daily, weekly, or monthly it turned in this period.
+    // The bot has the quest for the quest sync: in its log, turned in (not repeatable), or a daily, weekly, or monthly it turned in this period.
     bool HasForCheck(Player* bot, Quest const* quest)
     {
         uint32 const questId = quest->GetQuestId();
@@ -909,193 +943,7 @@ namespace
         return fallback;
     }
 
-    void RunCheck(Player* master)
-    {
-        std::vector<Player*> const bots = OwnBotsOf(master);
-        if (bots.empty())
-        {
-            TofuBots::Channel::MasterLine(master, "Checked quests: none of your bots is in your group.");
-            return;
-        }
-
-        std::vector<Quest const*> mine;
-        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-            if (uint32 const questId = master->GetQuestSlotQuestId(slot))
-                if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
-                    mine.push_back(quest);
-
-        // Each line of the chains (kind, quest, needs) -> bots, in the order found, so a link several bots or quests share is printed once.
-        std::vector<std::pair<Link, std::vector<std::string>>> gaps;
-        auto addLink = [&gaps](Link const& link, std::string const& botName)
-        {
-            for (auto& [key, names] : gaps)
-                if (key.kind == link.kind && key.questId == link.questId && key.needs == link.needs)
-                {
-                    if (std::find(names.begin(), names.end(), botName) == names.end())
-                        names.push_back(botName);
-                    return;
-                }
-            gaps.push_back({ link, { botName } });
-        };
-
-        std::vector<std::pair<std::string, std::string>> matchingNames;
-        std::vector<std::pair<std::string, std::vector<std::string>>> extras; // quest text -> bots that hold it
-        for (Player* bot : bots)
-        {
-            bool match = true;
-            for (Quest const* quest : mine)
-            {
-                // A match is his exact quest or an equivalent (EquivalentsOf), held or turned in; nothing else, whatever the bot's class or race.
-                if (HasForCheck(bot, quest))
-                    continue;
-                bool hasEquivalent = false;
-                for (uint32 otherId : EquivalentsOf(quest->GetQuestId()))
-                    if (Quest const* other = sObjectMgr->GetQuestTemplate(otherId))
-                        if (HasForCheck(bot, other))
-                        {
-                            hasEquivalent = true;
-                            break;
-                        }
-                if (hasEquivalent)
-                    continue;
-                match = false;
-                Quest const* target = quest;
-                if (ClassOrRaceBlocks(bot, quest))
-                {
-                    target = EquivalentForBot(bot, quest);
-                    if (!target)
-                    {
-                        addLink({ LinkKind::CannotTake, quest->GetQuestId(), "" }, bot->GetName());
-                        continue;
-                    }
-                }
-                for (Link const& link : ChainFor(bot, master, target))
-                    addLink(link, bot->GetName());
-            }
-            std::vector<std::string> extra;
-            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-            {
-                uint32 const questId = bot->GetQuestSlotQuestId(slot);
-                if (!questId || InLog(master, questId))
-                    continue;
-                Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-                if (!quest)
-                    continue;
-                // The bot's equivalent of a quest in his log is not an extra.
-                bool mastersCopyInLog = false;
-                bool mastersCopyTurnedIn = master->GetQuestRewardStatus(questId);
-                for (uint32 otherId : EquivalentsOf(questId))
-                {
-                    mastersCopyInLog = mastersCopyInLog || InLog(master, otherId);
-                    mastersCopyTurnedIn = mastersCopyTurnedIn || master->GetQuestRewardStatus(otherId);
-                }
-                if (mastersCopyInLog)
-                    continue;
-                std::string text = QuestLink(quest);
-                if (mastersCopyTurnedIn)
-                    text += bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE ? " (you turned it in; turn in" + GiverText(quest, false) + ")" : " (you turned it in)";
-                extra.push_back(text);
-            }
-            if (!extra.empty())
-            {
-                match = false;
-                for (std::string const& text : extra)
-                {
-                    auto it = std::find_if(extras.begin(), extras.end(), [&text](auto const& e) { return e.first == text; });
-                    if (it == extras.end())
-                        extras.push_back({ text, { bot->GetName() } });
-                    else
-                        it->second.push_back(bot->GetName());
-                }
-            }
-            if (match)
-                matchingNames.push_back({ bot->GetName(), "" });
-        }
-
-        // First the count, then one line per step or extra quest with its bots (TofuBotReport standard).
-        std::string const head = "Checked quests: " + std::to_string(matchingNames.size()) + "/" + std::to_string(bots.size()) + (bots.size() == 1 ? " bot matches" : " bots match") + " your quest log";
-        if (matchingNames.empty())
-            TofuBots::Channel::MasterLine(master, head + ".");
-        else if (matchingNames.size() == bots.size() && bots.size() > 1)
-            TofuBots::Channel::MasterLine(master, "Checked quests: all " + std::to_string(bots.size()) + " bots match your quest log.");
-        else
-            for (std::string const& text : TofuBotReport::ResultLines(head, matchingNames))
-                TofuBots::Channel::MasterLine(master, text);
-
-        for (auto const& [link, names] : gaps)
-            for (std::string const& text : LinkLines(link, names, bots.size()))
-                TofuBots::Channel::MasterLine(master, text);
-        for (auto const& [text, names] : extras)
-        {
-            std::vector<std::pair<std::string, std::string>> named;
-            for (std::string const& name : names)
-                named.push_back({ name, "" });
-            for (std::string const& line : TofuBotReport::ResultLines(text + " not in your log", named, bots.size()))
-                TofuBots::Channel::MasterLine(master, line);
-        }
-    }
-
-    void ProcessChecks(uint32 now)
-    {
-        std::vector<ObjectGuid> requests;
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            requests.swap(checkRequests);
-        }
-        for (ObjectGuid guid : requests)
-        {
-            auto it = lastCheckMs.find(guid);
-            if (it != lastCheckMs.end() && getMSTimeDiff(it->second, now) < CHECK_REPEAT_MS)
-                continue;
-            lastCheckMs[guid] = now;
-            Player* master = ObjectAccessor::FindPlayer(guid);
-            if (master && master->IsInWorld())
-                RunCheck(master);
-        }
-        if (lastCheckMs.size() > 256)
-            for (auto it = lastCheckMs.begin(); it != lastCheckMs.end();)
-                it = getMSTimeDiff(it->second, now) >= CHECK_REPEAT_MS ? lastCheckMs.erase(it) : std::next(it);
-    }
-
-    // ---------------------------------------------------------------- hard sync (qhard)
-
-    // Bot names for a line: "all N bots" when the set is every bot of the run (more than one), else the names.
-    std::string NamesText(std::vector<std::string> const& names, std::size_t botCount)
-    {
-        if (botCount > 1 && names.size() == botCount)
-            return "all " + std::to_string(botCount) + " bots";
-        std::string out;
-        for (std::string const& name : names)
-            out += (out.empty() ? "" : ", ") + name;
-        return out;
-    }
-
-    // As WorldSession::HandleQuestLogRemoveQuest, without the script hook (no multibox or tally reaction to a bot) and the quest tracker row. False when its source item cannot be taken back (equipped): the quest stays.
-    bool DropFromLog(Player* bot, uint16 slot)
-    {
-        uint32 const questId = bot->GetQuestSlotQuestId(slot);
-        if (!questId)
-            return false;
-        if (!bot->TakeQuestSourceItem(questId, false))
-            return false;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
-        {
-            if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
-                bot->RemoveTimedQuest(questId);
-            if (quest->HasFlag(QUEST_FLAGS_FLAGS_PVP))
-            {
-                bot->pvpInfo.IsHostile = bot->pvpInfo.IsInHostileArea || bot->HasPvPForcingQuest();
-                bot->UpdatePvPState();
-            }
-        }
-        bot->AbandonQuest(questId);
-        bot->RemoveActiveQuest(questId);
-        bot->RemoveTimedAchievement(ACHIEVEMENT_TIMED_TYPE_QUEST, questId);
-        bot->SetQuestSlot(slot, 0);
-        return true;
-    }
-
-    // The quest items of the bot's quest that the master holds for his: up to his count (bags and bank) and the quest's need, made up for the bot.
+    // The quest items (not trade goods and the like) of the bot's quest that the master holds for his: up to his count (bags and bank) and the quest's need, made up for the bot.
     void GiveQuestItems(Player* master, Player* bot, Quest const* his, Quest const* target)
     {
         for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
@@ -1107,6 +955,10 @@ namespace
             for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
                 hisToo = hisToo || his->RequiredItemId[j] == itemId;
             if (!hisToo)
+                continue;
+            // Only items made for quests: cloth, bars, and the like would be made from nothing and could be traded away.
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+            if (!proto || (proto->Bonding != BIND_QUEST_ITEM && proto->Class != ITEM_CLASS_QUEST))
                 continue;
             uint32 const want = std::min<uint32>(master->GetItemCount(itemId, true), target->RequiredItemCount[i]);
             uint32 const have = bot->GetItemCount(itemId, true);
@@ -1154,157 +1006,343 @@ namespace
             bot->CompleteQuest(targetId);
     }
 
-    // The quest the bot takes for one of the master's: his, else its own class or race copy. Sets why when none.
-    Quest const* TargetFor(Player* bot, Quest const* his, std::string& why)
+    // Frees a log slot of the bot for one of the master's quests: shelves a quest that is not in his log (nor an equivalent of one), complete ones first. Returns the quest that went to the shelf, 0 when none could.
+    uint32 ShelveForSync(Player* bot, Player* master)
     {
-        if (!ClassOrRaceBlocks(bot, his))
-            return his;
-        if (Quest const* other = EquivalentForBot(bot, his))
-            return other;
-        why = "wrong class or race";
-        return nullptr;
+        for (bool const complete : { true, false })
+            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            {
+                uint32 const questId = bot->GetQuestSlotQuestId(slot);
+                if (!questId || (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE) != complete || InLog(master, questId))
+                    continue;
+                std::vector<uint32> const others = EquivalentsOf(questId);
+                if (std::any_of(others.begin(), others.end(), [master](uint32 otherId) { return InLog(master, otherId); }))
+                    continue;
+                if (TofuQuestShelf::Shelve(bot, questId).empty())
+                    return questId;
+            }
+        return 0;
     }
 
-    struct HardSyncResult
+    // The master's progress in his quest as a shelf entry for the bot's copy; a class or faction copy starts at zero.
+    TofuQuestShelf::Entry ShelfEntryFor(Player* master, Quest const* his, Quest const* target)
     {
-        std::string name;
-        uint32 dropped = 0;
-        uint32 took = 0;
-        std::vector<std::pair<std::string, std::string>> missing; // quest link, why
-    };
+        TofuQuestShelf::Entry entry;
+        entry.quest = target->GetQuestId();
+        QuestStatusMap const& statusMap = master->getQuestStatusMap();
+        auto const mine = statusMap.find(his->GetQuestId());
+        if (target != his || mine == statusMap.end() || mine->second.Status == QUEST_STATUS_FAILED)
+            return entry;
+        entry.status = static_cast<uint8>(mine->second.Status);
+        entry.explored = mine->second.Explored;
+        for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+            entry.counts[i] = mine->second.CreatureOrGOCount[i];
+        entry.playerCount = mine->second.PlayerCount;
+        return entry;
+    }
 
-    HardSyncResult HardSyncBot(Player* master, Player* bot, std::vector<Quest const*> const& log, std::vector<TofuQuestShelf::Entry> const& shelf)
+    // Gives the bot the quest it should have for one of the master's (his, or its own class or race copy) when it can take it now. Labels what was done, each a line of the report. True when the bot has it afterwards, in its log or, with a full log, on its shelf. World thread, no map updating.
+    bool GiveQuest(Player* master, Player* bot, Quest const* his, Quest const* target, std::vector<std::string>& labels)
     {
-        HardSyncResult result;
-        result.name = bot->GetName();
-
-        // Drop everything: its hidden shelf, then its log.
-        result.dropped += TofuQuestShelf::Clear(bot);
-        for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-            if (DropFromLog(bot, slot))
-                ++result.dropped;
-
-        for (Quest const* his : log)
-        {
-            std::string why;
-            Quest const* target = TargetFor(bot, his, why);
-            if (target && !InLog(bot, target->GetQuestId()))
+        uint32 const questId = target->GetQuestId();
+        bool const shelved = Holds(bot, questId);
+        if (!shelved && !bot->CanTakeQuest(target, false))
+            return false;
+        // On its shelf and he has it in his log: back into the bot's log, with whichever progress is further.
+        bool room = bot->SatisfyQuestLog(false);
+        if (!room && TofuQuestShelf::Enabled())
+            if (uint32 const madeRoom = ShelveForSync(bot, master))
             {
-                if (!bot->CanTakeQuest(target, false) || !bot->SatisfyQuestLog(false) || !bot->CanAddQuest(target, false))
-                    why = BlockReason(bot, target);
-                else
-                {
-                    bot->AddQuestAndCheckCompletion(target, nullptr);
-                    if (!InLog(bot, target->GetQuestId()))
-                        why = "the server did not add it";
-                    else
-                        CopyProgress(master, bot, his, target);
-                }
+                labels.push_back("Shelved " + QuestLink(madeRoom) + " to make room");
+                room = true;
             }
-            if (why.empty())
-                ++result.took;
-            else
-                result.missing.push_back({ QuestLink(his), why });
+        if (shelved)
+        {
+            if (!room)
+            {
+                labels.push_back("Kept " + QuestLink(target) + " on the quest shelf, log full");
+                return true;
+            }
+            if (!TofuQuestShelf::TakeBack(bot, questId).empty())
+                return false;
+            CopyProgress(master, bot, his, target);
+            labels.push_back("Took " + QuestLink(target) + " back from the quest shelf");
+            return true;
         }
-
-        for (TofuQuestShelf::Entry const& entry : shelf)
+        if (!room)
         {
-            Quest const* his = sObjectMgr->GetQuestTemplate(entry.quest);
-            if (!his)
-                continue;
-            std::string why;
-            Quest const* target = TargetFor(bot, his, why);
-            if (target && !bot->CanTakeQuest(target, false))
-                why = BlockReason(bot, target);
-            if (!why.empty())
-            {
-                result.missing.push_back({ QuestLink(his), why });
-                continue;
-            }
-            // His progress when it is the same quest; its own copy starts at zero.
-            TofuQuestShelf::Entry copy;
-            copy.quest = target->GetQuestId();
-            if (target == his)
-                copy = entry;
+            // Quests the shelf refuses elsewhere too: timed ones (a shelved quest is paused), ones that fail on death, and ones that start with a spell.
+            if (!TofuQuestShelf::Enabled() || target->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED) || target->HasFlag(QUEST_FLAGS_STAY_ALIVE) || target->GetSrcSpell() > 0)
+                return false;
             GiveQuestItems(master, bot, his, target);
-            TofuQuestShelf::Put(bot, copy);
-            ++result.took;
+            TofuQuestShelf::Put(bot, ShelfEntryFor(master, his, target));
+            labels.push_back("Got " + QuestLink(target) + " on the quest shelf, log full");
+            return true;
         }
-        return result;
+        if (!bot->CanAddQuest(target, false))
+            return false;
+        // The core takes a timed quest's remaining time from a player who gives it; with no giver the full time starts.
+        Object* giver = nullptr;
+        if (target == his && his->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
+        {
+            QuestStatusMap const& statusMap = master->getQuestStatusMap();
+            auto const mine = statusMap.find(questId);
+            if (mine != statusMap.end() && mine->second.Timer >= IN_MILLISECONDS)
+                giver = master;
+        }
+        bot->AddQuestAndCheckCompletion(target, giver);
+        if (!InLog(bot, questId))
+            return false;
+        if (target->GetSrcSpell() > 0)
+            bot->CastSpell(bot, target->GetSrcSpell(), true);
+        CopyProgress(master, bot, his, target);
+        labels.push_back("Got " + QuestLink(target));
+        return true;
     }
 
-    void RunHardSync(Player* master, std::vector<Player*> const& bots)
+    void RunSync(Player* master, std::vector<Player*> const& bots)
     {
-        if (bots.empty())
-        {
-            TofuBots::Channel::MasterLine(master, "Hard synced: none of your bots is in your group.");
-            return;
-        }
 
-        std::vector<Quest const*> log;
+        std::vector<Quest const*> mine;
         for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
             if (uint32 const questId = master->GetQuestSlotQuestId(slot))
                 if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
-                    log.push_back(quest);
-        std::vector<TofuQuestShelf::Entry> const shelf = TofuQuestShelf::Enabled() ? TofuQuestShelf::Get(master) : std::vector<TofuQuestShelf::Entry>();
-        std::size_t const total = log.size() + shelf.size();
+                    mine.push_back(quest);
 
-        // Report standard: who took all of his quests, then one line per quest not taken and why, then how many each dropped.
-        std::vector<std::pair<std::string, std::string>> tookAll;
-        std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> notTaken; // "<quest> not taken, <why>" -> bots
-        std::vector<std::pair<std::string, std::string>> dropped;
+        // Each line of the chains (kind, quest, needs) -> bots, in the order found, so a link several bots or quests share is printed once.
+        std::vector<std::pair<Link, std::vector<std::string>>> gaps;
+        auto addLink = [&gaps](Link const& link, std::string const& botName)
+        {
+            for (auto& [key, names] : gaps)
+                if (key.kind == link.kind && key.questId == link.questId && key.needs == link.needs)
+                {
+                    if (std::find(names.begin(), names.end(), botName) == names.end())
+                        names.push_back(botName);
+                    return;
+                }
+            gaps.push_back({ link, { botName } });
+        };
+
+        // What the sync did, one label per quest -> bots.
+        std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> given;
+        auto addGiven = [&given](std::string const& label, std::string const& botName)
+        {
+            auto it = std::find_if(given.begin(), given.end(), [&label](auto const& g) { return g.first == label; });
+            if (it == given.end())
+                given.push_back({ label, { { botName, "" } } });
+            else
+                it->second.push_back({ botName, "" });
+        };
+
+        std::vector<std::pair<std::string, std::string>> matchingNames;
+        std::vector<std::pair<std::string, std::vector<std::string>>> extras; // quest text -> bots that hold it
         for (Player* bot : bots)
         {
-            HardSyncResult result = HardSyncBot(master, bot, log, shelf);
-            LOG_INFO("module", "TofuBotsAdjustments: hard sync of {} for {}: dropped {}, took {}/{}.", result.name, master->GetName(), result.dropped, result.took, total);
-            dropped.push_back({ result.name, std::to_string(result.dropped) });
-            if (result.missing.empty())
-                tookAll.push_back({ result.name, "" });
-            for (auto const& [quest, why] : result.missing)
+            bool match = true;
+            for (Quest const* quest : mine)
             {
-                std::string const label = quest + " not taken, " + why;
-                auto it = std::find_if(notTaken.begin(), notTaken.end(), [&label](auto const& g) { return g.first == label; });
-                if (it == notTaken.end())
-                    notTaken.push_back({ label, { { result.name, "" } } });
-                else
-                    it->second.push_back({ result.name, "" });
+                // A match is his exact quest or an equivalent (EquivalentsOf), held or turned in; nothing else, whatever the bot's class or race.
+                if (HasForCheck(bot, quest))
+                    continue;
+                bool hasEquivalent = false;
+                for (uint32 otherId : EquivalentsOf(quest->GetQuestId()))
+                    if (Quest const* other = sObjectMgr->GetQuestTemplate(otherId))
+                        if (HasForCheck(bot, other))
+                        {
+                            hasEquivalent = true;
+                            break;
+                        }
+                if (hasEquivalent)
+                    continue;
+                Quest const* target = quest;
+                if (ClassOrRaceBlocks(bot, quest))
+                {
+                    target = EquivalentForBot(bot, quest);
+                    if (!target)
+                    {
+                        match = false;
+                        addLink({ LinkKind::CannotTake, quest->GetQuestId(), "" }, bot->GetName());
+                        continue;
+                    }
+                }
+                std::vector<std::string> labels;
+                bool const has = GiveQuest(master, bot, quest, target, labels);
+                for (std::string const& label : labels)
+                    addGiven(label, bot->GetName());
+                if (has)
+                    continue;
+                match = false;
+                // It can take the quest, but the quest did not go into its log.
+                if (bot->CanTakeQuest(target, false) && bot->SatisfyQuestLog(false))
+                {
+                    addLink({ LinkKind::NotAvailable, target->GetQuestId(), bot->CanAddQuest(target, false) ? "The server did not add it." : "No bag room for its quest item." }, bot->GetName());
+                    continue;
+                }
+                for (Link const& link : ChainFor(bot, master, target))
+                    addLink(link, bot->GetName());
+            }
+            std::vector<std::string> extra;
+            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            {
+                uint32 const questId = bot->GetQuestSlotQuestId(slot);
+                if (!questId || InLog(master, questId))
+                    continue;
+                Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+                if (!quest)
+                    continue;
+                // The bot's equivalent of a quest in his log is not an extra.
+                bool mastersCopyInLog = false;
+                bool mastersCopyTurnedIn = master->GetQuestRewardStatus(questId);
+                for (uint32 otherId : EquivalentsOf(questId))
+                {
+                    mastersCopyInLog = mastersCopyInLog || InLog(master, otherId);
+                    mastersCopyTurnedIn = mastersCopyTurnedIn || master->GetQuestRewardStatus(otherId);
+                }
+                if (mastersCopyInLog)
+                    continue;
+                std::string text = QuestLink(quest);
+                if (mastersCopyTurnedIn)
+                    text += bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE ? " (you turned it in; turn in" + GiverText(quest, false) + ")" : " (you turned it in)";
+                extra.push_back(text);
+            }
+            if (!extra.empty())
+            {
+                match = false;
+                for (std::string const& text : extra)
+                {
+                    auto it = std::find_if(extras.begin(), extras.end(), [&text](auto const& e) { return e.first == text; });
+                    if (it == extras.end())
+                        extras.push_back({ text, { bot->GetName() } });
+                    else
+                        it->second.push_back(bot->GetName());
+                }
+            }
+            if (match)
+                matchingNames.push_back({ bot->GetName(), "" });
+        }
+
+        // First the count, then one line per step or extra quest with its bots (TofuBotReport standard).
+        std::string const head = "Synced quests: " + std::to_string(matchingNames.size()) + "/" + std::to_string(bots.size()) + (bots.size() == 1 ? " bot matches" : " bots match") + " your quest log";
+        if (matchingNames.empty())
+            TofuBots::Channel::MasterLine(master, head + ".");
+        else if (matchingNames.size() == bots.size() && bots.size() > 1)
+            TofuBots::Channel::MasterLine(master, "Synced quests: all " + std::to_string(bots.size()) + " bots match your quest log.");
+        else
+            for (std::string const& text : TofuBotReport::ResultLines(head, matchingNames))
+                TofuBots::Channel::MasterLine(master, text);
+
+        for (auto const& [label, names] : given)
+            for (std::string const& text : TofuBotReport::ResultLines(label, names, bots.size()))
+                TofuBots::Channel::MasterLine(master, text);
+        for (auto const& [link, names] : gaps)
+            for (std::string const& text : LinkLines(link, names, bots.size()))
+                TofuBots::Channel::MasterLine(master, text);
+        for (auto const& [text, names] : extras)
+        {
+            std::vector<std::pair<std::string, std::string>> named;
+            for (std::string const& name : names)
+                named.push_back({ name, "" });
+            for (std::string const& line : TofuBotReport::ResultLines(text + " not in your log", named, bots.size()))
+                TofuBots::Channel::MasterLine(master, line);
+        }
+    }
+
+    // ---------------------------------------------------------------- quest wipe (qhard)
+
+    // As WorldSession::HandleQuestLogRemoveQuest, without the script hook (no multibox or tally reaction to a bot) and the quest tracker row. False when its source item cannot be taken back (equipped): the quest stays.
+    bool DropFromLog(Player* bot, uint16 slot)
+    {
+        uint32 const questId = bot->GetQuestSlotQuestId(slot);
+        if (!questId)
+            return false;
+        if (!bot->TakeQuestSourceItem(questId, false))
+            return false;
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+        {
+            if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
+                bot->RemoveTimedQuest(questId);
+            if (quest->HasFlag(QUEST_FLAGS_FLAGS_PVP))
+            {
+                bot->pvpInfo.IsHostile = bot->pvpInfo.IsInHostileArea || bot->HasPvPForcingQuest();
+                bot->UpdatePvPState();
             }
         }
-        std::string const head = "Hard synced, took all " + std::to_string(total) + " of your quests: " + std::to_string(tookAll.size()) + "/" + std::to_string(bots.size()) + (bots.size() == 1 ? " bot" : " bots");
-        if (tookAll.empty())
-            TofuBots::Channel::MasterLine(master, head + ".");
-        else if (tookAll.size() == bots.size() && bots.size() > 1)
-            TofuBots::Channel::MasterLine(master, "Hard synced, took all " + std::to_string(total) + " of your quests: all " + std::to_string(bots.size()) + " bots.");
-        else
-            for (std::string const& line : TofuBotReport::ResultLines(head, tookAll))
-                TofuBots::Channel::MasterLine(master, line);
-        std::stable_sort(notTaken.begin(), notTaken.end(), [](auto const& a, auto const& b) { return a.second.size() > b.second.size(); });
-        for (auto const& [label, names] : notTaken)
-            for (std::string const& line : TofuBotReport::ResultLines(label, names, bots.size()))
-                TofuBots::Channel::MasterLine(master, line);
-        for (std::string const& line : TofuBotReport::ResultLines("Quests dropped", dropped))
+        bot->AbandonQuest(questId);
+        bot->RemoveActiveQuest(questId);
+        bot->RemoveTimedAchievement(ACHIEVEMENT_TIMED_TYPE_QUEST, questId);
+        bot->SetQuestSlot(slot, 0);
+        return true;
+    }
+
+    void RunWipe(Player* master, std::vector<Player*> const& bots)
+    {
+        std::vector<TofuBotReport::BotResult> results;
+        std::vector<TofuBotReport::Note> notes;
+        for (Player* bot : bots)
+        {
+            uint32 dropped = TofuQuestShelf::Clear(bot);
+            std::string kept;
+            for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            {
+                uint32 const questId = bot->GetQuestSlotQuestId(slot);
+                if (!questId)
+                    continue;
+                if (DropFromLog(bot, slot))
+                    ++dropped;
+                else if (kept.empty())
+                    kept = "Kept " + QuestLink(questId) + ", its item cannot be taken back";
+            }
+            LOG_INFO("module", "TofuBotsAdjustments: quest wipe of {} for {}: {} quest(s) abandoned{}.", bot->GetName(), master->GetName(), dropped, kept.empty() ? "" : ", some kept");
+            if (!dropped && kept.empty())
+                results.push_back({ bot->GetName(), "Had no quests", "", false });
+            else
+                results.push_back({ bot->GetName(), kept, "", true });
+            if (dropped)
+                notes.push_back({ "Quests abandoned", bot->GetName(), std::to_string(dropped) });
+        }
+        for (std::string const& line : TofuBotReport::Format("Wiped", "quests", results, notes))
             TofuBots::Channel::MasterLine(master, line);
     }
 
-    void ProcessHardSyncs(uint32 now)
+    // ---------------------------------------------------------------- qsync and qhard requests
+
+    // A bot of the master heard the command. Any thread.
+    void AddRequest(RequestQueue& queue, Player* master, Player* bot, bool all)
     {
-        std::vector<std::pair<ObjectGuid, HardSyncRequest>> ready;
+        uint32 const now = getMSTime();
+        ObjectGuid const guid = master->GetGUID();
+        std::lock_guard<std::mutex> guard(lock);
+        // A late hearer of the command that just ran; another bot told on its own a moment later gets its run.
+        auto last = queue.lastRun.find(guid);
+        if (last != queue.lastRun.end() && getMSTimeDiff(last->second.ms, now) < REQUEST_REPEAT_MS && (last->second.all || std::find(last->second.bots.begin(), last->second.bots.end(), bot->GetGUID()) != last->second.bots.end() || last->second.bots.size() > 1))
+            return;
+        auto found = queue.open.find(guid);
+        if (found == queue.open.end())
+            found = queue.open.emplace(guid, BotsRequest{ now, false, {} }).first;
+        found->second.all = found->second.all || all;
+        found->second.bots.push_back(bot->GetGUID());
+    }
+
+    // Runs every request that has gathered long enough. World thread.
+    template <typename Run>
+    void ProcessRequests(RequestQueue& queue, uint32 now, Run run)
+    {
+        std::vector<std::pair<ObjectGuid, BotsRequest>> ready;
         {
             std::lock_guard<std::mutex> guard(lock);
-            for (auto it = hardSyncRequests.begin(); it != hardSyncRequests.end();)
+            for (auto it = queue.open.begin(); it != queue.open.end();)
             {
-                if (getMSTimeDiff(it->second.firstMs, now) < HARD_SYNC_GATHER_MS)
+                if (getMSTimeDiff(it->second.firstMs, now) < REQUEST_GATHER_MS)
                 {
                     ++it;
                     continue;
                 }
-                lastHardSyncMs[it->first] = now;
+                queue.lastRun[it->first] = { now, it->second.all, it->second.bots };
                 ready.emplace_back(it->first, std::move(it->second));
-                it = hardSyncRequests.erase(it);
+                it = queue.open.erase(it);
             }
-            if (lastHardSyncMs.size() > 256)
-                for (auto it = lastHardSyncMs.begin(); it != lastHardSyncMs.end();)
-                    it = getMSTimeDiff(it->second, now) >= HARD_SYNC_REPEAT_MS ? lastHardSyncMs.erase(it) : std::next(it);
+            if (queue.lastRun.size() > 256)
+                std::erase_if(queue.lastRun, [now](auto const& item) { return getMSTimeDiff(item.second.ms, now) >= REQUEST_REPEAT_MS; });
         }
         for (auto& [masterGuid, request] : ready)
         {
@@ -1313,9 +1351,10 @@ namespace
                 continue;
             std::vector<Player*> bots;
             for (Player* bot : OwnBotsOf(master))
-                if (request.all || std::find(request.bots.begin(), request.bots.end(), bot->GetGUID()) != request.bots.end())
+                if (!bot->IsBeingTeleported() && (request.all || std::find(request.bots.begin(), request.bots.end(), bot->GetGUID()) != request.bots.end()))
                     bots.push_back(bot);
-            RunHardSync(master, bots);
+            if (!bots.empty())
+                run(master, bots);
         }
     }
 
@@ -1429,29 +1468,16 @@ namespace TofuBots::QuestTally
         return settings.enable;
     }
 
-    void RequestCheck(Player* master)
+    void RequestSync(Player* master, Player* bot)
     {
-        if (!settings.enable || !master)
-            return;
-        std::lock_guard<std::mutex> guard(lock);
-        checkRequests.push_back(master->GetGUID());
+        if (settings.enable && master && bot)
+            AddRequest(syncRequests, master, bot, false);
     }
 
-    void RequestHardSync(Player* master, Player* bot, bool all)
+    void RequestWipe(Player* master, Player* bot, bool all)
     {
-        if (!settings.enable || !master || !bot)
-            return;
-        uint32 const now = getMSTime();
-        ObjectGuid const guid = master->GetGUID();
-        std::lock_guard<std::mutex> guard(lock);
-        auto last = lastHardSyncMs.find(guid);
-        if (last != lastHardSyncMs.end() && getMSTimeDiff(last->second, now) < HARD_SYNC_REPEAT_MS)
-            return;
-        auto found = hardSyncRequests.find(guid);
-        if (found == hardSyncRequests.end())
-            found = hardSyncRequests.emplace(guid, HardSyncRequest{ now, false, {} }).first;
-        found->second.all = found->second.all || all;
-        found->second.bots.push_back(bot->GetGUID());
+        if (settings.enable && master && bot)
+            AddRequest(wipeRequests, master, bot, all);
     }
 
     void StartGiverRound(Player* master, ObjectGuid giver, std::string const& giverName)
@@ -1528,15 +1554,15 @@ public:
     {
         LOG_INFO("module", "TofuBotsAdjustments: quest tally {} (wait {} s; accepts, turn-ins, and abandons by mod-autonomous-altbots multibox).", settings.enable ? "enabled" : "disabled", settings.waitMs / IN_MILLISECONDS);
         TofuQuestShelf::SetListener(&OnShelfChange);
-        LOG_INFO("module", "TofuBotsAdjustments: hard sync (qhard) and quest shelf mirror {} (multibox alts shelve, take back, and drop with their master).", settings.enable ? "enabled" : "disabled");
+        LOG_INFO("module", "TofuBotsAdjustments: quest sync (qsync), quest wipe (qhard), and quest shelf mirror {} (multibox alts shelve, take back, and drop with their master; own bots shelve a quest when their log is full).", settings.enable ? "enabled" : "disabled");
     }
 
     // World thread, no map updating: rounds may read and change bots on any map.
     void OnUpdate(uint32 /*diff*/) override
     {
         uint32 const now = getMSTime();
-        ProcessChecks(now);
-        ProcessHardSyncs(now);
+        ProcessRequests(syncRequests, now, RunSync);
+        ProcessRequests(wipeRequests, now, RunWipe);
         ProcessShelfEvents();
 
         std::vector<Round> work;
@@ -1584,7 +1610,7 @@ public:
 class TofuBotQuestTally_PlayerScript : public PlayerScript
 {
 public:
-    TofuBotQuestTally_PlayerScript() : PlayerScript("TofuBotQuestTally_PlayerScript", { PLAYERHOOK_ON_PLAYER_QUEST_ACCEPT, PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_ABANDON }) {}
+    TofuBotQuestTally_PlayerScript() : PlayerScript("TofuBotQuestTally_PlayerScript", { PLAYERHOOK_ON_PLAYER_QUEST_ACCEPT, PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_ABANDON, PLAYERHOOK_ON_QUEST_LOG_FULL }) {}
 
     // Map thread of the master. Also fires for bots (shares, the multibox accept fallback); those are not tallied masters.
     void OnPlayerQuestAccept(Player* player, Quest const* quest) override
@@ -1609,6 +1635,14 @@ public:
     {
         if (IsTalliedMaster(player))
             StartRound(Kind::Abandon, player, questId);
+    }
+
+    // Core patch 0005: a bot accepts a quest it can take with a full log. An own bot shelves one, as a player's character does; a random bot does not. Bot's map thread, or the world thread.
+    bool OnPlayerQuestLogFull(Player* player, Quest const* /*quest*/) override
+    {
+        if (!settings.enable || !player || !TofuBots::IsOwnBot(player))
+            return false;
+        return TofuQuestShelf::MakeRoom(player);
     }
 };
 

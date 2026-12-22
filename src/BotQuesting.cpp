@@ -3,15 +3,15 @@
  *
  * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
  *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit. A mount that needs a lance (Argent Tournament and Trial of the Champion mounts: the core refuses them without aura 62853 Lance Equipped) makes the bot equip a lance from its bags as soon as it gets the command; when it does not end up on the mount, or once it leaves it, it puts its own weapons back on.
- *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispers the vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ...".
+ *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispered to a bot is answered with its vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ..." (Unbot's window reads that line); in party or raid chat all bots that hear it share one report, a block per kind of vehicle and seat (BotRideReport.cpp).
  *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
- *   qsync          the quest check (BotQuestTally.cpp): compares every own bot of the master in his group with his quest log and posts, in the Playerbots channel, what each bot lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that he does not. It changes nothing. However many bots hear it, the check runs once.
- *   qhard [all]    hard sync (BotQuestTally.cpp): the bot drops every quest in its log and on its hidden quest shelf, then takes every quest of the master's log and shelf it can, with his progress and quest items; "qhard all" does it for every own bot of his in his group. One report in the Playerbots channel.
+ *   qsync          quest sync (BotQuestTally.cpp): the bot gets every quest of the master's log it lacks and can take, with his progress and quest items, and one report in the Playerbots channel says what each bot got, what it still lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level), and the quests a bot has that he does not. Bots that hear the same line share one run and one report.
+ *   qhard [all]    quest wipe (BotQuestTally.cpp): the bot abandons every quest in its log and on its quest shelf and gets nothing back; "qhard all" does it for every own bot of his in his group. One report in the Playerbots channel.
  *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. A targeted flight master works too: the bot learns its flight path. Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle, at the bot's formation slot (its distance and angle from the leader's facing), so vehicles keep the formation while moving; with no slot (melee) at VEHICLE_FOLLOW_DISTANCE and a random angle. Stock follow moves the bot's body, not the vehicle.
  *   spell mirror   when the master presses a spell of a vehicle he drives, whether or not his own cast works, each bot of his in another vehicle that has the same spell casts it once on the same target or position, as soon as its own range, line of sight, and cooldowns allow within MIRROR_HOLD_MS of the press. Pressing again renews it.
- *   spell list     when the bot takes a vehicle seat that can cast, it says the vehicle's spells once (the "vcast ?" text); again after it changes vehicle. After a "ride" in party or raid chat the ride report lists them once per kind of vehicle instead (BotRideReport.cpp).
+ *   spell list     when the bot takes a vehicle seat that can cast, its vehicle's spells are listed once, in the same blocks as "vcast ?" in party chat, together with the other bots that sat down in the same moment; again after it changes vehicle. After a "ride" in party or raid chat the ride report lists them instead (BotRideReport.cpp).
  *
  * No playerbots file is edited. Triggers, actions, and the strategy "tofu questing" are registered into the ten class registries (public statics of the class AiObjectContexts) on the first world tick, as bot spells does, and "+tofu questing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it; who may command is also checked in the actions.
  */
@@ -72,6 +72,7 @@
 #include "BotQuestTally.h"
 #include "BotRideReport.h"
 #include "BotRiding.h"
+#include "BotOrders.h"
 #include "BotStances.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
@@ -1403,13 +1404,16 @@ namespace
             Player* master = CommandingMaster(bot, botAI, event);
             if (!master)
                 return false;
+            std::string const query = Trim(event.getParam());
+            // Said in party or raid chat: one report for all bots that heard it, those outside a vehicle included.
+            if (query == "?" && TofuBots::RideReport::ListSpells(master, bot, true))
+                return true;
             Creature* vehicle = CastingVehicle(bot);
             if (!vehicle)
             {
                 botAI->TellMaster("I am not in a vehicle seat that can cast.");
                 return false;
             }
-            std::string const query = Trim(event.getParam());
             if (query == "?")
             {
                 botAI->TellMaster(VehicleSpellText(vehicle));
@@ -1577,7 +1581,7 @@ namespace
         }
     };
 
-    // qsync: asks the quest tally to compare the master's bots with his quest log (it runs once however many bots heard it).
+    // qsync: asks the quest tally to sync this bot with the master's quest log (one run and one report for all bots that heard it).
     class TofuQSyncAction : public Action
     {
     public:
@@ -1590,15 +1594,15 @@ namespace
                 return false;
             if (!TofuBots::QuestTally::Enabled())
             {
-                botAI->TellMaster("The quest check is off (TofuBotsAdjustments.QuestTally.Enable).");
+                botAI->TellMaster("Quest sync is off (TofuBotsAdjustments.QuestTally.Enable).");
                 return false;
             }
-            TofuBots::QuestTally::RequestCheck(master);
+            TofuBots::QuestTally::RequestSync(master, bot);
             return true;
         }
     };
 
-    // qhard: asks the quest tally to hard sync this bot, or with "all" every own bot of the master in his group (one run and one report however many bots heard it).
+    // qhard: asks the quest tally to wipe this bot's quests, or with "all" every own bot of the master in his group (one run and one report however many bots heard it).
     class TofuQHardAction : public Action
     {
     public:
@@ -1611,10 +1615,10 @@ namespace
                 return false;
             if (!TofuBots::QuestTally::Enabled())
             {
-                botAI->TellMaster("Hard sync is off (TofuBotsAdjustments.QuestTally.Enable).");
+                botAI->TellMaster("Quest wipe is off (TofuBotsAdjustments.QuestTally.Enable).");
                 return false;
             }
-            TofuBots::QuestTally::RequestHardSync(master, bot, event.getParam().find("all") != std::string::npos);
+            TofuBots::QuestTally::RequestWipe(master, bot, event.getParam().find("all") != std::string::npos);
             return true;
         }
     };
@@ -1716,13 +1720,15 @@ namespace
             for (uint32 questId : MenuQuests(job->giver))
             {
                 Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-                if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_NONE || !bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
+                if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_NONE || !bot->CanTakeQuest(quest, false))
                     continue;
                 if (masterHere && !TofuBots::QuestTally::MasterWants(master, questId))
                 {
                     skipped.push_back(ChatHelper::FormatQuest(quest));
                     continue;
                 }
+                if (!bot->CanAddQuest(quest, true)) // with a full log it shelves one of its quests first (the log-full hook)
+                    continue;
                 AcceptQuest(quest, job->giver);
                 if (bot->GetQuestStatus(questId) != QUEST_STATUS_NONE)
                     accepted.push_back(ChatHelper::FormatQuest(quest));
@@ -1999,7 +2005,7 @@ namespace
         }
     };
 
-    // Whispers the spells of the vehicle the bot just took a casting seat in, once per vehicle.
+    // Lists the spells of the vehicle the bot just took a casting seat in, once per vehicle, in its master's spell report.
     class TofuVehicleAnnounceAction : public Action
     {
     public:
@@ -2014,7 +2020,7 @@ namespace
                 std::lock_guard<std::mutex> guard(stateLock);
                 announcedVehicles[bot->GetGUID()] = vehicle->GetGUID();
             }
-            if (!TofuBots::RideReport::ListsSpellsOf(bot))
+            if (!TofuBots::RideReport::ListsSpellsOf(bot) && !TofuBots::RideReport::ListSpells(botAI->GetMaster(), bot, false))
                 botAI->TellMaster(VehicleSpellText(vehicle));
             return true;
         }
@@ -2256,19 +2262,6 @@ namespace
     }
 }
 
-// The master's own movement commands: summon, follow, stay, or a strategy change that adds one of the movement modes. One with a "@..." prefix may not be meant for every bot, so it is left out.
-static bool IsMoveCommand(std::string msg)
-{
-    std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    size_t const start = msg.find_first_not_of(' ');
-    if (start == std::string::npos)
-        return false;
-    msg = msg.substr(start, msg.find_last_not_of(' ') - start + 1);
-    if (msg == "summon" || msg == "follow" || msg == "stay")
-        return true;
-    return (msg.rfind("nc ", 0) == 0 || msg.rfind("co ", 0) == 0) && (msg.find("+follow") != std::string::npos || msg.find("+stay") != std::string::npos || msg.find("+hold ground") != std::string::npos);
-}
-
 // A movement command ends the bot's qnpc errand for the same master.
 static void CallAway(Player* master, Player* bot)
 {
@@ -2315,7 +2308,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride with lances, vcast, qitem, qsync quest check, qhard hard sync, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride with lances, vcast, qitem, qsync quest sync, qhard quest wipe, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
     }
 
 private:
@@ -2378,14 +2371,14 @@ public:
     // The commands are only noted, never blocked.
     bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
     {
-        if (settings.enable && player && receiver && IsMoveCommand(msg))
+        if (settings.enable && player && receiver && TofuBots::Orders::IsMoveCommand(msg))
             CallAway(player, receiver);
         return true;
     }
 
     bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
     {
-        if (settings.enable && player && group && IsMoveCommand(msg))
+        if (settings.enable && player && group && TofuBots::Orders::IsMoveCommand(msg))
             for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
                 CallAway(player, itr->GetSource());
         return true;

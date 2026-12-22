@@ -208,7 +208,8 @@ TofuBotsAdjustments.Mount.Enable = 0
 #     ride            walk to your target (or your own vehicle when you have no target and sit in one) and click it: vehicles and quest NPCs that seat or summon on click
 #     vcast <spell>   cast a spell of the bot's vehicle by name or bar slot 1 to 6 on your target
 #     qitem [item]    take your target without attacking it, walk into range, and use the quest item on it; with no item named, the quest item that fits the target best; with nothing targeted, the creature or object within 8 yards of you that one of the bot's quest items is for (all your bots use the same one)
-#     qsync           quest check (needs QuestTally.Enable): compares every bot of yours in your group with your quest log and posts what each lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level, make room in its log), and the quests a bot has that you do not; changes nothing
+#     qsync           quest sync (needs QuestTally.Enable): the bot, or in party or raid chat every bot of yours, gets each quest of your log it lacks and can take, with your progress; one report says what each got and what it still needs for the rest
+#     qhard [all]     quest wipe (needs QuestTally.Enable): the bot, or with "all" every bot of yours in your group, abandons every quest in its log and on its quest shelf
 #     qnpc            target a quest giver: the bot walks to it, turns in every quest it has complete there, then accepts there the quests you have in your log or have turned in, as a player at the NPC would (the giver's scripts run); follow goes on when it is done, Full Stay and Hold Ground are kept, and a movement command ends it; with QuestTally.Enable a summary counts the bots that got it done
 # Automatic: a bot driving a vehicle drives it after you (or your vehicle), and when you cast a spell from a vehicle you drive, each of your bots in another vehicle with the same spell casts it on the same target.
 # The strategy "tofu questing" is registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. Turning it off with .reload config stops every command and behavior at once.
@@ -259,13 +260,13 @@ TofuBotsAdjustments.Channel.WhisperReplies = 1
 # Quest tally
 #
 # When you accept, turn in, or abandon a quest while grouped, a round starts for every bot of yours in your party or raid (any map). Each bot that does the same says so, then one summary line gives how many bots did it out of the bots that could, and a "Failed:" line names the rest. Bots whose class or race can never take the quest are left out of the count.
-# Turn-ins and abandons are done by mod-autonomous-altbots multibox (AutonomousAltBots.Multibox.Quests); this feature counts them. "qsync" and "qnpc" (Bot questing) report here too.
+# Turn-ins and abandons are done by mod-autonomous-altbots multibox (AutonomousAltBots.Multibox.Quests); this feature counts them. "qsync", "qhard", and "qnpc" (Bot questing) report here too.
 # Lines go to the Playerbots channel (Channel.Enable), else bot lines are whispers and summaries are system messages. All keys reload with .reload config.
 ################################################################################
 
 #
 #    TofuBotsAdjustments.QuestTally.Enable
-#        Description: Quest rounds, the qsync quest check, and qnpc summaries. The rounds only report: accepts (after shares), turn-ins, and abandons are done by mod-autonomous-altbots (AutonomousAltBots.Multibox.Quests and Multibox.AcceptFallback), and a round counts the bots it acts on.
+#        Description: Quest rounds, qsync, qhard, and qnpc summaries. The rounds only report: accepts (after shares), turn-ins, and abandons are done by mod-autonomous-altbots (AutonomousAltBots.Multibox.Quests and Multibox.AcceptFallback), and a round counts the bots it acts on.
 #        Default:     0 - (Disabled)
 #                     1 - (Enabled)
 
@@ -470,7 +471,7 @@ TofuBotsAdjustments.Battlefield.Log = 0
 ################################################################################
 # Fishing
 #
-# Whisper or party chat "fish", "fish train", or "stop fishing" to a player's own bots (altbots, class bots, autonomous alts grouped with him). "fish": the bot puts its weapons away, equips a fishing pole from its bags, takes the Hold stance (stock "stay"), turns to the nearest water, and casts mod-autofish's Auto-Fishing; repeating it while it fishes does nothing; while it fishes it stays out of fights (no assist, attack, heal, or buff) but answers every command. "fish train": the bot trains Fishing to 450 hands off. It checks, in order: it knows Fishing and Auto-Fishing; it has a fishing pole; when the next rank can be learned, it walks to the nearest fishing trainer within TrainRange (short of gold, first to the nearest guild vault; with no guild, no vault, or a refusal it asks you for the gold and keeps fishing until it can pay); it opens junk boxes and other unlocked loot items (locked lockboxes stay shut), and with fewer than 2 free bag slots it sells junk at the nearest vendor and deposits at the nearest guild vault within TrainRange; it fishes where it stands, at its last spot, or at the nearest shore within WaterRange. Anything it cannot do ends training with the reason. Each Fishing skill-up and each looted item runs the checks again at once. A fight pauses it; Follow ends it; a relog or strategy reset does not. At 450 it says so and stops fishing. Plain "fish" leaves training on. "stop fishing": ends the buff and puts the weapons back (a bot still holding a pole puts on its best weapons from its bags). The weapons also go back in combat, or when the buff is gone and the bot is no longer on Hold. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
+# Whisper or party chat "fish train", "fish", or "stop fishing" to a player's own bots (altbots, class bots, autonomous alts grouped with him). "fish train": the bot fishes and trains Fishing to 450, then goes on fishing: it gets a pole if it has none, walks to water, learns each new rank at the trainer, opens unlocked loot, and sells and banks when its bags fill up. "fish": the same without the ranks. It runs over the bot's stance and movement mode; "stop fishing", "stop profession", or any movement command ends it, a relog does not. The weapons go back in combat and at the end. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
 ################################################################################
 
 #
@@ -506,7 +507,7 @@ TofuBotsAdjustments.Fishing.WaterRange = 100
 ################################################################################
 # Buy tools
 #
-# Whisper or party chat "buy tools" to a player's own bots. Each bot finds the profession tools it lacks (Blacksmith Hammer, Mining Pick, Skinning Knife, Jeweler's Kit, Simple Grinder, Virtuoso Inking Set, Fishing Pole), checks it has the gold for all of them, walks to the nearest vendors on its map that sell them, and buys them. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the command, and SearchRange reloads.
+# What the profession jobs share (always on): one job at a time over the bot's stance and movement mode, "stop profession", and getting a profession's tools from the bags, the bot's bank, the guild bank, or a vendor. Whisper or party chat "buy tools": the same for the gathering tools (Skinning Knife, Mining Pick, Fishing Pole) of the skills the bot has. Enable turns only "buy tools" on or off; SearchRange reloads.
 ################################################################################
 
 #
@@ -528,7 +529,7 @@ TofuBotsAdjustments.Tools.SearchRange = 1500
 ################################################################################
 # Riding and mounts
 #
-# Whisper or party chat "train riding" to a player's own bot: it learns the riding ranks up to its master's riding skill, and Cold Weather Flying when he has it, at the nearest riding trainer on its map, walking there. "buy mount": it checks that it knows a mount for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%) and buys and learns the cheapest vendor mount of each kind it lacks. Both pay with the bot's own gold, do what the gold covers, and say what is missing. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
+# Whisper or party chat "train riding" to a player's own bot: it learns the riding ranks up to its master's riding skill, and Cold Weather Flying when he has it, at the nearest riding trainer on its map, walking there, then does what "buy mount" does. "buy mount": it checks that it knows a mount for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%) and buys and learns the cheapest vendor mount of each kind it lacks. Both pay with the bot's own gold, do what the gold covers, and say what is missing. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
 ################################################################################
 
 #
@@ -594,7 +595,7 @@ TofuBotsAdjustments.Harvest.Range = 40
 ################################################################################
 # Passive
 #
-# The Pacifist and Passive stances for a player's own bots (Unbot's Pacifist and Passive buttons). Pacifist (new strategy "pacifist"): never fights, not even when hit, but heals, cures, buffs, eats, drinks, loots, and takes every command. Passive (the stock name "passive"): does nothing but take commands, follow or stay, and mount (no spells, no eating or drinking). In both, "attack" is a one-off: the bot fights that target with its normal strategies until it dies, then goes back to its stance; Summon to Me, mark, and tag always run. Random bots keep stock passive, which ignores most commands. Read at startup only (a restart changes it).
+# The Pacifist and Passive stances for a player's own bots (Unbot's Pacifist and Passive buttons). Pacifist (new strategy "pacifist"): never fights, not even when hit, but heals, cures, buffs, eats, drinks, loots, and takes every command. Passive (the stock name "passive"): does nothing but take commands, follow or stay, and mount (no spells, no eating or drinking). In both, "attack" is a one-off: the bot fights that target with its normal strategies until it dies, then goes back to its stance; Summon, mark, and tag always run. Random bots keep stock passive, which ignores most commands. Read at startup only (a restart changes it).
 ################################################################################
 
 #
@@ -609,7 +610,7 @@ TofuBotsAdjustments.Passive.Enable = 0
 ################################################################################
 # Movement modes
 #
-# Follow, Hold Ground, and Full Stay for a player's own bots (Unbot's Follow, Hold Ground, and Full Stay buttons). Follow: stock follow, plus a check every 2 s: a bot that cannot walk to its master (another map, or no path) stops and whispers once that it can't reach him, and follows again by itself when it can. Hold Ground (new strategy "hold ground"): stays within 10 yards of the spot where it stood when told to, moving as stock lets it inside that leash (melee, backing off, dodging, walking to heal), never fleeing, and walks back to its spot. Full Stay (the stock name "stay"): never takes a step (no dodging, backing off, reaching, or movement spells), only turns to face; Summon to Me and the fishing and training trips still move it. Both remember the spot through fights; giving the command again or a summon takes a new one. Random bots keep stock stay and follow. Read at startup only (a restart changes it).
+# Follow, Hold Ground, and Full Stay for a player's own bots (Unbot's Follow, Hold Ground, and Full Stay buttons). Follow: stock follow, plus a check every 2 s: a bot that cannot walk to its master (another map, or no path) stops and whispers once that it can't reach him, and follows again by itself when it can. Hold Ground (new strategy "hold ground"): stays within 10 yards of the spot where it stood when told to, moving as stock lets it inside that leash (melee, backing off, dodging, walking to heal), never fleeing, and walks back to its spot. Full Stay (the stock name "stay"): never takes a step (no dodging, backing off, reaching, or movement spells), only turns to face; Summon and the fishing and training trips still move it. Both remember the spot through fights; giving the command again or a summon takes a new one. Random bots keep stock stay and follow. Read at startup only (a restart changes it).
 ################################################################################
 
 #
