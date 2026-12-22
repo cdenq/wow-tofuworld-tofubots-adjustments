@@ -10,6 +10,7 @@
  * Random bots and selfbots keep stock stay and follow. No playerbots file is edited: the strategy contexts are added to the ten class registries on the first world tick ("stay" replaces the stock creator).
  */
 
+#include "BotStances.h"
 #include "Config.h"
 #include "Log.h"
 #include "Map.h"
@@ -663,6 +664,16 @@ namespace
         Ctx::sharedTriggerContexts.Add(new TofuMovementTriggerContext());
         Ctx::sharedActionContexts.Add(new TofuMovementActionContext());
     }
+}
+
+bool TofuBots::Stances::MayWalkTo(Player* bot, PlayerbotAI* botAI, WorldObject const* target, float reach)
+{
+    if (botAI->HasStrategy(STAY_NAME, BOT_STATE_NON_COMBAT))
+        return false;
+    Spot spot;
+    if (!enable || ModeOf(botAI) != Mode::HoldGround || !GetSpot(bot, spot))
+        return true;
+    return target->GetMapId() == spot.mapId && DistanceFromSpot(target, spot) <= LEASH + reach;
 }
 
 class TofuBotStances_WorldScript : public WorldScript

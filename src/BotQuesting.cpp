@@ -36,6 +36,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Transport.h"
 #include "Vehicle.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -47,6 +48,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Formations.h"
+#include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "NewRpgBaseAction.h"
 #include "NamedObjectContext.h"
@@ -70,6 +72,7 @@
 #include "BotQuestTally.h"
 #include "BotRideReport.h"
 #include "BotRiding.h"
+#include "BotStances.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 #include "TofuQuestReward.h"
@@ -1645,12 +1648,14 @@ namespace
             job.master = master->GetGUID();
             job.giverName = giver->GetName();
             job.startMs = getMSTime();
+            // A move still under way would hold up the first step.
+            AI_VALUE(LastMovement&, "last movement").clear();
             SetGiverJob(bot->GetGUID(), job);
             return true;
         }
     };
 
-    // qnpc errand: walks to the giver, turns in what is complete there, then accepts what the master wants, as a player at the NPC would.
+    // qnpc errand: walks to the giver, turns in what is complete there, then accepts what the master wants, as a player at the NPC would. It is put in front of the bot's movement, not in place of it: until the bot arrives every tick counts as done, so follow (below it) cannot call the bot back between two steps, while heals, commands, and everything else above it still run; when it ends, follow, stay, or hold ground goes on by itself. Full Stay and Hold Ground are kept, and a new movement command ends it (CallAway).
     class TofuQNpcJobAction : public NewRpgBaseAction
     {
     public:
@@ -1672,7 +1677,13 @@ namespace
             if (!giver || !giver->IsInWorld() || giver->GetMapId() != bot->GetMapId())
                 return Finish(master, false, { "Could not find it" });
             if (!IsWithinInteractionDist(giver))
-                return MoveWorldObjectTo(job->giver);
+            {
+                if (!TofuBots::Stances::MayWalkTo(bot, botAI, giver, INTERACTION_DISTANCE))
+                    return Finish(master, false, { "Holding its spot, too far from it" });
+                WalkTo(giver);
+                return true;
+            }
+            bot->StopMoving();
 
             // A flight master: learn its flight path, as a player does by talking to it.
             std::string flightPath;
@@ -1701,13 +1712,17 @@ namespace
 
             bool const masterHere = master->IsInWorld() && master->IsInMap(bot);
             std::vector<std::string> accepted;
+            std::vector<std::string> skipped;
             for (uint32 questId : MenuQuests(job->giver))
             {
                 Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
                 if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_NONE || !bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
                     continue;
                 if (masterHere && !TofuBots::QuestTally::MasterWants(master, questId))
+                {
+                    skipped.push_back(ChatHelper::FormatQuest(quest));
                     continue;
+                }
                 AcceptQuest(quest, job->giver);
                 if (bot->GetQuestStatus(questId) != QUEST_STATUS_NONE)
                     accepted.push_back(ChatHelper::FormatQuest(quest));
@@ -1723,12 +1738,33 @@ namespace
                 labels.push_back("Turned in " + quest);
             for (std::string const& quest : accepted)
                 labels.push_back("Accepted " + quest);
+            for (std::string const& quest : skipped)
+                labels.push_back("Not in your log, left " + quest);
             if (labels.empty())
                 labels.push_back("Nothing to do");
             return Finish(master, true, labels);
         }
 
     private:
+        // One step toward the giver. MoveWorldObjectTo does nothing while its last move is still running; when the giver has moved away from where that move ends (a wandering NPC, or one on a ship the bot is not aboard), the move is dropped and a new one made.
+        void WalkTo(WorldObject* giver)
+        {
+            if (bot->IsNonMeleeSpellCast(false))
+                return;
+            LastMovement& last = AI_VALUE(LastMovement&, "last movement");
+            // Standing on the deck of the giver's ship without being aboard, the bot would be left behind as the ship moves (stock follow boards it, but does not run during an errand).
+            Transport* ship = giver->GetTransport();
+            if (ship && !ship->IsStaticTransport() && bot->GetTransport() != ship && !bot->IsFlying() && bot->GetMap()->GetTransportForPos(bot->GetPhaseMask(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot) == ship)
+            {
+                bot->StopMovingOnCurrentPos();
+                ship->AddPassenger(bot, true);
+                last.clear();
+            }
+            else if (last.lastMoveToMapId == giver->GetMapId() && giver->GetExactDist(last.lastMoveToX, last.lastMoveToY, last.lastMoveToZ) > 2.0f * INTERACTION_DISTANCE)
+                last.clear();
+            MoveWorldObjectTo(giver->GetGUID());
+        }
+
         // Listed class and faction copies (TofuQuestVersions): for each listed quest this giver takes or offers that the bot cannot have for class or race, the bot turns in its own completed copy, or accepts its own copy the master wants, as if that copy's own quest giver stood next to it (its scripts run when it is spawned on this map). Copies this giver handles itself were done by the menu loops above.
         void OwnCopies(Player* master, WorldObject* giver, bool masterHere, std::vector<std::string>& turnedIn, std::vector<std::string>& accepted)
         {
@@ -2220,6 +2256,31 @@ namespace
     }
 }
 
+// The master's own movement commands: summon, follow, stay, or a strategy change that adds one of the movement modes. One with a "@..." prefix may not be meant for every bot, so it is left out.
+static bool IsMoveCommand(std::string msg)
+{
+    std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    size_t const start = msg.find_first_not_of(' ');
+    if (start == std::string::npos)
+        return false;
+    msg = msg.substr(start, msg.find_last_not_of(' ') - start + 1);
+    if (msg == "summon" || msg == "follow" || msg == "stay")
+        return true;
+    return (msg.rfind("nc ", 0) == 0 || msg.rfind("co ", 0) == 0) && (msg.find("+follow") != std::string::npos || msg.find("+stay") != std::string::npos || msg.find("+hold ground") != std::string::npos);
+}
+
+// A movement command ends the bot's qnpc errand for the same master.
+static void CallAway(Player* master, Player* bot)
+{
+    if (!bot || bot == master)
+        return;
+    std::optional<GiverJob> const job = GetGiverJob(bot->GetGUID());
+    if (!job || job->master != master->GetGUID())
+        return;
+    DropGiverJob(bot->GetGUID());
+    TofuBots::QuestTally::ReportGiver(master, bot, false, { "Called away by your movement command" });
+}
+
 class TofuBotQuesting_WorldScript : public WorldScript
 {
 public:
@@ -2306,12 +2367,28 @@ public:
 class TofuBotQuesting_PlayerScript : public PlayerScript
 {
 public:
-    TofuBotQuesting_PlayerScript() : PlayerScript("TofuBotQuesting_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
+    TofuBotQuesting_PlayerScript() : PlayerScript("TofuBotQuesting_PlayerScript", { PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
 
     void OnPlayerLogout(Player* player) override
     {
         if (player)
             ClearState(player->GetGUID());
+    }
+
+    // The commands are only noted, never blocked.
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
+    {
+        if (settings.enable && player && receiver && IsMoveCommand(msg))
+            CallAway(player, receiver);
+        return true;
+    }
+
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
+    {
+        if (settings.enable && player && group && IsMoveCommand(msg))
+            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                CallAway(player, itr->GetSource());
+        return true;
     }
 };
 
