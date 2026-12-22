@@ -10,7 +10,7 @@
  *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. A targeted flight master works too: the bot learns its flight path. Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle, at the bot's formation slot (its distance and angle from the leader's facing), so vehicles keep the formation while moving; with no slot (melee) at VEHICLE_FOLLOW_DISTANCE and a random angle. Stock follow moves the bot's body, not the vehicle.
- *   spell mirror   when the master casts a spell from a vehicle he drives, each bot of his in another vehicle that has the same spell casts it on the same target or position.
+ *   spell mirror   when the master presses a spell of a vehicle he drives, whether or not his own cast works, each bot of his in another vehicle that has the same spell casts it once on the same target or position, as soon as its own range, line of sight, and cooldowns allow within MIRROR_HOLD_MS of the press. Pressing again renews it.
  *   spell list     when the bot takes a vehicle seat that can cast, it whispers the vehicle's spells once (the "vcast ?" text); again after it changes vehicle.
  *
  * No playerbots file is edited. Triggers, actions, and the strategy "tofu questing" are registered into the ten class registries (public statics of the class AiObjectContexts) on the first world tick, as bot spells does, and "+tofu questing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it; who may command is also checked in the actions.
@@ -28,6 +28,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Opcodes.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptMgr.h"
@@ -132,6 +133,7 @@ namespace
     constexpr float VEHICLE_SLOT_MOVE = 1.0f;            // vehicle follow: re-issue the follow when the slot's distance moves more than this many yards
     constexpr float VEHICLE_SLOT_TURN = static_cast<float>(M_PI) / 18.0f; // or its angle more than 10 degrees
     constexpr uint8 VEHICLE_BAR_SLOTS = 6;
+    constexpr uint32 MIRROR_HOLD_MS = 3 * IN_MILLISECONDS; // spell mirror: how long after the master's press a bot may still cast the spell (Chris, 2026-12-21)
 
     struct Settings
     {
@@ -177,17 +179,19 @@ namespace
         uint32 clickMs = 0;         // when the bot clicked the mount; 0 = not yet
     };
 
+    // The master's last press of one vehicle spell, waiting for the bot to be able to cast it.
     struct MirrorCast
     {
         uint32 spellId = 0;
         ObjectGuid unitTarget;
         std::optional<Position> dest;
+        uint32 pressMs = 0;
     };
 
-    // Per-bot state, keyed by bot GUID. Bots update on their map's thread and the mirror hook runs on the caster's map thread, so every access takes the lock.
+    // Per-bot state, keyed by bot GUID. Bots update on their map's thread and the mirror's packet hook runs with the master's session, so every access takes the lock.
     std::mutex stateLock;
     std::unordered_map<ObjectGuid, Job> jobs;
-    std::unordered_map<ObjectGuid, std::vector<MirrorCast>> mirrors;
+    std::unordered_map<ObjectGuid, std::vector<MirrorCast>> mirrors; // bot -> one entry per spell, newest press last
     // The follow a bot's vehicle was last given: whom it follows, and at what distance and angle from his facing.
     struct VehicleFollow
     {
@@ -639,8 +643,8 @@ namespace
         return true;
     }
 
-    // Casts a spell of the bot's vehicle on a unit, at a position, or with no target, as the vehicle's driver or gunner would. Returns false with a reason.
-    bool CastVehicleSpell(Player* bot, uint32 spellId, Unit* target, std::optional<Position> const& dest, std::string& reason)
+    // Casts a spell of the bot's vehicle on a unit, at a position, or with no target, as the vehicle's driver or gunner would. Returns false with a reason. With checkOnly it only tells whether the cast would start now.
+    bool CastVehicleSpell(Player* bot, uint32 spellId, Unit* target, std::optional<Position> const& dest, std::string& reason, bool checkOnly = false)
     {
         VehicleSeatEntry const* seat = nullptr;
         Creature* vehicle = CastingVehicle(bot, &seat);
@@ -695,6 +699,21 @@ namespace
         if (mask & TARGET_FLAG_SOURCE_LOCATION)
             targets.SetSrc(vehicle->GetPositionX(), vehicle->GetPositionY(), vehicle->GetPositionZ());
 
+        // Checked before anything moves, as WorldSession::HandlePetCastSpellOpcode does: range, line of sight, cooldown, global cooldown, and a cast in progress, all from the bot's own vehicle.
+        Spell* spell = new Spell(vehicle, info, TRIGGERED_NONE);
+        spell->m_targets = targets;
+        spell->LoadScripts();
+        SpellCastResult result = spell->CheckPetCast(targets.GetUnitTarget());
+        if (result != SPELL_CAST_OK || checkOnly)
+        {
+            spell->finish(false);
+            delete spell;
+            if (result == SPELL_CAST_OK)
+                return true;
+            reason = "The vehicle spell failed (error " + std::to_string(static_cast<uint32>(result)) + ").";
+            return false;
+        }
+
         // Face what it shoots at when the seat may turn the vehicle.
         bool const canTurn = seat->CanControl() || (seat->m_flags & VEHICLE_SEAT_FLAG_ALLOW_TURNING);
         if (canTurn)
@@ -705,14 +724,127 @@ namespace
                 vehicle->SetFacingTo(vehicle->GetAngle(dest->GetPositionX(), dest->GetPositionY()));
         }
 
-        Spell* spell = new Spell(vehicle, info, TRIGGERED_NONE);
-        SpellCastResult const result = spell->prepare(&targets);
+        result = spell->prepare(&targets);
         if (result != SPELL_CAST_OK)
         {
             reason = "The vehicle spell failed (error " + std::to_string(static_cast<uint32>(result)) + ").";
             return false;
         }
         return true;
+    }
+
+    // ---------------------------------------------------------------- vehicle spell mirror
+
+    // The presses the bot may still act on, newest first; older ones are dropped.
+    std::vector<MirrorCast> OpenMirrors(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = mirrors.find(guid);
+        if (it == mirrors.end())
+            return {};
+        uint32 const now = getMSTime();
+        std::erase_if(it->second, [now](MirrorCast const& cast) { return getMSTimeDiff(cast.pressMs, now) > MIRROR_HOLD_MS; });
+        if (it->second.empty())
+        {
+            mirrors.erase(it);
+            return {};
+        }
+        return std::vector<MirrorCast>(it->second.rbegin(), it->second.rend());
+    }
+
+    // A newer press of the same spell replaces the older one, so one press gives at most one cast.
+    void AddMirror(ObjectGuid guid, MirrorCast const& cast)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        std::vector<MirrorCast>& open = mirrors[guid];
+        std::erase_if(open, [&cast](MirrorCast const& other) { return other.spellId == cast.spellId; });
+        open.push_back(cast);
+    }
+
+    // The bot cast it. A press that came in since then stays.
+    void DropMirror(ObjectGuid guid, MirrorCast const& cast)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = mirrors.find(guid);
+        if (it == mirrors.end())
+            return;
+        std::erase_if(it->second, [&cast](MirrorCast const& other) { return other.spellId == cast.spellId && other.pressMs == cast.pressMs; });
+        if (it->second.empty())
+            mirrors.erase(it);
+    }
+
+    bool CastMirror(Player* bot, PlayerbotAI* botAI, MirrorCast const& cast, bool checkOnly)
+    {
+        Unit* target = cast.unitTarget ? botAI->GetUnit(cast.unitTarget) : nullptr;
+        if (cast.unitTarget && !target)
+            return false;
+        std::string reason;
+        return CastVehicleSpell(bot, cast.spellId, target, cast.dest, reason, checkOnly);
+    }
+
+    // The vehicle spell a client's packet asks for, with its targets, when the player drives the vehicle and the spell is on its bar. The three ways HandlePetCastSpellOpcode, HandlePetAction, and HandleCastSpellOpcode take a vehicle spell.
+    std::optional<MirrorCast> ReadVehiclePress(Player* driver, WorldPacket const& packet)
+    {
+        Unit* charm = driver->GetCharm();
+        Creature* vehicle = charm ? charm->ToCreature() : nullptr;
+        if (!vehicle || !vehicle->IsVehicle())
+            return std::nullopt;
+
+        MirrorCast cast;
+        SpellCastTargets targets;
+        try
+        {
+            WorldPacket copy(packet);
+            copy.rpos(0);
+            if (copy.GetOpcode() == CMSG_PET_ACTION)
+            {
+                ObjectGuid guid;
+                ObjectGuid targetGuid;
+                uint32 data = 0;
+                copy >> guid >> data >> targetGuid;
+                if (guid != vehicle->GetGUID() || UNIT_ACTION_BUTTON_TYPE(data) != ACT_ENABLED)
+                    return std::nullopt;
+                cast.spellId = UNIT_ACTION_BUTTON_ACTION(data);
+                if (Unit* target = targetGuid ? ObjectAccessor::GetUnit(*driver, targetGuid) : nullptr)
+                    targets.SetUnitTarget(target);
+            }
+            else
+            {
+                uint8 castCount = 0;
+                uint8 castFlags = 0;
+                if (copy.GetOpcode() == CMSG_PET_CAST_SPELL)
+                {
+                    ObjectGuid guid;
+                    copy >> guid;
+                    if (guid != vehicle->GetGUID())
+                        return std::nullopt;
+                }
+                else if (driver->m_mover != vehicle)
+                    return std::nullopt;
+                copy >> castCount >> cast.spellId >> castFlags;
+                if (!VehicleHasSpell(vehicle, cast.spellId))
+                    return std::nullopt;
+                targets.Read(copy, vehicle);
+            }
+        }
+        catch (ByteBufferException const&)
+        {
+            return std::nullopt;
+        }
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(cast.spellId);
+        if (!info || info->IsPassive() || !VehicleHasSpell(vehicle, cast.spellId))
+            return std::nullopt;
+
+        Unit* target = targets.GetUnitTarget();
+        if (!target && info->NeedsExplicitUnitTarget())
+            target = driver->GetSelectedUnit();
+        if (target && target != vehicle)
+            cast.unitTarget = target->GetGUID();
+        if (targets.HasDst())
+            if (WorldLocation const* dst = targets.GetDstPos())
+                cast.dest = Position(dst->GetPositionX(), dst->GetPositionY(), dst->GetPositionZ(), dst->GetOrientation());
+        cast.pressMs = getMSTime();
+        return cast;
     }
 
     // ---------------------------------------------------------------- quest items
@@ -1155,6 +1287,7 @@ namespace
         }
     };
 
+    // Active while a press of the master is open and the bot's own vehicle can cast that spell right now.
     class TofuVehicleMirrorTrigger : public Trigger
     {
     public:
@@ -1164,9 +1297,10 @@ namespace
         {
             if (!bot || !IsPlayersBot(bot, botAI))
                 return false;
-            std::lock_guard<std::mutex> guard(stateLock);
-            auto it = mirrors.find(bot->GetGUID());
-            return it != mirrors.end() && !it->second.empty();
+            for (MirrorCast const& cast : OpenMirrors(bot->GetGUID()))
+                if (CastMirror(bot, botAI, cast, true))
+                    return true;
+            return false;
         }
     };
 
@@ -1840,6 +1974,9 @@ namespace
             Unit* vehicle = bot->GetVehicleBase();
             if (!master || !vehicle)
                 return false;
+            // A charge or another forced move is running: a new follow would cut it short. The follow under it goes on when it ends.
+            if (vehicle->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE)
+                return true;
             Unit* leader = master->GetVehicleBase();
             if (!leader)
                 leader = master;
@@ -1892,7 +2029,7 @@ namespace
         }
     };
 
-    // Casts the vehicle spells the master cast, queued by the spell hook.
+    // Casts the newest vehicle spell the master pressed that the bot's vehicle can cast now, once per press.
     class TofuVehicleMirrorAction : public Action
     {
     public:
@@ -1900,24 +2037,14 @@ namespace
 
         bool Execute(Event /*event*/) override
         {
-            std::vector<MirrorCast> queued;
+            for (MirrorCast const& cast : OpenMirrors(bot->GetGUID()))
             {
-                std::lock_guard<std::mutex> guard(stateLock);
-                auto it = mirrors.find(bot->GetGUID());
-                if (it == mirrors.end())
-                    return false;
-                queued.swap(it->second);
-                mirrors.erase(it);
+                if (!CastMirror(bot, botAI, cast, false))
+                    continue;
+                DropMirror(bot->GetGUID(), cast);
+                return true;
             }
-            bool any = false;
-            for (MirrorCast const& cast : queued)
-            {
-                Unit* target = cast.unitTarget ? botAI->GetUnit(cast.unitTarget) : nullptr;
-                std::string reason;
-                if (CastVehicleSpell(bot, cast.spellId, target, cast.dest, reason))
-                    any = true;
-            }
-            return any;
+            return false;
         }
     };
 
@@ -2119,37 +2246,25 @@ private:
     bool appended = false;
 };
 
-// Queues the master's vehicle spell for each of his bots in another vehicle with the same spell. Runs on the caster's map thread; only bots on that map are queued, and they cast on their own tick.
-class TofuBotQuesting_SpellScript : public AllSpellScript
+// Notes the master's press of a vehicle spell for each of his bots in another vehicle with the same spell. It reads his client's request, not his cast, so his own range and cooldown do not matter. Only bots on his map are given it, and they cast on their own tick.
+class TofuBotQuesting_ServerScript : public ServerScript
 {
 public:
-    TofuBotQuesting_SpellScript() : AllSpellScript("TofuBotQuesting_SpellScript", { ALLSPELLHOOK_ON_CAST }) {}
+    TofuBotQuesting_ServerScript() : ServerScript("TofuBotQuesting_ServerScript", { SERVERHOOK_CAN_PACKET_RECEIVE }) {}
 
-    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
-        if (!settings.enable || !spell || !caster || !spellInfo || spell->IsTriggered())
-            return;
-        Creature* vehicle = caster->ToCreature();
-        if (!vehicle || !vehicle->IsVehicle() || !VehicleHasSpell(vehicle, spellInfo->Id))
-            return;
-        Unit* charmer = vehicle->GetCharmer();
-        Player* driver = charmer ? charmer->ToPlayer() : nullptr;
-        if (!driver || !TofuBots::IsClientPlayer(driver))
-            return;
-        Group* group = driver->GetGroup();
-        if (!group)
-            return;
+        uint16 const opcode = packet.GetOpcode();
+        if (!session || !settings.enable || (opcode != CMSG_PET_CAST_SPELL && opcode != CMSG_PET_ACTION && opcode != CMSG_CAST_SPELL))
+            return true;
+        Player* driver = session->GetPlayer();
+        if (!driver || !driver->IsInWorld() || !driver->GetCharm() || !driver->GetGroup() || !TofuBots::IsClientPlayer(driver))
+            return true;
+        std::optional<MirrorCast> const cast = ReadVehiclePress(driver, packet);
+        if (!cast)
+            return true;
 
-        MirrorCast cast;
-        cast.spellId = spellInfo->Id;
-        if (Unit* target = spell->m_targets.GetUnitTarget())
-            if (target != vehicle)
-                cast.unitTarget = target->GetGUID();
-        if (spell->m_targets.HasDst())
-            if (WorldLocation const* dst = spell->m_targets.GetDstPos())
-                cast.dest = Position(dst->GetPositionX(), dst->GetPositionY(), dst->GetPositionZ(), dst->GetOrientation());
-
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        for (GroupReference* ref = driver->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
             if (!member || member == driver || !member->IsInWorld() || !member->IsInMap(driver))
@@ -2158,13 +2273,11 @@ public:
             if (!memberAI || memberAI->GetMaster() != driver || !IsPlayersBot(member, memberAI))
                 continue;
             Unit* memberVehicle = member->GetVehicleBase();
-            if (!memberVehicle || memberVehicle == vehicle)
+            if (!memberVehicle || memberVehicle == driver->GetCharm() || !VehicleHasSpell(memberVehicle->ToCreature(), cast->spellId))
                 continue;
-            if (!VehicleHasSpell(memberVehicle->ToCreature(), cast.spellId))
-                continue;
-            std::lock_guard<std::mutex> guard(stateLock);
-            mirrors[member->GetGUID()].push_back(cast);
+            AddMirror(member->GetGUID(), *cast);
         }
+        return true;
     }
 };
 
@@ -2183,6 +2296,6 @@ public:
 void AddSC_tofubots_questing()
 {
     new TofuBotQuesting_WorldScript();
-    new TofuBotQuesting_SpellScript();
+    new TofuBotQuesting_ServerScript();
     new TofuBotQuesting_PlayerScript();
 }
