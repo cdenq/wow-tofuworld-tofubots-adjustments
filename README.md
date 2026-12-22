@@ -43,6 +43,11 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 - Only existing playerbots trigger and action names can be used; a custom spell with a brand-new name needs a new playerbots action.
 - Startup log line when it works: `mod-tofu-bot-spells: registered strategy 'tofu bot spells' with N rule(s) into all class registries of mod-playerbots.`
 
+### Quest resets for online bots (`src/BotResets.cpp`, no keys)
+
+- The core clears today's dailies, the weeklies, and the monthlies in memory only for game clients, so bots that were online at the reset kept their old lists. When the core moves a reset time forward, this clears the same list on every online bot, random bots included.
+- Log line at each reset: `TofuBotsAdjustments: daily quest reset: cleared on N online bot(s).` (also `weekly`, `monthly`).
+
 ### Group flights (`src/BotFlights.cpp`, keys `TofuBotsAdjustments.Flights.*`)
 
 - When a player learns a flight path, every own bot of his that is online learns it too, on any map. When he talks to a flight master, they learn that stop even if he knew it. `qnpc` with a flight master targeted sends the bots there to learn it.
@@ -365,6 +370,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotRideReport.h`, `src/BotRideReport.cpp`: the one report of a `ride` command.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, the `qsync` quest check, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
+- `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
 - `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.cpp`: `buy tools`. `src/BotRideShop.cpp`: `train riding` and `buy mount`. `src/BotSkills.cpp`: `skills`.
 - `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Hold Ground, and Full Stay; `src/BotMarkTag.cpp`: `mark` and `tag`.
