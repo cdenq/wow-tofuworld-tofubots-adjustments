@@ -212,6 +212,20 @@ namespace
         change = Look(state, seat);
         Expect(change && change->to == Behavior::Default, "and then it follows again");
 
+        // Reviving: a fight ends it, Follow too, and it is over when the dead are up.
+        Facts reviving;
+        reviving.taskRunning = true;
+        state = In(Behavior::Default, Stance::Defensive);
+        Expect(Obey(state, Line("revive party"), reviving).change.has_value() && state.task == Task::Reviving && !Look(state, reviving), "revive party holds the bot");
+        reviving.groupAttacked = true;
+        change = Look(state, reviving);
+        Expect(change && change->to == Behavior::Combat && change->interrupted && change->endedTask == "Reviving", "a fight interrupts reviving");
+        state = In(Behavior::Default, Stance::Passive);
+        Obey(state, Line("revive party"), reviving);
+        Expect(!Look(state, reviving), "on Passive it goes on");
+        change = Obey(state, Line("nc +follow,-stay,-hold ground"), reviving).change;
+        Expect(change && change->to == Behavior::Default && change->interrupted, "Follow ends reviving");
+
         // Dead: orders are refused, reviving leads to Default.
         Facts dead;
         dead.alive = false;
@@ -244,6 +258,7 @@ namespace
         Expect(Line("fish train").taskName == "Training Fishing" && Line(" FISH ").taskName == "Fishing", "fish and fish train");
         Expect(Line("train jewelcrafting").task == Task::Training && Line("train jewelcrafting").taskName == "Training jewelcrafting", "train a profession");
         Expect(Line("train riding").task == Task::RideShop && Line("train stop").kind == Kind::End, "train riding and train stop");
+        Expect(Line("Revive Party").task == Task::Reviving && !Classify("revive"), "revive party is a task, stock revive is not in the table");
         Expect(Line("vcast ?").kind == Kind::Control && Line("vcast 3").kind == Kind::TaskOrder, "vcast");
         Expect(Line("reset botAI").kind == Kind::End, "reset botAI");
         Expect(Line("nc +follow,-stay,-hold ground").anchor == Anchor::Follow && Line("nc +stay,-follow,-hold ground").anchor == Anchor::Stay && Line("nc +hold ground,-follow,-stay").anchor == Anchor::HoldGround, "the anchor buttons");

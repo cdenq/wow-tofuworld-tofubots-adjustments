@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): what every profession job (train <profession>, fish, harvest, buy tools, train riding) shares: one job at a time as an override of the bot's stance and movement mode, one way to stop them, and getting a profession's tools.
+ * mod-tofubots-adjustments (Tofu Worldview): what every profession job (train <profession>, fish, harvest, buy tools, train riding) and revive party share: one job at a time as an override of the bot's stance and movement mode, one way to stop them, and getting a profession's tools.
  */
 
 #ifndef TOFUBOTS_TOOLS_H
@@ -22,6 +22,7 @@ namespace TofuBots::Tools
         Harvest,
         RideShop,
         ToolTrip,
+        Revive, // revive party (BotRevive.cpp): no profession, but the same kind of override
         Count
     };
 

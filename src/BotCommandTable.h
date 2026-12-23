@@ -70,6 +70,7 @@ namespace TofuBots::Model
         { "rebuff", Rest::Nothing, Kind::TaskOrder, "Re-Buff", Task::Moment },
         { "eat", Rest::Nothing, Kind::TaskOrder, "Rest Up", Task::Moment, "Resting" },
         { "drink", Rest::Nothing, Kind::TaskOrder, "Rest Up", Task::Moment, "Resting" },
+        { "revive party", Rest::Nothing, Kind::TaskOrder, "Revive via Spell or Item", Task::Reviving, "Reviving" },
 
         // Orders: a target, quests, vehicles.
         { "qnpc", Rest::Nothing, Kind::TaskOrder, "Interact with Target", Task::QuestGiver, "Quest giver" },
@@ -112,7 +113,6 @@ namespace TofuBots::Model
         // Unbot buttons whose command does not exist yet.
         { "combat setup", Rest::Nothing, Kind::TaskOrder, "Combat Setup", Task::Moment },
         { "self buffs", Rest::Nothing, Kind::TaskOrder, "Self Buffs", Task::Moment },
-        { "revive party", Rest::Nothing, Kind::TaskOrder, "Revive via Spell or Item", Task::Moment, "Reviving" },
         { "deposit crafted", Rest::Nothing, Kind::TaskOrder, "Deposit Crafted", Task::Moment },
         { "cooldowns", Rest::Nothing, Kind::Control, "Check Cooldowns" },
         { "craftlist", Rest::Nothing, Kind::Control, "Craft (window)" },

@@ -75,7 +75,7 @@ One behavior model for a player's own bots. A bot is in exactly one behavior: De
 
 ### Stopping profession work (`src/BotTools.cpp`)
 
-- `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`) and, out of combat, a cast in progress such as a craft.
+- `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`, `revive party`) and, out of combat, a cast in progress such as a craft.
 
 ### Group flights (`src/BotFlights.cpp`, keys `TofuBotsAdjustments.Flights.*`)
 
@@ -238,6 +238,13 @@ The master's one-off commands, for his own bots, on top of the stance and the mo
 - `reclaim` (Unbot's Revive at Body): a dead bot releases if needed, runs to its corpse, and revives there under the core's own rules. One report: `Revived at their bodies: x/y bots: ...` and one line per reason (`Could not reach its body`, `Body is on another map, summon it there first`); `At its body, must wait to revive: <bot> (<n> s).` while the core makes it wait. A movement command ends the run.
 - Startup log line: `TofuBotsAdjustments: orders for own bots enabled (...)`.
 
+### Reviving the dead (`src/BotRevive.cpp`, key `TofuBotsAdjustments.Revive.Automatic`)
+
+- `revive party` (Unbot's Revive via Spell or Item), whisper or party chat: each bot revives the dead of its group within 30 yards of itself until nobody is left. First whoever can revive with a spell, then with an item, then everyone else; players before bots in each.
+- It uses its class spell and drinks when it is short of mana. Without a spell it can cast it uses an item (Goblin Jumper Cables, the XL ones, or the Gnomish Army Knife). One bot per body. It breaks a cast off when the body no longer needs it. Dead bots that heard the order with the group help once they are revived.
+- One report at the end: `Revived: <name> (by <bot>), ...`, offers not accepted yet, bodies left and why, and why a bot had to stop (`Cannot revive any more, item on cooldown: <bot> (28 min).`).
+- With `Revive.Automatic = 0` own bots revive nobody by themselves out of combat. Rebirth in combat, soulstones, and Reincarnation stay.
+
 ### Movement modes (`src/BotStances.cpp`, key `TofuBotsAdjustments.Stances.Enable`)
 
 - Follow (stock `follow`) plus a reach check: every 2 s a following bot more than 15 yards from its master asks the path finder for a walkable path; with its master on another map, or no path twice in a row, it stops and whispers once `I can't reach you from here, so I'm staying put. Summon me or come back.`, and follows again by itself once a path exists. Skipped on taxis, transports, and vehicles, while the master flies, or while the bot can fly.
@@ -393,6 +400,7 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Harvest.Enable` | 0 | The `harvest` command (read at startup to register) |
 | `TofuBotsAdjustments.Harvest.Range` | 40 | Yards around the bot (5 to 100) |
 | `TofuBotsAdjustments.Passive.Enable` | 0 | Pacifist and Passive stances (startup only) |
+| `TofuBotsAdjustments.Revive.Automatic` | 1 | 1: own bots also revive by themselves out of combat (stock); 0: only on `revive party` |
 | `TofuBotsAdjustments.Stances.Enable` | 0 | Follow reach check, Hold Ground, and Full Stay (startup only) |
 
 All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re-read on `.reload config`.
@@ -411,6 +419,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotDuels.cpp`, `src/BotPartyExit.cpp`, `src/BotSpells.cpp`, `src/BotRiding.cpp`, `src/BotQuesting.cpp`, `src/BotDailies.cpp`, `src/BotGathering.cpp`: one file per feature; `src/BotMountPick.cpp` holds the mount choice and cast, `src/BotFollowCommon.cpp` the mount and attacker helpers for gathering, and `src/BotGathering.cpp` the gathering strategies.
 - `src/BotRideReport.h`, `src/BotRideReport.cpp`: the one report of a `ride` command, and the vehicle spell list.
 - `src/BotOrders.h`, `src/BotOrders.cpp`: attack, summon, release, and `reclaim`.
+- `src/BotRevive.cpp`: `revive party`.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.

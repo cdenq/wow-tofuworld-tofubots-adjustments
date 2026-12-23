@@ -707,3 +707,18 @@ TofuBotsAdjustments.Flights.Log = 0
 TofuBotsAdjustments.Controller.AltBots = 0
 TofuBotsAdjustments.Controller.ClassBots = 0
 TofuBotsAdjustments.Controller.AutonomousAlts = 0
+
+
+################################################################################
+# Revive
+#
+# Whisper or party chat "revive party" to a player's own bots (Unbot's Revive via Spell or Item): each bot revives the dead of its group within 30 yards by spell, then by item. The command is always on.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Revive.Automatic
+#        Description: Whether own bots also revive the dead by themselves out of combat, as stock playerbots do. Druids' Rebirth in combat, soulstones, and Reincarnation are not affected, and random bots always keep stock. Read again on .reload config.
+#        Default:     1 - (Stock)
+#                     0 - (Only on the command)
+
+TofuBotsAdjustments.Revive.Automatic = 1
