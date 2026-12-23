@@ -112,9 +112,10 @@ Questing commands for a player's own bots, whispered by the bot's master. Random
 
 ### Playerbots channel (`src/BotChannel.cpp`, keys `TofuBotsAdjustments.Channel.*`)
 
-A player's own bots report to him in a chat channel (`Playerbots` by default) instead of whispering. The playerbots fork (Tofu Worldview) offers every message a bot would whisper to its master, and its grouped error lines, to `TofuBotChannel`'s handlers, which this feature sets; lines are sent to their master alone, so another player in the channel sees only his own bots. With `WhisperReplies = 1` a bot answering a whisper command of the last 2 seconds still whispers, because Unbot reads those answers. The master is put in the channel the first time one of his bots has something to say (at least 5 seconds after login, after the client's own rejoin); his client's join and leave packets for the channel are watched, so after `/leave` the bots whisper again until his next login.
+A player's own bots report to him in a chat channel (`Playerbots` by default) instead of whispering. The playerbots fork (Tofu Worldview) offers every message a bot would whisper to its master, and its grouped error lines, to `TofuBotChannel`'s handlers, which this feature sets; lines are sent to their master alone, so another player in the channel sees only his own bots. With `WhisperReplies = 1` a bot answering a whisper command of the last 2 seconds still whispers, because Unbot reads those answers. The master is put in the channel within about a second of having one of his own bots in his group (at least 5 seconds after login, after the client's own rejoin); his client's join and leave packets for the channel are watched, so after `/leave` the bots whisper again until his next login.
 
 - Containers your bots open (Champion's Purse and the like) give one line, 4 seconds after the last one is opened: `Opened <item>: <bots>.`, or `Opened items: <bot> (<items>), <bot> (<items>).` when they opened different things.
+- The client shows a channel only in a chat tab that has it ticked; the TofuSetup addon makes a "Bots" tab for it.
 - Startup log line: `TofuBotsAdjustments: Playerbots channel enabled (channel 'Playerbots', whisper replies 1).`
 
 ### Quest tally (`src/BotQuestTally.cpp`, keys `TofuBotsAdjustments.QuestTally.*`)

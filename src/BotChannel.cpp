@@ -3,7 +3,7 @@
  *
  * - The playerbots fork offers every message a bot would whisper to its master (PlayerbotAI::TellMasterNoFacing) and its grouped error lines (PlayerbotMgr::CheckTellErrors) to TofuBotChannel's handlers, which this file sets. A message from one of a real player's own bots (altbot, class bot, or autonomous alt grouped with him) goes to the channel; with Channel.WhisperReplies = 1 a bot answering a whisper command of the last 2 seconds still whispers, because Unbot reads those answers ("co ?", "vcast ?", "qitem ?").
  * - Channel lines are sent to the master alone (CHAT_MSG_CHANNEL with the channel's name, from the bot), not broadcast, so another player in the channel sees only his own bots.
- * - The master is put in the channel on the world thread the first time one of his bots has something to say (as /join does), at least 5 s after he logs in, so the client's own rejoin of the channels it remembers comes first. The core has no hook for joining or leaving a channel and its member check is private, so his client's CMSG_JOIN_CHANNEL and CMSG_LEAVE_CHANNEL packets for this channel are watched (ServerScript::CanPacketReceive, by account). Until he is in it, and after he leaves it with /leave (respected until his next login), the bots whisper as before.
+ * - The master is put in the channel on the world thread within about a second of having an own bot in his group, or the first time one of his bots has something to say (as /join does), at least 5 s after he logs in, so the client's own rejoin of the channels it remembers comes first. The core has no hook for joining or leaving a channel and its member check is private, so his client's CMSG_JOIN_CHANNEL and CMSG_LEAVE_CHANNEL packets for this channel are watched (ServerScript::CanPacketReceive, by account). Until he is in it, and after he leaves it with /leave (respected until his next login), the bots whisper as before.
  * - Summary lines that no bot says (the quest tally, BotQuestTally.cpp) are sent with the master as the sender.
  * - Report standard (playerbots fork TofuBotReport.h; claude/reference/bot-reports.md): a line about an open event of the master (TofuBotReport::Covers: it names the quest of an open quest round, or is a stock quest reply while one is open) is held back and written to Server.log, because the event's summary reports it. Every other line from his own bots, except answers to a whisper command, waits FOLD_MS after his bots' last line and is folded by result: a result two or more bots gave becomes one line "<result>: a, b." ("all <n> bots" when it is every own bot in his group; a TofuBotReport::Say detail in parentheses after the name), sent by the master; a result one bot gave is sent by that bot as it said it. This works with the channel on or off (off: whispers and system messages, as BotLine and MasterLine do).
  * - Opened containers: stock playerbots says "Opened item: <name>" per bot and item, seconds apart. Those lines wait OPENED_QUIET_MS after the last one (at most OPENED_MAX_MS after the first) and go out as one line: "Opened <item>: a, b." for one kind of item, "Opened items: a (<item>, <item>), b (<item>)." for several.
@@ -23,6 +23,7 @@
 #include "ScriptMgr.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include "WorldSessionMgr.h"
 
 #include "Group.h"
 #include "PlayerbotAI.h"
@@ -230,6 +231,27 @@ namespace
         return count;
     }
 
+    // World thread: asks for the channel for every client player who has an own bot in his group and whose state is not known yet, so he is in it before his bots report. Joined and Left players are skipped (/leave holds until the next login).
+    void QueueMasters()
+    {
+        if (!settings.enable)
+            return;
+        for (auto const& [account, session] : sWorldSessionMgr->GetAllSessions())
+        {
+            Player* player = session ? session->GetPlayer() : nullptr;
+            if (!player || !player->IsInWorld() || !player->GetGroup())
+                continue;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                auto it = members.find(account);
+                if (it != members.end() && it->second != Member::Unknown)
+                    continue;
+            }
+            if (TofuBots::IsClientPlayer(player) && OwnBotCount(player))
+                ReadyFor(player);
+        }
+    }
+
     // World thread: posts each master's one line about the containers his bots opened, once they have been quiet for OPENED_QUIET_MS.
     void FlushOpened()
     {
@@ -422,6 +444,7 @@ public:
         if (joinTimer < JOIN_CHECK_MS)
             return;
         joinTimer = 0;
+        QueueMasters();
         JoinPending();
     }
 
