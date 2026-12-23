@@ -19,12 +19,12 @@ namespace
     char const* const BOTS[] = { "On foot", "Form", "Ground mount", "Flyer, grounded", "Flyer in air" };
 
     // Follows the table until the bot stays as it is, the way BotRiding.cpp carries it out: air first, a landing before any change on the ground, then the first step. Every cast works.
-    End Settle(MainRide main, BotRide bot, Can can)
+    End Settle(MainRide main, BotRide bot, Can can, Mount mount = Mount::Auto)
     {
         for (int i = 0; i < 12; ++i)
         {
-            Step const first = Steps(main, bot, can).front();
-            Air const air = WantedAir(main, bot, first, can, main == MainRide::Flying, true);
+            Step const first = Steps(mount, main, bot, can).front();
+            Air const air = WantedAir(mount, main, bot, first, can, main == MainRide::Flying, true);
             BotRide next = bot;
             if (OnFlyer(bot))
                 next = air == Air::Down ? BotRide::FlyerGrounded : BotRide::Flying;
@@ -89,6 +89,25 @@ namespace
         return End::Loop;
     }
 
+    // The fixed mount settings (Chris, 2026-12-23): the best the bot can take in the setting's order; one it rides already counts as one it can take. On Flying a flyer is where Auto has a flyer: up with a flying master and over one who rides on the ground, else landed.
+    End ExpectedFixed(Mount mount, MainRide main, BotRide bot, Can const& can)
+    {
+        bool const flyer = OnFlyer(bot);
+        bool const up = can.fly && (main == MainRide::Flying || main == MainRide::Ground || main == MainRide::Form);
+        if (mount == Mount::Flying && (can.fly || flyer))
+            return up ? End::FlyerUp : End::FlyerDown;
+        if (mount == Mount::Ground || mount == Mount::Flying)
+        {
+            if (can.ground || bot == BotRide::Ground)
+                return End::Ground;
+            if (can.walk || flyer)
+                return End::FlyerDown;
+        }
+        if (mount != Mount::Foot && (can.form || bot == BotRide::Form))
+            return End::Form;
+        return End::Foot;
+    }
+
     void Print(char const* kind, Can const& can)
     {
         std::printf("\n%s\n| Main / Bot |", kind);
@@ -125,6 +144,16 @@ int main()
                     // A bot that cannot be in that column.
                     if ((bot == 1 && !can.form) || (bot == 2 && !can.ground) || (bot == 3 && !can.fly && !can.walk) || (bot == 4 && !can.fly))
                         continue;
+                    for (Mount const mount : { Mount::Ground, Mount::Flying, Mount::Form, Mount::Foot })
+                    {
+                        ++cells;
+                        End const got = Settle(MainRide(main), BotRide(bot), can, mount);
+                        End const want = ExpectedFixed(mount, MainRide(main), BotRide(bot), can);
+                        if (got == want)
+                            continue;
+                        ++wrong;
+                        std::printf("WRONG setting %d, main %s, bot %s, form %d fly %d ground %d walk %d far %d: %s, not %s\n", int(mount), MAINS[main], BOTS[bot], can.form, can.fly, can.ground, can.walk, can.isFar, ENDS[int(got)], ENDS[int(want)]);
+                    }
                     ++cells;
                     End const got = Settle(MainRide(main), BotRide(bot), can);
                     End const want = Expected(main, bot, can);

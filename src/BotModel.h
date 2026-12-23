@@ -65,6 +65,7 @@ namespace TofuBots::Model
         Mark,
         Tag,
         Reviving,   // revive party
+        Errand,     // sell and restock, deposit guild bank
         Moment,     // done in one go or too short to follow: leave vehicle, a vehicle spell, eat, rebuff
         Count,
     };

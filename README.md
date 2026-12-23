@@ -65,6 +65,20 @@ One behavior model for a player's own bots. A bot is in exactly one behavior: De
 
 - When a player sets his hearthstone, his own bots in his party or raid that are online get the same home, wherever they stand. Bots the innkeeper is hostile to are left out.
 - Report: `Hearthstone set to <place>: all <n> bots.`
+- `sync hearthstone` (Unbot's Sync Hearthstone): the bot sets its home to its master's current one at any time, from anywhere, unless that town belongs to the other faction.
+
+### Automatic behaviors (`src/BotAutoBehaviors.cpp`, no keys)
+
+What a player's own bots do by themselves can be turned off per bot: the guild bank deposit, sell and restock, the hearthstone sync, class spells, talent points, and putting on better gear. Everything is on by default, and off stops only what happens by itself; the commands still work. Only what is off is stored (`auto off <key>` in `tofubots_bot_toggles`). The features ask `TofuAutonomousAlt::IsAutoBehaviorOn` in the playerbots fork, whose check is set here.
+
+- Unbot's Manage Auto-Behaviors window: `.tofuauto state [name]` and `.tofuauto set <bank|vendor|hearth|spells|talents|equip> <on|off> [name]`, for the named bot or every own bot in the group; the answers are hidden addon whispers with the prefix `TofuAuto`.
+- Report: `Turned off automatic Sell and Restock: all <n> bots.`
+
+### Errands (`src/BotErrands.cpp`, no keys)
+
+- `sell and restock`: the bot walks to the nearest vendor that repairs (any vendor when its gear is whole), sells its junk, repairs, and buys ammo and class reagents, then goes on to the nearest vendor that sells what it still lacks, four vendors at most. `Sold and restocked (sold 5 items for 3g, repaired for 1g, and bought [Saronite Razorheads] for 2g).`
+- `deposit guild bank`: the bot walks to the nearest guild vault and deposits its items and gold. `Deposited in the guild bank (12 items and 30g).`
+- What is sold, bought, and deposited follows mod-autonomous-altbots' rules. Both are profession-style jobs (Profession tools and jobs, below) and search within `Tools.SearchRange` yards on the bot's map.
 
 ### Invite lists (`src/BotInvite.cpp`, no keys)
 
@@ -92,6 +106,7 @@ Bots match how their master moves: on foot, in water, in Travel Form or Ghost Wo
 - Who: every bot whose master is a real player on its map and in its group (a druid bot with druid forms on: any master), not in a battleground or arena, not a SelfBot. Checked twice a second per bot on the bot's map thread. In combat, or with a living target close by, stock playerbots decides.
 - Mounts come from the spells the bot knows: the fastest of its kind by the spell's speed effects, riding skill, and the spell's area rules. A druid's flight form comes before its flying mounts. A flyer is taken only where the bot can take off.
 - Not now: casting, loot in reach, indoors, an errand that needs the bot on foot, `stay`, no `mount` strategy, or below `Playerbots.UseGroundMountAtMinLevel`.
+- `set mount <auto|ground|flying|form|foot>` (Unbot's Mount slot), saved per bot. Auto, the default, is the table. The others are kept whatever the master does, also on Full Stay: Ground (ground mount, else a flying mount on the ground, else the travel form), Flying (flying mount, else as Ground), Form (Travel Form or Ghost Wolf, else on foot), and Foot. The bot gets off to loot, eat, drink, heal, cure, buff, work, and fight; Ground, Form, and Foot stay down beside a flying master. While a profession job or errand runs, the setting is Auto.
 - `tests/ride_table_test.cpp` prints and checks every cell of the table for every kind of bot, with no server: `g++ -std=c++20 -Isrc tests/ride_table_test.cpp -o /tmp/ride_table_test && /tmp/ride_table_test`.
 - Startup log line: `TofuBotsAdjustments: riding enabled (check every 500 ms, log 0).`
 
@@ -234,7 +249,7 @@ The master's commands run over the stance: on an attack command the stance rests
 The master's one-off commands, for his own bots, on top of the stance and the movement mode, which go on when a command is done.
 
 - Attack (`attack`, `pull`, `pull rti`, also with `@tank` and the like): on every stance the bot fights, heals, and cures as its class does until the target is dead or gone, the bot is more than 100 yards from you, or you say Follow, Pacifist, or Passive. If it loses the target before that, it attacks it again. Full Stay and Hold Ground keep their limits.
-- `summon`: always teleports the bot to you, in combat too (it stays in combat and goes on fighting). A bot driving or riding a vehicle brings the vehicle, unless a player sits in it or it cannot move. Dead bots and ghosts come without being revived (the core itself revives a ghost that enters the instance its body lies in). Only an entry the core refuses, a battleground it is not in, or your flight path stops it: `Could not come, <why>.`
+- `summon`: always teleports the bot to you, in combat too (it stays in combat and goes on fighting). It does not repair (`sell and restock` does). A bot driving or riding a vehicle brings the vehicle, unless a player sits in it or it cannot move. Dead bots and ghosts come without being revived (the core itself revives a ghost that enters the instance its body lies in). Only an entry the core refuses, a battleground it is not in, or your flight path stops it: `Could not come, <why>.`
 - Dead bots do nothing by themselves outside battlegrounds: no automatic release, no run to the corpse, no graveyard teleport. Resurrections cast on them, soulstones, and Reincarnation work. They release on `release` and when you release. A ghost on Follow follows you (playerbots fork, `FollowAction::CanDeadFollow`).
 - `reclaim` (Unbot's Revive at Body): a dead bot releases if needed, runs to its corpse, and revives there under the core's own rules. One report: `Revived at their bodies: x/y bots: ...` and one line per reason (`Could not reach its body`, `Body is on another map, summon it there first`); `At its body, must wait to revive: <bot> (<n> s).` while the core makes it wait. A movement command ends the run.
 - Startup log line: `TofuBotsAdjustments: orders for own bots enabled (...)`.
@@ -421,6 +436,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotRideReport.h`, `src/BotRideReport.cpp`: the one report of a `ride` command, and the vehicle spell list.
 - `src/BotOrders.h`, `src/BotOrders.cpp`: attack, summon, release, and `reclaim`.
 - `src/BotRevive.cpp`: `revive party`.
+- `src/BotAutoBehaviors.h`, `src/BotAutoBehaviors.cpp`: the automatic behaviors and `.tofuauto`; `src/BotErrands.cpp`: `sell and restock` and `deposit guild bank`.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.

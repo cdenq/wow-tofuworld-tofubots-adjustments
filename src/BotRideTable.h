@@ -7,10 +7,15 @@
 #ifndef TOFUBOTS_RIDE_TABLE_H
 #define TOFUBOTS_RIDE_TABLE_H
 
+#include "BotModel.h"
+
 #include <vector>
 
 namespace TofuBots::RideTable
 {
+    // The bot's mount setting ("set mount"). Auto is the table below; the others are kept whatever the master does.
+    using Model::Mount;
+
     // How the master moves.
     enum class MainRide
     {
@@ -127,6 +132,44 @@ namespace TofuBots::RideTable
         }
     }
 
+    // A fixed mount setting: what it wants, best first.
+    inline std::vector<Step> FixedOrder(Mount mount)
+    {
+        switch (mount)
+        {
+            case Mount::Ground: return { Step::Ground, Step::Walk, Step::Form };
+            case Mount::Flying: return { Step::Fly, Step::Ground, Step::Walk, Step::Form };
+            case Mount::Form: return { Step::Form };
+            default: return {};
+        }
+    }
+
+    // The steps for any mount setting, by the rules of the table: a better ride than the bot's own, else it keeps its own when the setting has it, else it gets off.
+    inline std::vector<Step> Steps(Mount mount, MainRide main, BotRide bot, Can const& can)
+    {
+        if (mount == Mount::Auto)
+            return Steps(main, bot, can);
+        std::vector<Step> steps;
+        for (Step const step : FixedOrder(mount))
+        {
+            // A flying mount on the ground is what Walk gives.
+            if (Rides(bot, step) || (step == Step::Walk && OnFlyer(bot)))
+            {
+                steps.push_back(Step::Keep);
+                return steps;
+            }
+            if ((step == Step::Form && can.form) || (step == Step::Fly && can.fly) || (step == Step::Ground && can.ground) || (step == Step::Walk && can.walk))
+                steps.push_back(step);
+        }
+        if (steps.empty() && bot != BotRide::Foot)
+            steps.push_back(Step::GetOff);
+        steps.push_back(Step::Keep);
+        return steps;
+    }
+
+    // Settings that keep the bot on the ground beside a flying master.
+    inline bool StaysDown(Mount mount) { return mount == Mount::Ground || mount == Mount::Form || mount == Mount::Foot; }
+
     // Where a bot on a flyer should be, given its first step. mainInAir: a flight form can stand on the ground, and its bots are in the air anyway. canFlyTo: the way to a master on foot is open to a flyer (he is outdoors).
     inline Air WantedAir(MainRide main, BotRide bot, Step first, Can const& can, bool mainInAir, bool canFlyTo)
     {
@@ -145,6 +188,14 @@ namespace TofuBots::RideTable
             default:
                 return Air::Down;
         }
+    }
+
+    // The same for any mount setting: on Flying the bot is where a bot on a flyer is on Auto.
+    inline Air WantedAir(Mount mount, MainRide main, BotRide bot, Step first, Can const& can, bool mainInAir, bool canFlyTo)
+    {
+        if (StaysDown(mount))
+            return Air::Down;
+        return WantedAir(main, bot, mount == Mount::Flying ? Step::Fly : first, can, mainInAir, canFlyTo);
     }
 }
 

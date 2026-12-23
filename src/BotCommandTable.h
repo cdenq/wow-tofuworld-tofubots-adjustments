@@ -64,6 +64,8 @@ namespace TofuBots::Model
         { "train riding", Rest::Nothing, Kind::TaskOrder, "Train Riding", Task::RideShop, "Training riding" },
         { "buy mount", Rest::Nothing, Kind::TaskOrder, "Buy Mount", Task::RideShop, "Buying a mount" },
         { "trainer learn", Rest::Any, Kind::TaskOrder, "Learn from Trainer", Task::Moment, "Learning from the trainer" },
+        { "sell and restock", Rest::Nothing, Kind::TaskOrder, "Sell and Restock", Task::Errand, "Selling and restocking" },
+        { "deposit guild bank", Rest::Nothing, Kind::TaskOrder, "Deposit to Guild Bank", Task::Errand, "Depositing at the guild bank" },
         { "add all loot", Rest::Nothing, Kind::TaskOrder, "Loot Nearby", Task::Moment, "Looting" },
 
         // Orders: preparing.
@@ -102,6 +104,7 @@ namespace TofuBots::Model
         { "vcast ?", Rest::Nothing, Kind::Control, "Repeat Vehicle Spells" },
         { "c", Rest::Any, Kind::Control, "Manage Inventory" },
         { "skills", Rest::Nothing, Kind::Control, "Check Skills" },
+        { "sync hearthstone", Rest::Nothing, Kind::Control, "Sync Hearthstone" },
         { "role", Rest::Any, Kind::Control, "Check Role" },
         { "formation", Rest::Nothing, Kind::Control, "Show Formation" },
         { "formation ?", Rest::Nothing, Kind::Control, "Show Formation" },
@@ -113,7 +116,6 @@ namespace TofuBots::Model
         // Unbot buttons whose command does not exist yet.
         { "combat setup", Rest::Nothing, Kind::TaskOrder, "Combat Setup", Task::Moment },
         { "self buffs", Rest::Nothing, Kind::TaskOrder, "Self Buffs", Task::Moment },
-        { "deposit crafted", Rest::Nothing, Kind::TaskOrder, "Deposit Crafted", Task::Moment },
         { "cooldowns", Rest::Nothing, Kind::Control, "Check Cooldowns" },
         { "craftlist", Rest::Nothing, Kind::Control, "Craft (window)" },
         { "enchantlist", Rest::Nothing, Kind::Control, "Enchant (window)" },

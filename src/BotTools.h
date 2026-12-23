@@ -23,6 +23,7 @@ namespace TofuBots::Tools
         RideShop,
         ToolTrip,
         Revive, // revive party (BotRevive.cpp): no profession, but the same kind of override
+        Errand, // sell and restock, deposit guild bank (BotErrands.cpp), the same
         Count
     };
 

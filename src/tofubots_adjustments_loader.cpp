@@ -35,6 +35,8 @@ void AddSC_tofubots_hearthstone();
 void AddSC_tofubots_invite();
 void AddSC_tofubots_controller();
 void AddSC_tofubots_revive();
+void AddSC_tofubots_auto_behaviors();
+void AddSC_tofubots_errands();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -71,4 +73,6 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_invite();
     AddSC_tofubots_controller();
     AddSC_tofubots_revive();
+    AddSC_tofubots_auto_behaviors();
+    AddSC_tofubots_errands();
 }

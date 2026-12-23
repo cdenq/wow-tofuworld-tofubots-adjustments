@@ -6,6 +6,7 @@
  *   - Gathering bots mount on their own terms (when, and that they stay mounted while the master walks), but take what the table says while he rides (WantedMounts).
  *   - Strategy "tofu follow fly", on every bot in both engines: "tofu follow fly" takes off with a flying master and lands (the stock flight-flag step, which stock runs only inside its own movement actions), and "tofu follow glide" moves a bot over a master on the ground, to a far master on foot, or down to land. The glide is a straight spline of its own, because the core's follow would path along the ground; it stands in for stock "follow", just above its relevance, so commands, loot, and errands come first.
  *   - Its multiplier turns off stock "check mount state" for the bots the table decides for, "follow" while the bot glides, and spells and form changes of a bot riding in Travel Form, Ghost Wolf, or a flight form, which would drop the form.
+ *   - "set mount <auto|ground|flying|form|foot>" (Chris, 2026-12-23) stores a bot's mount setting (toggle "mount", no row for Auto, the default). A fixed setting is kept while the master walks, also on Full Stay; the bot gets off to loot, eat, drink, heal, cure, buff, work, and fight, and Ground, Form, and Foot stay down beside a flying master (TofuAutonomousAlt::StaysGrounded for the stock flight step).
  *   - When a fight starts, a bot leaves Ghost Wolf and flight forms (its spells do not work in them, and stock takes only mounts off); Travel and Aquatic Form: BotDruidForms.cpp.
  *
  * Keys TofuBotsAdjustments.Mount.Enable, .Log.
@@ -26,6 +27,7 @@
 #include "Timer.h"
 
 #include "Action.h"
+#include "ChatCommandTrigger.h"
 #include "CheckMountStateAction.h"
 #include "Event.h"
 #include "Formations.h"
@@ -52,12 +54,16 @@
 
 #include "BotDruidForms.h"
 #include "BotMountPick.h"
+#include "BotCommandTable.h"
 #include "BotToggles.h"
+#include "BotTools.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -72,12 +78,17 @@ namespace
     using TofuBots::MountPick::TravelFormOf;
     using TofuBots::Riding::GetOff;
     using TofuBots::Riding::MainRideOf;
+    using TofuBots::Riding::MainRides;
+    using TofuBots::Riding::MountOf;
     using TofuBots::Riding::Owns;
     using TofuBots::Riding::Swims;
 
     std::string const FLY = "tofu follow fly";     // strategy, trigger, action, and multiplier
     std::string const GLIDE = "tofu follow glide"; // trigger and action
     std::string const FLY_ENTRY = "+" + FLY;
+    std::string const CMD_MOUNT = "set mount";
+    std::string const ACT_MOUNT = "tofu set mount";
+    std::string const MOUNT_TOGGLE = "mount";
 
     constexpr uint32 RIDE_CHECK_MS = 500;
     // A state older than this is not used: the table no longer decides for the bot (it fights, or lost its master).
@@ -86,8 +97,12 @@ namespace
     constexpr uint32 FAIL_WAIT_MS = 5000;
     constexpr uint32 SECOND_BEST_WAIT_MS = 30000;
     constexpr uint32 LOG_REPEAT_MS = 30000;
+    // A bot that got off for a spell it then could not cast stays on for this long.
+    constexpr uint32 CAST_OFF_WAIT_MS = 30000;
     // The catch-up distance: a riding bot rides on to a master on foot until it is this close (Chris).
     constexpr float CATCH_UP_DISTANCE = 10.0f;
+    // On Flying, from how far a bot flies to a master on foot: beyond every formation slot (Wide reaches past 20 yards), or it would fly to him and walk back to its slot for ever.
+    constexpr float FLY_TO_DISTANCE = 60.0f;
     // The stock flight-flag step treats a bot less than this far above the ground (or water) as on the ground (MovementAction::UpdateMovementState).
     constexpr float ON_GROUND_MARGIN = 1.0f;
     // A parachute (a flyer lost in the air) comes off this close to the ground, as stock "check mount state" does.
@@ -128,6 +143,7 @@ namespace
         uint32 heldFor = 0;
         uint32 failedAt = 0;
         uint32 failedFor = 0;
+        uint32 castOffFailedAt = 0; // got off for a spell it could not cast
         uint32 groundedSpell = 0; // a flyer that did not fly in groundedArea (a scaling mount whose script gave the ground variant)
         uint32 groundedArea = 0;
         uint32 loggedAt = 0;
@@ -277,19 +293,41 @@ namespace
         }
     };
 
-    Ride ReadRide(Player* bot, PlayerbotAI* botAI, Player* master)
+    // With a fixed setting the bot is on a mount while its master walks, so it gets off to recover, by the levels at which stock eats and drinks, and until it is well above them.
+    bool Recovers(Player* bot, bool rides)
+    {
+        if (!rides && bot->IsSitState())
+            return true;
+        float const below = static_cast<float>(rides ? sPlayerbotAIConfig.MediumHealth : sPlayerbotAIConfig.AlmostFullHealth);
+        float const manaBelow = static_cast<float>(rides ? sPlayerbotAIConfig.HighMana : sPlayerbotAIConfig.AlmostFullHealth);
+        return bot->GetHealthPct() < below || (bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < manaBelow);
+    }
+
+    // A fixed setting that keeps the bot on the ground: never up with a flying master. On Flying, only a bot on Full Stay that is down already.
+    bool Grounded(Player* bot)
+    {
+        Mount const mount = MountOf(bot);
+        if (mount == Mount::Auto)
+            return false;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI || !Owns(bot, botAI))
+            return false;
+        return StaysDown(mount) || (Stays(botAI) && !InAir(bot));
+    }
+
+    Ride ReadRide(Player* bot, PlayerbotAI* botAI, Player* master, Mount mount)
     {
         Ride ride;
         ride.main = MainRideOf(master);
         ride.bot = BotRideOf(bot);
         float const distance = DistanceTo(bot, master, ride.main);
-        ride.can.isFar = distance > CATCH_UP_DISTANCE && Follows(botAI);
+        ride.can.isFar = distance > (mount == Mount::Auto ? CATCH_UP_DISTANCE : FLY_TO_DISTANCE) && Follows(botAI);
         ride.can.catchUp = WantsCatchUp(bot, botAI, ride.main, distance);
 
         // The spellbook is read only when the cell has a choice in it: every step allowed, does the table want anything?
         Can any = ride.can;
         any.form = any.fly = any.ground = any.walk = true;
-        if (Steps(ride.main, ride.bot, any).size() > 1 || OnFlyer(ride.bot))
+        if (Steps(mount, ride.main, ride.bot, any).size() > 1 || OnFlyer(ride.bot))
         {
             ride.mounts = ChooseMounts(bot);
             bool const swims = Swims(bot);
@@ -304,14 +342,14 @@ namespace
             if (ride.can.fly && !OnFlyer(ride.bot) && (bot->HasAura(ride.mounts.flyer.spellId) || (state.groundedSpell == ride.mounts.flyer.spellId && state.groundedArea == bot->GetAreaId())))
                 ride.can.fly = false;
         }
-        ride.steps = Steps(ride.main, ride.bot, ride.can);
+        ride.steps = Steps(mount, ride.main, ride.bot, ride.can);
         return ride;
     }
 
-    // Whether the bot may take a mount or form now (the rules of stock CheckMountStateAction::isUseful, loot in reach, and errands).
-    bool MayMount(Player* bot, PlayerbotAI* botAI)
+    // Whether the bot may take a mount or form now (the rules of stock CheckMountStateAction::isUseful, loot in reach, and errands). A bot on Full Stay mounts only with a fixed setting.
+    bool MayMount(Player* bot, PlayerbotAI* botAI, Mount mount)
     {
-        if (Stays(botAI) || !botAI->HasStrategy("mount", BOT_STATE_NON_COMBAT) || !bot->IsOutdoors() || bot->IsNonMeleeSpellCast(false))
+        if ((mount == Mount::Auto && Stays(botAI)) || !botAI->HasStrategy("mount", BOT_STATE_NON_COMBAT) || !bot->IsOutdoors() || bot->IsNonMeleeSpellCast(false))
             return false;
         if (bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel)
             return false;
@@ -409,13 +447,28 @@ namespace
         if (bot->HasFeatherFallAura() && bot->GetPositionZ() - bot->GetMapHeight(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) <= PARACHUTE_HEIGHT)
             bot->RemoveAurasByType(SPELL_AURA_FEATHER_FALL);
 
-        Ride const ride = ReadRide(bot, botAI, master);
+        Mount const mount = MountOf(bot);
+        bool const fixed = mount != Mount::Auto;
+        Ride const ride = ReadRide(bot, botAI, master, mount);
         Step const first = ride.steps.front();
-        SetChecked(bot, WantedAir(ride.main, ride.bot, first, ride.can, InAir(master), master->IsOutdoors()));
+        SetChecked(bot, WantedAir(mount, ride.main, ride.bot, first, ride.can, InAir(master), master->IsOutdoors()));
 
-        if (first == Step::Keep || Rides(ride.bot, first) || MountsOnItsOwn(botAI))
+        // While the master rides, a bot stays on its mount as on Auto.
+        if (fixed && !MainRides(master) && Recovers(bot, ride.bot != BotRide::Foot))
+        {
+            if (ride.bot != BotRide::Foot && ride.bot != BotRide::Flying)
+                TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
+            return;
+        }
+
+        if (first == Step::Keep || Rides(ride.bot, first) || (MountsOnItsOwn(botAI) && !(fixed && first == Step::GetOff)))
             return;
         // Land first: the glide brings a following bot down, onto the water too. One that does not follow drops.
+        if (ride.bot == BotRide::Flying && !Follows(botAI) && fixed)
+        {
+            GetOff(bot);
+            return;
+        }
         if (ride.bot == BotRide::Flying && !(first == Step::GetOff && !Follows(botAI)))
             return;
         if (first == Step::GetOff)
@@ -423,7 +476,7 @@ namespace
             GetOff(bot);
             return;
         }
-        if (MayMount(bot, botAI))
+        if (MayMount(bot, botAI, mount))
             TakeSteps(bot, botAI, master, ride);
     }
 
@@ -473,11 +526,12 @@ namespace
             return FlightChange::None;
 
         bool const wantsFly = TofuBots::MountPick::OnFlyer(bot);
-        if (wantsFly && InAir(master) && !InAir(bot))
+        bool const mainUp = InAir(master) && !Grounded(bot);
+        if (wantsFly && mainUp && !InAir(bot))
             return FlightChange::TakeOff;
         if (!wantsFly && (InAir(bot) || bot->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY)) && !bot->HasUnitMovementFlag(MOVEMENTFLAG_WATERWALKING))
             return FlightChange::Land;
-        if (wantsFly && !InAir(master) && InAir(bot))
+        if (wantsFly && !mainUp && InAir(bot))
         {
             float const groundZ = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
             if (bot->GetPositionZ() < groundZ + ON_GROUND_MARGIN)
@@ -628,9 +682,9 @@ namespace
             bool const found = SurfaceAt(master, x, y, surface);
             if (height <= 0.0f)
             {
-                if (!master->IsOutdoors())
+                if (!master->IsOutdoors() || (InAir(master) && Grounded(bot)))
                 {
-                    // Down where the bot is: a straight way to a master under a roof would go through it.
+                    // Down where the bot is: a straight way to a master under a roof would go through it, and one in the air has no ground near him.
                     x = bot->GetPositionX();
                     y = bot->GetPositionY();
                     surface = bot->GetMapWaterOrGroundLevel(x, y, bot->GetPositionZ());
@@ -703,11 +757,100 @@ namespace
                 Air air = Air::Down;
                 return Glides(bot, botAI, air) ? 0.0f : 1.0f;
             }
-            bool const spell = IsFormChange(name) || dynamic_cast<CastSpellAction*>(action);
+            bool const formChange = IsFormChange(name);
+            bool const spell = formChange || dynamic_cast<CastSpellAction*>(action);
+            if (spell && !formChange && GetsOffFor(action))
+                return 1.0f;
             if (name != "check mount state" && !(spell && (InTravelForm(bot) || InFlightForm(bot))))
                 return 1.0f;
             return Owns(bot, botAI) && !Fighting(bot, botAI) && Within(StateOf(bot).checked, STATE_MS) ? 0.0f : 1.0f;
         }
+
+    private:
+        // With a fixed setting and a master who walks: a heal, cure, or buff takes the bot off its mount or form, and the next ones keep it off. True when it is off for this spell.
+        bool GetsOffFor(Action* action)
+        {
+            if (MountOf(bot) == Mount::Auto || Fighting(bot, botAI) || !Owns(bot, botAI) || MainRides(botAI->GetMaster()))
+                return false;
+            RideState const state = StateOf(bot);
+            if (BotRideOf(bot) == BotRide::Foot)
+            {
+                if (Within(state.heldAt, state.heldFor) && action->isPossible())
+                    TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
+                return false;
+            }
+            if (InAir(bot) || Within(state.castOffFailedAt, CAST_OFF_WAIT_MS))
+                return false;
+            TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
+            if (action->isPossible())
+                return true;
+            std::lock_guard<std::mutex> guard(stateLock);
+            states[bot->GetGUID()].castOffFailedAt = Now();
+            return false;
+        }
+    };
+
+    // "set mount <auto|ground|flying|form|foot>" from the bot's master.
+    class TofuSetMountAction : public Action
+    {
+    public:
+        TofuSetMountAction(PlayerbotAI* botAI) : Action(botAI, ACT_MOUNT) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = botAI->GetMaster();
+            if (!master || event.getOwner() != master || !TofuBots::IsClientPlayer(master) || !TofuBots::IsOwnBot(bot))
+                return false;
+            std::string const word = TofuBots::Model::Tidy(event.getParam());
+            std::optional<Mount> const mount = TofuBots::Model::MountNamed(word);
+            if (!mount)
+            {
+                botAI->TellMaster("Use set mount auto, ground, flying, form, or foot.");
+                return false;
+            }
+            uint32 const guid = bot->GetGUID().GetCounter();
+            if (*mount == Mount::Auto)
+                TofuBots::Toggles::Set(guid, MOUNT_TOGGLE, false);
+            else
+                TofuBots::Toggles::SetValue(guid, MOUNT_TOGGLE, word);
+            {
+                // At once, not after a wait left from before.
+                std::lock_guard<std::mutex> guard(stateLock);
+                RideState& state = states[bot->GetGUID()];
+                state.heldAt = state.failedAt = 0;
+            }
+            TofuBotReport::Say(bot, "Mount set to " + Title(*mount), Lacks(*mount));
+            return true;
+        }
+
+    private:
+        static std::string Title(Mount mount)
+        {
+            switch (mount)
+            {
+                case Mount::Ground: return "Ground";
+                case Mount::Flying: return "Flying";
+                case Mount::Form: return "Form";
+                case Mount::Foot: return "Foot";
+                default: return "Auto";
+            }
+        }
+
+        // Why the bot will take something else.
+        std::string Lacks(Mount mount)
+        {
+            TofuBots::MountPick::Speeds const owned = TofuBots::MountPick::OwnedSpeeds(bot);
+            if (mount == Mount::Ground && !owned.ground)
+                return "has no ground mount";
+            if (mount == Mount::Flying && !owned.flight)
+                return "has no flying mount";
+            if (mount == Mount::Form && !bot->HasSpell(SPELL_TRAVEL_FORM) && !bot->HasSpell(SPELL_GHOST_WOLF))
+                return "has no travel form, goes on foot";
+            return "";
+        }
+
+        static constexpr uint32 SPELL_TRAVEL_FORM = 783;
+        static constexpr uint32 SPELL_GHOST_WOLF = 2645;
     };
 
     class TofuFlyStrategy : public Strategy
@@ -723,6 +866,7 @@ namespace
             triggers.push_back(new TriggerNode(FLY, { NextAction(FLY, ACTION_MOVE + 6.0f) }));
             // In place of stock follow, a default action at 1.
             triggers.push_back(new TriggerNode(GLIDE, { NextAction(GLIDE, 1.2f) }));
+            triggers.push_back(new TriggerNode(CMD_MOUNT, { NextAction(ACT_MOUNT, ACTION_PASSTHROUGH) }));
         }
 
         void InitMultipliers(std::vector<Multiplier*>& multipliers) override
@@ -747,6 +891,7 @@ namespace
         {
             creators[FLY] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFlyTrigger(botAI); };
             creators[GLIDE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuGlideTrigger(botAI); };
+            creators[CMD_MOUNT] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_MOUNT); };
         }
     };
 
@@ -757,6 +902,7 @@ namespace
         {
             creators[FLY] = [](PlayerbotAI* botAI) -> Action* { return new TofuFlyAction(botAI); };
             creators[GLIDE] = [](PlayerbotAI* botAI) -> Action* { return new TofuGlideAction(botAI); };
+            creators[ACT_MOUNT] = [](PlayerbotAI* botAI) -> Action* { return new TofuSetMountAction(botAI); };
         }
     };
 
@@ -820,14 +966,25 @@ namespace TofuBots::Riding
         return IsRealPlayer(master) || (bot->getClass() == CLASS_DRUID && TofuBots::DruidForms::CatchUpDistance() > 0.0f);
     }
 
+    Model::Mount MountOf(Player* bot)
+    {
+        std::string const value = TofuBots::Toggles::GetValue(bot->GetGUID().GetCounter(), MOUNT_TOGGLE);
+        if (value.empty() || TofuBots::Tools::Working(bot))
+            return Mount::Auto;
+        return TofuBots::Model::MountNamed(value).value_or(Mount::Auto);
+    }
+
     bool WantedMounts(Player* bot, PlayerbotAI* botAI, std::vector<uint32>& spells)
     {
         spells.clear();
-        if (!Owns(bot, botAI) || !MainRides(botAI->GetMaster()))
+        if (!Owns(bot, botAI))
+            return false;
+        Mount const mount = MountOf(bot);
+        if (mount == Mount::Auto && !MainRides(botAI->GetMaster()))
             return false;
         if (botAI->GetMaster()->IsInFlight())
             return true;
-        Ride const ride = ReadRide(bot, botAI, botAI->GetMaster());
+        Ride const ride = ReadRide(bot, botAI, botAI->GetMaster(), mount);
         // In the air it lands first.
         if (ride.steps.front() == Step::Keep || Rides(ride.bot, ride.steps.front()) || ride.bot == BotRide::Flying)
             return true;
@@ -958,7 +1115,10 @@ public:
             checked = true;
             on = settings.enable;
             if (on)
+            {
                 TofuBots::Riding::RegisterFlight();
+                TofuAutonomousAlt::SetGroundedCheck(Grounded);
+            }
         }
         if (on)
             TofuBots::Riding::AppendFlight();
