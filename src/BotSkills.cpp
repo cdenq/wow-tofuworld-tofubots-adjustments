@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): "skills" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
- * Whispered (or said in party chat) by the master, each bot answers with its primary professions and secondary skills (SkillLine category 11; First Aid, Cooking, and Fishing), each as pure skill out of 450, the rank cap when its trained rank tops out below 450, and the specializations it knows (Alchemy, Blacksmithing, Engineering, Leatherworking, Tailoring; spell IDs read from Spell.dbc 2026-12-18).
+ * Whispered (or said in party chat) by the master, each bot answers with its primary professions and secondary skills (SkillLine category 11; First Aid, Cooking, and Fishing), each as pure skill out of 450, the rank cap when its trained rank tops out below 450, and the specializations it knows, and its riding skill when that is not the same as its master's (Alchemy, Blacksmithing, Engineering, Leatherworking, Tailoring; spell IDs read from Spell.dbc 2026-12-18).
  *
  * No playerbots file is edited and there is no conf key: the strategy "tofu skills" is registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
@@ -150,6 +150,10 @@ namespace
                 return false;
             botAI->TellMaster(SkillLine(bot, true));
             botAI->TellMaster(SkillLine(bot, false));
+            uint32 const riding = bot->GetPureSkillValue(SKILL_RIDING);
+            uint32 const wanted = botAI->GetMaster()->GetPureSkillValue(SKILL_RIDING);
+            if (riding != wanted)
+                botAI->TellMaster("Riding: " + std::to_string(riding) + ", yours is " + std::to_string(wanted) + ".");
             return true;
         }
     };

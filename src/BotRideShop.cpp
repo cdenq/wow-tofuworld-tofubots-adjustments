@@ -5,6 +5,8 @@
  *
  * Both run once per command and pay with the bot's own gold: the bot does what its gold covers, cheapest first, and says at once what is left out and why (gold, level, or no trainer or vendor in range). It walks to each stop, on foot, as an override of its stance and movement mode (BotTools.h): "stop profession", any movement command of the master, or another profession job ends it.
  *
+ * By itself (Chris, 2026-12-24; the automatic behavior "riding", off until turned on): when the master opens a riding trainer, or learns a rank there, his bots learn what that trainer teaches up to his skill, without walking there and without buying a mount.
+ *
  * Trainer and vendor spawns are read once from the loaded creature data (non-instanced maps only). No playerbots file is edited: the strategy "tofu ride shop" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.RideShop.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
 
@@ -14,7 +16,9 @@
 #include "DBCStores.h"
 #include "Item.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Opcodes.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -22,6 +26,7 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 #include "Trainer.h"
+#include "WorldPacket.h"
 #include "WorldSession.h"
 
 #include "Action.h"
@@ -47,6 +52,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotAutoBehaviors.h"
 #include "BotMountPick.h"
 #include "BotRiding.h"
 #include "BotTools.h"
@@ -610,6 +616,70 @@ namespace
         }
     };
 
+    // ---------------------------------------------------------------- by itself, at the master's riding trainer
+
+    struct TrainerVisit
+    {
+        ObjectGuid master;
+        ObjectGuid npc;
+    };
+
+    std::mutex visitLock;
+    std::vector<TrainerVisit> visits;                      // to do on the world thread
+    std::unordered_map<ObjectGuid, ObjectGuid> lastTrainer; // by master: the riding trainer he opened last, for the rank he buys there
+
+    void QueueVisit(ObjectGuid master, ObjectGuid npc)
+    {
+        std::lock_guard<std::mutex> guard(visitLock);
+        if (std::none_of(visits.begin(), visits.end(), [&](TrainerVisit const& visit) { return visit.master == master && visit.npc == npc; }))
+            visits.push_back({ master, npc });
+    }
+
+    // His bots whose automatic behavior "riding" is on learn what this trainer teaches, up to his own skill, where they stand and with their own gold, as they learn class spells at his class trainer. World thread, between the map updates.
+    void TrainAt(Player* master, Creature* npc)
+    {
+        std::vector<uint32> const taught = RidingTaughtBy(npc->GetEntry());
+        Trainer::Trainer* trainer = sObjectMgr->GetTrainer(npc->GetEntry());
+        if (taught.empty() || !trainer)
+            return;
+        for (Player* bot : TofuBots::AutoBehaviors::OwnBots(master))
+        {
+            if (!bot->IsAlive() || !TofuBots::AutoBehaviors::TrainsRidingByItself(bot) || !trainer->IsTrainerValidForPlayer(bot))
+                continue;
+            std::vector<std::string> learned;
+            for (RidingSpell const& entry : RIDING_SPELLS)
+            {
+                Trainer::Spell const* offer = trainer->GetSpell(entry.spell);
+                if (!offer || !KnowsRiding(master, entry) || KnowsRiding(bot, entry) || bot->GetLevel() < offer->ReqLevel)
+                    continue;
+                uint32 const price = static_cast<uint32>(offer->MoneyCost * bot->GetReputationPriceDiscount(npc));
+                if (bot->GetMoney() < price)
+                {
+                    TofuBotReport::Say(bot, "Need more gold to train riding", ChatHelper::formatMoney(price - bot->GetMoney()) + " for " + entry.name);
+                    break;
+                }
+                trainer->TeachSpell(npc, bot, entry.spell);
+                if (KnowsRiding(bot, entry))
+                    learned.push_back(entry.name);
+            }
+            if (!learned.empty())
+                TofuBotReport::Say(bot, "Trained riding", Join(learned));
+        }
+    }
+
+    void DoVisits()
+    {
+        std::vector<TrainerVisit> todo;
+        {
+            std::lock_guard<std::mutex> guard(visitLock);
+            todo.swap(visits);
+        }
+        for (TrainerVisit const& visit : todo)
+            if (Player* master = ObjectAccessor::FindPlayer(visit.master))
+                if (Creature* npc = ObjectAccessor::GetCreature(*master, visit.npc); npc && npc->IsAlive() && master->IsWithinDistInMap(npc, NPC_FIND_RANGE))
+                    TrainAt(master, npc);
+    }
+
     // Walks to each stop's trainer or vendor and trains or buys there; when the route is done, says what it got.
     class TofuRideShopJobAction : public MovementAction
     {
@@ -874,7 +944,10 @@ public:
         if (registered)
         {
             if (appended)
+            {
                 AppendAll();
+                DoVisits();
+            }
             return;
         }
         registered = true;
@@ -917,6 +990,60 @@ private:
     bool appended = false;
 };
 
+class TofuBotRideShop_ServerScript : public ServerScript
+{
+public:
+    TofuBotRideShop_ServerScript() : ServerScript("TofuBotRideShop_ServerScript", { SERVERHOOK_CAN_PACKET_SEND }) {}
+
+    // Any thread: only notes that a player's riding trainer opened.
+    bool CanPacketSend(WorldSession* session, WorldPacket const& packet) override
+    {
+        if (packet.GetOpcode() != SMSG_TRAINER_LIST || packet.size() < sizeof(uint64) || !settings.enable)
+            return true;
+        Player* player = session ? session->GetPlayer() : nullptr;
+        if (!player || !player->GetGroup() || !TofuBots::IsClientPlayer(player))
+            return true;
+        ObjectGuid const npc(packet.read<uint64>(0));
+        if (RidingTaughtBy(npc.GetEntry()).empty())
+            return true;
+        {
+            std::lock_guard<std::mutex> guard(visitLock);
+            lastTrainer[player->GetGUID()] = npc;
+        }
+        QueueVisit(player->GetGUID(), npc);
+        return true;
+    }
+};
+
+class TofuBotRideShop_LearnScript : public PlayerScript
+{
+public:
+    TofuBotRideShop_LearnScript() : PlayerScript("TofuBotRideShop_LearnScript", { PLAYERHOOK_ON_LEARN_SPELL, PLAYERHOOK_ON_LOGOUT }) {}
+
+    void OnPlayerLearnSpell(Player* player, uint32 spell) override
+    {
+        if (!settings.enable || !player || !FindRidingSpell(spell) || !player->GetGroup() || !TofuBots::IsClientPlayer(player))
+            return;
+        ObjectGuid npc;
+        {
+            std::lock_guard<std::mutex> guard(visitLock);
+            auto it = lastTrainer.find(player->GetGUID());
+            if (it == lastTrainer.end())
+                return;
+            npc = it->second;
+        }
+        QueueVisit(player->GetGUID(), npc); // DoVisits checks that he still stands there
+    }
+
+    void OnPlayerLogout(Player* player) override
+    {
+        if (!player)
+            return;
+        std::lock_guard<std::mutex> guard(visitLock);
+        lastTrainer.erase(player->GetGUID());
+    }
+};
+
 class TofuBotRideShop_PlayerScript : public PlayerScript
 {
 public:
@@ -932,5 +1059,7 @@ public:
 void AddSC_tofubots_ride_shop()
 {
     new TofuBotRideShop_WorldScript();
+    new TofuBotRideShop_ServerScript();
+    new TofuBotRideShop_LearnScript();
     new TofuBotRideShop_PlayerScript();
 }
