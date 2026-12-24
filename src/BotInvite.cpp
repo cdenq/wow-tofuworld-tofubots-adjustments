@@ -1,10 +1,10 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the server side of Unbot's two invite windows, Invite Altbots and Invite ClassBot.
+ * mod-tofubots-adjustments (Tofu Worldview): the server side of Unbot's two invite windows, Invite Altbots and Invite ClassBots.
  *
  * The 3.3.5a client cannot see the item level, talents, or zone of an offline character, so the server sends the list. Unbot asks with ".tofuinvite ..." on the core's addon command channel, and the answers are hidden addon whispers (prefix TofuInvite).
- * - "list": every character the player may log in as a bot (his account, a linked account, or his guild; playerbots' own rule), without random and class bots, dead Hardcore characters, characters whose challenge state differs from his (mod-challenge-modes lets only equal ones group), and GM accounts unless he is a GM. Read with asynchronous queries, so opening the window never holds up the world.
+ * - "list": every character of every player account, whether or not it shares his account or guild, without random and class bots (accounts named RND...), dead Hardcore characters, characters whose challenge state differs from his (mod-challenge-modes lets only equal ones group), and GM accounts unless he is a GM. Read with asynchronous queries, so opening the window never holds up the world.
  * - "state": who of that list is his own bot, in use by someone else, or on its way in, and the class bots in his group.
- * - "add <name>" logs a character in and brings it into his group; "remove <name>" takes it out and logs it out.
+ * - "add <name>" logs a character of his last list in, with a permit for the ones playerbots' own rule refuses (TofuBotPermit.h in the fork), and brings it into his group; "remove <name>" takes it out and logs it out.
  * - "class <a|h> <class ID> <t|h|m|r>": logs in a free class bot of that faction and class, and once it is in his group sets it to his level, gives it a premade spec of that role, and gears it at a random gear tier with the odds of the random bots (playerbots fork, TofuGearTiers).
  * Results go to the Playerbots channel, one line per result with its bots (TofuBotReport).
  *
@@ -48,6 +48,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuBotPermit.h"
 #include "TofuBotReport.h"
 #include "TofuGearTiers.h"
 
@@ -141,7 +142,6 @@ namespace
         float itemLevels = 0.0f;
         std::array<std::array<uint32, 3>, 2> points{}; // talent points by spec and tab
         std::array<bool, 2> bear{};
-        bool gm = false;
         bool challenge = false;
         bool dead = false;
     };
@@ -151,7 +151,6 @@ namespace
     {
         ObjectGuid master;
         std::map<ObjectGuid::LowType, Candidate> candidates;
-        std::unordered_set<uint32> gmAccounts;
         std::vector<std::pair<ObjectGuid::LowType, std::string>> settings;
     };
 
@@ -245,12 +244,8 @@ namespace
         return Player::TeamIdForRace(race) == TEAM_ALLIANCE;
     }
 
-    // As PlayerbotAI::IsTank, IsHeal, and IsRanged by spec, from saved talents: t, h, m, r, or n without talents.
-    char RoleOfPoints(uint8 classId, std::array<uint32, 3> const& points, bool bear)
+    char RoleOfTab(uint8 classId, std::size_t tab, bool bear)
     {
-        if (!(points[0] + points[1] + points[2]))
-            return 'n';
-        std::size_t const tab = std::max_element(points.begin(), points.end()) - points.begin();
         switch (classId)
         {
             case CLASS_WARRIOR:
@@ -270,6 +265,25 @@ namespace
             default:
                 return 'r';
         }
+    }
+
+    // As PlayerbotAI::IsTank, IsHeal, and IsRanged by spec, from saved talents: t, h, m, r, o when the leading trees are tied and differ in role, or n without talents.
+    char RoleOfPoints(uint8 classId, std::array<uint32, 3> const& points, bool bear)
+    {
+        uint32 const most = *std::max_element(points.begin(), points.end());
+        if (!most)
+            return 'n';
+        char role = 0;
+        for (std::size_t tab = 0; tab < points.size(); ++tab)
+        {
+            if (points[tab] != most)
+                continue;
+            char const of = RoleOfTab(classId, tab, bear);
+            if (role && role != of)
+                return 'o';
+            role = of;
+        }
+        return role;
     }
 
     char RoleOfPlayer(Player* player)
@@ -392,20 +406,22 @@ namespace
         }
 
         bool const masterChallenge = OnChallenge(master, keys);
-        bool const masterGm = master->GetSession()->GetSecurity() > SEC_PLAYER;
         Roster& roster = rosters[master->GetGUID()];
         roster.clear();
         std::vector<std::string> rows;
         for (auto& [low, c] : request->candidates)
         {
-            if (c.dead || c.challenge != masterChallenge || (!masterGm && request->gmAccounts.contains(c.account)))
+            Player* const online = ObjectAccessor::FindPlayer(c.guid);
+            if (online)
+                c.challenge = OnChallenge(online, keys); // the saved one can be older
+            if (c.dead || c.challenge != masterChallenge)
                 continue;
             if (master->GetSocial() && master->GetSocial()->HasFriend(c.guid))
                 c.from |= FROM_FRIEND;
             uint32 level = c.level, zone = c.zone;
             // Player::GetAverageItemLevel: 15 slots, no shirt, tabard, off hand, or ranged.
             float itemLevel = c.itemLevels / 15.0f;
-            if (Player* online = ObjectAccessor::FindPlayer(c.guid))
+            if (online)
             {
                 level = online->GetLevel();
                 zone = online->GetZoneId();
@@ -511,19 +527,11 @@ namespace
                 CharacterDatabase.EscapeString(source);
                 next.SetNextQuery(CharacterDatabase.AsyncQuery("SELECT s.guid, s.data FROM character_settings s JOIN characters c ON c.guid = s.guid WHERE s.source = '" + source + "' AND " + who));
             })
-            .WithChainingCallback([request](QueryCallback& next, QueryResult result)
-            {
-                if (result)
-                    do
-                        request->settings.push_back({ result->Fetch()[0].Get<uint32>(), result->Fetch()[1].Get<std::string>() });
-                    while (result->NextRow());
-                next.SetNextQuery(LoginDatabase.AsyncQuery("SELECT DISTINCT id FROM account_access WHERE gmlevel > 0"));
-            })
             .WithCallback([request](QueryResult result)
             {
                 if (result)
                     do
-                        request->gmAccounts.insert(result->Fetch()[0].Get<uint32>());
+                        request->settings.push_back({ result->Fetch()[0].Get<uint32>(), result->Fetch()[1].Get<std::string>() });
                     while (result->NextRow());
                 FinishList(request);
             }));
@@ -531,33 +539,40 @@ namespace
 
     void StartList(Player* master)
     {
-        std::unordered_set<uint32> accounts;
-        if (sPlayerbotAIConfig.AllowAccountBots)
-            accounts.insert(master->GetSession()->GetAccountId());
-        if (sPlayerbotAIConfig.AllowTrustedAccountBots)
-        {
-            PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_LINKS_BY_ACCOUNT);
-            stmt->SetData(0, master->GetSession()->GetAccountId());
-            if (PreparedQueryResult links = PlayerbotsDatabase.Query(stmt))
-                do
-                    accounts.insert(links->Fetch()[0].Get<uint32>());
-                while (links->NextRow());
-        }
-        std::vector<std::string> ids;
-        for (uint32 account : accounts)
-            ids.push_back(std::to_string(account));
-        uint32 const guild = sPlayerbotAIConfig.AllowGuildBots ? master->GetGuildId() : 0;
-        // Shared by every query of this list; "c" is the characters table in each of them.
-        std::string const inGuild = "c.guid IN (SELECT gm.guid FROM guild_member gm WHERE gm.guildid = " + std::to_string(guild) + ")";
-        std::string const who = "c.deleteDate IS NULL AND (" + inGuild + (ids.empty() ? "" : " OR c.account IN (" + Join(ids) + ")") + ")";
-
         auto request = std::make_shared<ListRequest>();
         request->master = master->GetGUID();
-        queries.AddCallback(CharacterDatabase.AsyncQuery("SELECT c.guid, c.name, c.account, c.race, c.class, c.gender, c.level, c.zone, CASE WHEN " + inGuild + " THEN 1 ELSE 0 END FROM characters c WHERE " + who)
-            .WithCallback([request, accounts, who](QueryResult result)
+        // Only for the From column: his own account and the linked ones.
+        std::unordered_set<uint32> own{ master->GetSession()->GetAccountId() };
+        PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_LINKS_BY_ACCOUNT);
+        stmt->SetData(0, master->GetSession()->GetAccountId());
+        if (PreparedQueryResult links = PlayerbotsDatabase.Query(stmt))
+            do
+                own.insert(links->Fetch()[0].Get<uint32>());
+            while (links->NextRow());
+        std::string const inGuild = "c.guid IN (SELECT gm.guid FROM guild_member gm WHERE gm.guildid = " + std::to_string(master->GetGuildId()) + ")";
+        std::string const noGm = master->GetSession()->GetSecurity() > SEC_PLAYER ? "" : " AND NOT EXISTS (SELECT 1 FROM account_access aa WHERE aa.id = a.id AND aa.gmlevel > 0)";
+
+        queries.AddCallback(LoginDatabase.AsyncQuery("SELECT a.id FROM account a WHERE a.username NOT LIKE 'RND%'" + noGm)
+            .WithCallback([request, own, inGuild](QueryResult result)
             {
-                ReadCharacters(request, std::move(result), accounts);
-                ReadRest(request, who);
+                std::vector<std::string> ids;
+                if (result)
+                    do
+                    {
+                        uint32 const account = result->Fetch()[0].Get<uint32>();
+                        if (!sPlayerbotAIConfig.IsInRandomAccountList(account) && !sRandomPlayerbotMgr.IsAddClassAccount(account))
+                            ids.push_back(std::to_string(account));
+                    } while (result->NextRow());
+                if (ids.empty())
+                    return FinishList(request);
+                // Shared by every query of this list; "c" is the characters table in each of them.
+                std::string const who = "c.deleteDate IS NULL AND c.account IN (" + Join(ids) + ")";
+                queries.AddCallback(CharacterDatabase.AsyncQuery("SELECT c.guid, c.name, c.account, c.race, c.class, c.gender, c.level, c.zone, CASE WHEN " + inGuild + " THEN 1 ELSE 0 END FROM characters c WHERE " + who)
+                    .WithCallback([request, own, who](QueryResult characters)
+                    {
+                        ReadCharacters(request, std::move(characters), own);
+                        ReadRest(request, who);
+                    }));
             }));
     }
 
@@ -648,6 +663,8 @@ namespace
         {
             if (!RoomForBot(master, mgr, "Could not log in", name))
                 return;
+            // The list has decided that he may have it.
+            TofuBotPermit::ScopedLogin const permit(master->GetSession()->GetAccountId(), guid);
             mgr->AddPlayerBot(guid, master->GetSession()->GetAccountId());
         }
         Pending pending;
@@ -960,7 +977,7 @@ public:
 
     void OnStartup() override
     {
-        LOG_INFO("module", "TofuBotsAdjustments: invite windows enabled (altbots of the player's account, linked accounts, and guild; class bots by faction, class, and role with a random gear tier).");
+        LOG_INFO("module", "TofuBotsAdjustments: invite windows enabled (altbots of every player account; class bots by faction, class, and role with a random gear tier).");
     }
 
     void OnUpdate(uint32 diff) override
