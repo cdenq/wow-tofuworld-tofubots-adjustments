@@ -103,7 +103,9 @@ namespace
     constexpr uint32 CAST_OFF_WAIT_MS = 30000;
     // The catch-up distance: a riding bot rides on to a master on foot until it is this close (Chris).
     constexpr float CATCH_UP_DISTANCE = 10.0f;
-    // On Flying, from how far a bot flies to a master on foot: beyond every formation slot (Wide reaches past 20 yards), or it would fly to him and walk back to its slot for ever.
+    // A druid shifts to catch up with a master on foot only when it is this much farther from him than its formation slot is.
+    constexpr float CATCH_UP_SLOT_MARGIN = 15.0f;
+    // On Flying, from how far a bot flies to a master on foot: beyond every formation slot (Wide reaches 26 yards beside a master on foot), or it would fly to him and walk back to its slot for ever.
     constexpr float FLY_TO_DISTANCE = 60.0f;
     // The stock flight-flag step treats a bot less than this far above the ground (or water) as on the ground (MovementAction::UpdateMovementState).
     constexpr float ON_GROUND_MARGIN = 1.0f;
@@ -269,6 +271,14 @@ namespace
         float const from = TofuBots::DruidForms::CatchUpDistance();
         if (from <= 0.0f || distance <= from)
             return false;
+        // A druid in or near a far formation slot has not been left behind: measured from its master alone it would shift, fly to him, walk back to its slot, and shift again.
+        if (Formation* formation = botAI->GetAiObjectContext()->GetValue<Formation*>("formation")->Get())
+        {
+            Player* master = botAI->GetMaster();
+            WorldLocation const slot = formation->GetLocation();
+            if (master && !Formation::IsNullLocation(slot) && slot.GetMapId() == master->GetMapId() && distance <= master->GetExactDist2d(slot.GetPositionX(), slot.GetPositionY()) + CATCH_UP_SLOT_MARGIN)
+                return false;
+        }
         uint32 const guid = bot->GetGUID().GetCounter();
         return !TofuBots::Toggles::IsOn(guid, "profession training") && !TofuBots::Toggles::IsOn(guid, "fishing training") && !TofuBots::Toggles::IsOn(guid, "fishing gear");
     }
