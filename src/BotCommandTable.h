@@ -43,6 +43,7 @@ namespace TofuBots::Model
         { "grind", Rest::Nothing, Kind::SetStance, "Aggressive" },
         { "formation", Rest::Needed, Kind::SetOther, "Formation" },
         { "job", Rest::Needed, Kind::SetOther, "Job" },
+        { "role", Rest::Needed, Kind::SetOther, "Role" },
         { "dailies", Rest::Nothing, Kind::SetOther, "Job: Dailies" },
         { "gathering", Rest::Needed, Kind::SetOther, "Job: Gathering" },
 
@@ -78,7 +79,8 @@ namespace TofuBots::Model
         // Orders: a target, quests, vehicles.
         { "qnpc", Rest::Nothing, Kind::TaskOrder, "Interact with Target", Task::QuestGiver, "Quest giver" },
         { "qitem", Rest::Any, Kind::OneAction, "Use Quest Item", Task::QuestItem, "Quest item" },
-        { "cast", Rest::Needed, Kind::OneAction, "Bot Cast Spells", Task::Moment, "Casting" },
+        { "cast", Rest::Needed, Kind::OneAction, "Cast", Task::Moment, "Casting" },
+        { "selfcast", Rest::Needed, Kind::OneAction, "Cast Spells", Task::Moment, "Casting" },
         { "ride", Rest::Nothing, Kind::TaskOrder, "Get On Vehicle", Task::Ride, "Getting on" },
         { "leave vehicle", Rest::Nothing, Kind::TaskOrder, "Leave Vehicle", Task::Moment, "Leaving the vehicle" },
         { "vcast", Rest::Needed, Kind::TaskOrder, "Vehicle Spell", Task::Moment },
@@ -106,7 +108,8 @@ namespace TofuBots::Model
         { "c", Rest::Any, Kind::Control, "Manage Inventory" },
         { "skills", Rest::Nothing, Kind::Control, "Check Skills" },
         { "sync hearthstone", Rest::Nothing, Kind::Control, "Sync Hearthstone" },
-        { "role", Rest::Any, Kind::Control, "Check Role" },
+        { "role", Rest::Nothing, Kind::Control, "Show Role" },
+        { "role all", Rest::Nothing, Kind::Control, "Group Roles" },
         { "formation", Rest::Nothing, Kind::Control, "Show Formation" },
         { "formation ?", Rest::Nothing, Kind::Control, "Show Formation" },
         { "gathering", Rest::Nothing, Kind::Control, "Show Gathering" },

@@ -1,10 +1,15 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): "role" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
+ * mod-tofubots-adjustments (Tofu Worldview): the role of a player's own bots (altbots, class bots, autonomous alts while grouped with him), and "role".
  *
- * "role": the bot says its role (Tank, Healer, Melee, Ranged). "role all" (Unbot's Check Role with no bot targeted, in party chat): one of his bots, the one with the lowest GUID, lists the whole party or raid by role, players and random bots included, and who is offline. The role comes from the talents (PlayerbotAI::IsTank, IsHeal, and IsRanged with bySpec), not from the strategies that are on.
+ * The setting (Unbot's Strategy Editor, BotEditor.cpp): Auto (no row) or a role, saved as the toggle "role". Auto follows the talents. A chosen role loads the class's rotation for it (BotRoleTable.h) in place of the one its talents would get; playerbots reads tank, healer, and ranged from the loaded rotation, so targets, distance, and mana follow. The class strategies "aoe", "cc", and "boost" still read the talents. BotJobs.cpp calls Apply after the jobs, every 2 s, so a stock strategy reset is undone within that time; it writes only when another role's rotation is loaded. On Auto that also takes off a rotation a saved strategy list brought back at login.
+ * A Frost or Unholy death knight on Dailies keeps the rotation of the job (JobDecides).
+ *
+ * "role": the bot says its role. "role <auto|tank|healer|melee|ranged>": sets it. "role all" (Unbot's Group Roles, in party chat): one of his bots, the one with the lowest GUID, counts the whole party or raid by role, players and random bots included, and lists the names of each and who is offline.
  *
  * No playerbots file is edited and there is no conf key: the strategy "tofu roles" is registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
+
+#include "BotRoles.h"
 
 #include "Group.h"
 #include "Log.h"
@@ -14,6 +19,7 @@
 #include "SharedDefines.h"
 
 #include "Action.h"
+#include "AiFactory.h"
 #include "ChatCommandTrigger.h"
 #include "Event.h"
 #include "NamedObjectContext.h"
@@ -34,10 +40,12 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotJobs.h"
+#include "BotToggles.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
-#include <array>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -50,16 +58,13 @@ namespace
     char const* const ACT_ROLE = "tofu role";
     char const* const PARAM_ALL = "all";
 
-    std::array<char const*, 4> const ROLES = { "Tank", "Healer", "Melee", "Ranged" };
+    char const* const TOGGLE = "role";
 
-    size_t RoleOf(Player* player)
-    {
-        if (PlayerbotAI::IsTank(player, true))
-            return 0;
-        if (PlayerbotAI::IsHeal(player, true))
-            return 1;
-        return PlayerbotAI::IsRanged(player, true) ? 3 : 2;
-    }
+    constexpr uint32 SPELL_CAT_FORM = 768;
+    constexpr uint32 AURA_THICK_HIDE = 16931;     // AiFactory's own test for a bear
+    constexpr uint32 AURA_RIGHTEOUS_FURY = 25780; // stays on a paladin that stops tanking, and draws the mobs to a healer
+
+    using TofuBots::Roles::Role;
 
     bool IsRolesBot(Player* bot, PlayerbotAI* botAI)
     {
@@ -95,25 +100,43 @@ namespace
             if (!IsRolesBot(bot, botAI) || event.getOwner() != master)
                 return false;
             Group* group = bot->GetGroup();
-            if (event.getParam() != PARAM_ALL || !group)
+            std::string const param = event.getParam();
+            if (std::optional<Role> const role = TofuBots::Roles::Named(param))
             {
-                TofuBotReport::Say(bot, ROLES[RoleOf(bot)]);
+                if (!TofuBots::Roles::Offers(bot, *role))
+                {
+                    TofuBotReport::Say(bot, std::string("Cannot play the role ") + TofuBots::Roles::Name(*role));
+                    return true;
+                }
+                TofuBots::Roles::Set(bot, *role); // BotJobs.cpp applies it within 2 s, outside the engine's own run
+            }
+            if (param != PARAM_ALL || !group)
+            {
+                TofuBotReport::Say(bot, TofuBots::Roles::Name(TofuBots::Roles::Of(bot)));
                 return true;
             }
             if (!Speaks(bot, master, group))
                 return true;
-            std::array<std::vector<std::pair<std::string, std::string>>, ROLES.size()> names;
-            std::vector<std::pair<std::string, std::string>> offline;
+            using Names = std::vector<std::pair<std::string, std::string>>;
+            std::map<Role, Names> names;
+            Names offline;
             for (Group::MemberSlot const& slot : group->GetMemberSlots())
             {
-                Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
-                if (member)
-                    names[RoleOf(member)].push_back({ member->GetName(), "" });
+                if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
+                    names[TofuBots::Roles::Of(member)].push_back({ member->GetName(), "" });
                 else
                     offline.push_back({ slot.name, "" });
             }
-            for (size_t i = 0; i < ROLES.size(); ++i)
-                Tell(std::string(ROLES[i]) + " " + std::to_string(names[i].size()), names[i]);
+            auto count = [&names](Role role, char const* one, char const* many)
+            {
+                size_t const n = names[role].size();
+                return std::to_string(n) + " " + (n == 1 ? one : many);
+            };
+            botAI->TellMaster("Group roles: " + count(Role::Tank, "tank", "tanks") + ", " + count(Role::Healer, "healer", "healers") + ", " + count(Role::Melee, "melee DPS", "melee DPS") + ", and " + count(Role::Ranged, "ranged DPS", "ranged DPS") + ".");
+            Tell("Tanks", names[Role::Tank]);
+            Tell("Healers", names[Role::Healer]);
+            Tell("Melee DPS", names[Role::Melee]);
+            Tell("Ranged DPS", names[Role::Ranged]);
             Tell("Offline", offline);
             return true;
         }
@@ -123,7 +146,7 @@ namespace
         {
             if (names.empty())
                 return;
-            for (std::string const& line : TofuBotReport::ResultLines(label, names))
+            for (std::string const& line : TofuBotReport::ResultLines(label + " (" + std::to_string(names.size()) + ")", names))
                 botAI->TellMaster(line);
         }
     };
@@ -186,6 +209,138 @@ namespace
     }
 }
 
+namespace TofuBots::Roles
+{
+    Role FromTalents(Player* player)
+    {
+        uint8 const tree = AiFactory::GetPlayerSpecTab(player);
+        switch (player->getClass())
+        {
+            case CLASS_WARRIOR: return tree == WARRIOR_TAB_PROTECTION ? Role::Tank : Role::Melee;
+            case CLASS_PALADIN: return tree == PALADIN_TAB_PROTECTION ? Role::Tank : tree == PALADIN_TAB_HOLY ? Role::Healer : Role::Melee;
+            case CLASS_PRIEST: return tree == PRIEST_TAB_SHADOW ? Role::Ranged : Role::Healer;
+            case CLASS_DEATH_KNIGHT: return tree == DEATH_KNIGHT_TAB_BLOOD ? Role::Tank : Role::Melee;
+            case CLASS_SHAMAN: return tree == SHAMAN_TAB_ELEMENTAL ? Role::Ranged : tree == SHAMAN_TAB_RESTORATION ? Role::Healer : Role::Melee;
+            case CLASS_DRUID:
+                if (tree == DRUID_TAB_BALANCE)
+                    return Role::Ranged;
+                if (tree == DRUID_TAB_RESTORATION)
+                    return Role::Healer;
+                return player->HasSpell(SPELL_CAT_FORM) && !player->HasAura(AURA_THICK_HIDE) ? Role::Melee : Role::Tank;
+            case CLASS_ROGUE: return Role::Melee;
+            default: return Role::Ranged;
+        }
+    }
+
+    Role Setting(Player* bot) { return bot ? Named(TofuBots::Toggles::GetValue(bot->GetGUID().GetCounter(), TOGGLE)).value_or(Role::Auto) : Role::Auto; }
+
+    bool JobDecides(Player* bot)
+    {
+        return bot->getClass() == CLASS_DEATH_KNIGHT && AiFactory::GetPlayerSpecTab(bot) != DEATH_KNIGHT_TAB_BLOOD && TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Dailies;
+    }
+
+    bool Offers(Player* bot, Role role)
+    {
+        if (role == Role::Auto)
+            return true;
+        return FindRotation(bot->getClass(), role, AiFactory::GetPlayerSpecTab(bot), [bot](uint32 spell) { return bot->HasSpell(spell); }) != nullptr;
+    }
+
+    Role Of(Player* player)
+    {
+        if (TofuBots::IsOwnBot(player))
+            if (Role const role = Setting(player); role != Role::Auto && !JobDecides(player) && Offers(player, role))
+                return role;
+        return FromTalents(player);
+    }
+
+    void Set(Player* bot, Role role)
+    {
+        uint32 const guid = bot->GetGUID().GetCounter();
+        if (role == Role::Auto)
+            TofuBots::Toggles::Set(guid, TOGGLE, false);
+        else
+            TofuBots::Toggles::SetValue(guid, TOGGLE, Word(role));
+    }
+
+    void Apply(Player* bot, PlayerbotAI* botAI)
+    {
+        // An autonomous alt on its own goes by its talents; one that never had a role chosen is left alone.
+        if ((!TofuBots::IsOwnBot(bot) && Setting(bot) == Role::Auto) || JobDecides(bot))
+            return;
+        uint8 const cls = bot->getClass();
+        Role const want = Of(bot);
+        Rotation const* row = FindRotation(cls, want, AiFactory::GetPlayerSpecTab(bot), [bot](uint32 spell) { return bot->HasSpell(spell); });
+        if (!row)
+            return;
+        auto inCombat = [botAI](std::string const& name) { return botAI->HasStrategy(name, BOT_STATE_COMBAT); };
+        auto outOfCombat = [botAI](std::string const& name) { return botAI->HasStrategy(name, BOT_STATE_NON_COMBAT); };
+        std::optional<Role> const loaded = LoadedRole(cls, inCombat);
+        // On Auto a rotation the table does not know stays: a raid setup, or one set by hand.
+        if (loaded == want || (!loaded && Setting(bot) == Role::Auto))
+            return;
+
+        std::vector<std::string> combat = SplitNames(row->combat);
+        std::vector<std::string> nonCombat = SplitNames(row->nonCombat);
+        std::set<std::string> governed = Governed(cls, true);
+        std::set<std::string> governedOut = Governed(cls, false);
+        if (cls != CLASS_WARLOCK)
+        {
+            governed.insert({ std::string(HEALER_SAVES_MANA), std::string(HEALER_DPS) });
+            governedOut.insert(std::string(HEALER_SAVES_MANA));
+            if (want == Role::Healer)
+            {
+                if (sPlayerbotAIConfig.AutoSaveMana)
+                {
+                    combat.emplace_back(HEALER_SAVES_MANA);
+                    nonCombat.emplace_back(HEALER_SAVES_MANA);
+                }
+                if (!sPlayerbotAIConfig.IsRestrictedHealerDPSMap(bot->GetMapId()))
+                    combat.emplace_back(HEALER_DPS);
+            }
+        }
+        if (std::string const line = ChangeLine(governed, combat, inCombat); !line.empty())
+            botAI->ChangeStrategy(line, BOT_STATE_COMBAT);
+        if (std::string const line = ChangeLine(governedOut, nonCombat, outOfCombat); !line.empty())
+            botAI->ChangeStrategy(line, BOT_STATE_NON_COMBAT);
+        if (cls == CLASS_PALADIN && want != Role::Tank)
+            bot->RemoveAurasDueToSpell(AURA_RIGHTEOUS_FURY);
+        LOG_INFO("module", "TofuBotsAdjustments: role: {} plays {} ({}).", bot->GetName(), Name(want), Setting(bot) == Role::Auto ? "Auto, from its talents" : "chosen");
+    }
+
+    char const* Name(Role role)
+    {
+        switch (role)
+        {
+            case Role::Tank: return "Tank";
+            case Role::Healer: return "Healer";
+            case Role::Melee: return "Melee DPS";
+            case Role::Ranged: return "Ranged DPS";
+            default: return "Auto";
+        }
+    }
+
+    char const* Word(Role role)
+    {
+        switch (role)
+        {
+            case Role::Tank: return "tank";
+            case Role::Healer: return "healer";
+            case Role::Melee: return "melee";
+            case Role::Ranged: return "ranged";
+            default: return "auto";
+        }
+    }
+
+    std::optional<Role> Named(std::string const& word)
+    {
+        for (Role const role : { Role::Auto, Role::Tank, Role::Healer, Role::Melee, Role::Ranged })
+            if (word == Word(role))
+                return role;
+        return std::nullopt;
+    }
+}
+
 class TofuBotRoles_WorldScript : public WorldScript
 {
 public:
@@ -206,7 +361,7 @@ public:
             RegisterIn<RogueAiObjectContext>();
             RegisterIn<ShamanAiObjectContext>();
             RegisterIn<WarlockAiObjectContext>();
-            LOG_INFO("module", "TofuBotsAdjustments: role command enabled (role for one bot, role all for the whole group, from talents).");
+            LOG_INFO("module", "TofuBotsAdjustments: roles enabled (Auto from the talents, or one chosen per bot; role for one bot, role all for the whole group).");
         }
         AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
         AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);

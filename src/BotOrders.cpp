@@ -116,10 +116,10 @@ namespace
 
     bool IsStrategyCommand(std::string const& text) { return text.rfind("nc ", 0) == 0 || text.rfind("co ", 0) == 0; }
 
-    // Commands that call an attack off: Follow, and a switch to Pacifist or Passive.
+    // Commands that call an attack off: Follow, stop, and a switch to Pacifist or Passive.
     bool EndsAttack(std::string const& text)
     {
-        if (text == FOLLOW_NAME)
+        if (text == FOLLOW_NAME || text == "stop")
             return true;
         return IsStrategyCommand(text) && (text.find("+follow") != std::string::npos || text.find("+passive") != std::string::npos || text.find("+pacifist") != std::string::npos);
     }

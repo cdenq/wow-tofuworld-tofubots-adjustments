@@ -70,8 +70,22 @@ One job per bot, saved as the toggle `job`: Normal, Dailies, or Gathering. `job 
 
 ### Role (`src/BotRoles.cpp`, no keys)
 
-- `role`: the bot says its role (Tank, Healer, Melee, or Ranged), read from its talents.
-- `role all` in party or raid chat: one of the master's bots lists the whole group by role, players included, and who is offline (`Tank 1: a.`).
+Every own bot has a role setting, saved as the toggle `role`: Auto (the default) follows its talents; Tank, Healer, Melee DPS, or Ranged DPS swaps its combat rotation. Talents and gear are never changed. `src/BotRoleTable.h` lists the rotations of each class and role; a role its class has none for is refused.
+
+- `role <auto|tank|healer|melee|ranged>` (whisper, or party chat for every own bot) sets it, and `role` says it.
+- `role all` in party or raid chat (Unbot's Group Roles): one of the master's bots counts the group's tanks, healers, melee DPS, and ranged DPS, names them, and says who is offline.
+- The job wins over the role where it brings its own rotation (a Frost or Unholy death knight on Dailies); the role starts when the job is Normal again.
+- A new invited class bot starts on Auto.
+
+### Strategy Editor (`src/BotEditor.cpp`, no keys)
+
+- `.tofuedit state`, `.tofuedit set <job|role> <word> <scope>`, and `.tofuedit reset <scope>`, on the addon command channel; the scope is a bot's name, or `class<class ID>` for the player's own bots of that class. The answer is the job and role of every own bot in the group (format at the top of the file).
+- Reset sets the job to Normal, the role to Auto, the stance to Defensive, and the movement to Follow, and deletes the strategy changes playerbots saved for the bot.
+
+### Spellbook (`src/BotSpellbook.cpp`, no keys)
+
+- `.tofuspell list <name>` sends one own bot's spellbook to Unbot's Cast Spells window: highest ranks, cooldowns, and profession skill, without recipes, mounts, companions, and languages (format at the top of the file).
+- `selfcast <spell ID>` (whisper) casts a spell that needs no target: on the bot itself, or on the ground at its feet. It is a normal cast with every stock check, and the bot says why when it cannot.
 
 ### Hearthstone (`src/BotHearthstone.cpp`, no keys)
 
@@ -110,7 +124,7 @@ What a player's own bots do by themselves can be turned off per bot: the guild b
 
 ### Stopping profession work (`src/BotTools.cpp`)
 
-- `stop` ends any task. `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`, `revive party`) and, out of combat, a cast in progress such as a craft.
+- `stop` ends any task, calls off an ordered attack, and does what the stock `reset` does: the bot drops its target, cast, and movement, and decides anew. `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`, `revive party`) and, out of combat, a cast in progress such as a craft.
 
 ### Group flights (`src/BotFlights.cpp`, keys `TofuBotsAdjustments.Flights.*`)
 
@@ -467,6 +481,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotInventory.cpp`: `.tofubag` and the sell marks; `src/BotContainers.h`, `src/BotContainers.cpp`: opening containers and using items.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
+- `src/BotJobs.h`, `src/BotJobs.cpp`: jobs; `src/BotRoles.h`, `src/BotRoles.cpp`, `src/BotRoleTable.h`: roles; `src/BotEditor.cpp`: `.tofuedit`; `src/BotSpellbook.cpp`: `.tofuspell` and `selfcast`. Tests outside the server: `tests/`.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
 - `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.h`, `src/BotTools.cpp`: what every profession job shares, tools, `buy tools`, and `stop profession`. `src/BotRideShop.cpp`: `train riding` and `buy mount`. `src/BotSkills.cpp`: `skills`.

@@ -53,6 +53,7 @@
 #include "TofuGearTiers.h"
 
 #include "BotChannel.h"
+#include "BotRoles.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -817,6 +818,7 @@ namespace
         bot->SetFullHealth();
         if (bot->getPowerType() == POWER_MANA)
             bot->SetPower(POWER_MANA, bot->GetMaxPower(POWER_MANA));
+        TofuBots::Roles::Set(bot, TofuBots::Roles::Role::Auto); // a role chosen when it was last used does not outlive the new talents
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
             botAI->ResetStrategies();
         return tier;

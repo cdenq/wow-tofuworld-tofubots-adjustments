@@ -69,6 +69,7 @@
 #include "BotLoot.h"
 #include "BotOrders.h"
 #include "BotRest.h"
+#include "BotRoles.h"
 #include "BotStances.h"
 #include "BotTools.h"
 #include "TofuBotReport.h"
@@ -985,7 +986,7 @@ namespace
         Facts facts;
         facts.alive = bot->IsAlive();
         facts.mayFight = MayFight(bot, botAI);
-        facts.healer = PlayerbotAI::IsHeal(bot, true);
+        facts.healer = TofuBots::Roles::Of(bot) == TofuBots::Roles::Role::Healer;
 
         for (HeardLine const& line : lines)
             Hear(bot, botAI, watch, line, facts, now);

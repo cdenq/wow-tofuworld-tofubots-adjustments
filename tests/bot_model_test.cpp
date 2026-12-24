@@ -272,6 +272,8 @@ namespace
         Expect(Line("eat").task == Task::Resting && Line("drink").task == Task::Resting && Line("eat").taskName == "Resting", "eat and drink are the Rest Up task");
         Expect(Line("stop").kind == Kind::End && Line("stop profession").kind == Kind::End, "stop ends what the bot does");
         Expect(Line("job dailies").kind == Kind::SetOther && Line("job").kind == Kind::Control, "job");
+        Expect(Line("role tank").kind == Kind::SetOther && Line("role").kind == Kind::Control && Line("role all").kind == Kind::Control && Line("role all").name == "Group Roles", "role");
+        Expect(Line("selfcast 57623").kind == Kind::OneAction && Line("selfcast 57623").name == "Cast Spells" && !Classify("selfcast"), "selfcast");
         {
             // Rest Up runs until it is done, a fight ends it, and nothing brings it back.
             State state;

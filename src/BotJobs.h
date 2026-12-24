@@ -42,7 +42,7 @@ namespace TofuBots::Jobs
     // The job the bot has, Normal when the saved one does not fit it now. Any thread.
     Job Of(Player* bot);
 
-    // Saves the job and applies it at once. Bot's thread.
+    // Saves the job and applies it, and the role, at once. Bot's thread, or the world thread between map updates.
     void Set(Player* bot, PlayerbotAI* botAI, Job job);
 
     Hooks const& HooksOf(Job job);

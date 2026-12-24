@@ -60,6 +60,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotController.h"
+#include "BotFight.h"
 #include "BotOrders.h"
 #include "BotRiding.h"
 #include "TofuBotReport.h"
@@ -85,7 +86,7 @@ namespace
     std::string const CMD_BUY = "buy tools";
     std::string const ACT_BUY = "tofu buy tools";
     std::string const JOB = "tofu tools job";
-    std::string const CMD_STOP_ALL = "stop"; // any task, jobs or not
+    std::string const CMD_STOP_ALL = "stop"; // any task, jobs or not, and what "reset" clears
     std::string const ACT_STOP_ALL = "tofu stop";
     std::string const CMD_STOP = "stop profession";
     std::string const ACT_STOP = "tofu stop profession";
@@ -744,6 +745,7 @@ namespace
     std::mutex workLock;
     std::unordered_map<ObjectGuid, Work> works;   // own bots with a job or on the way back
     std::unordered_set<ObjectGuid> calledAway;    // the master gave a movement command
+    std::unordered_set<ObjectGuid> unstuck;       // "stop" took a target or a cast from it
 
     std::optional<Work> GetWork(ObjectGuid guid)
     {
@@ -768,6 +770,7 @@ namespace
         std::lock_guard<std::mutex> guard(workLock);
         works.erase(guid);
         calledAway.erase(guid);
+        unstuck.erase(guid);
     }
 
     void CallAway(Player* master, Player* bot)
@@ -779,6 +782,29 @@ namespace
             return;
         std::lock_guard<std::mutex> guard(workLock);
         calledAway.insert(bot->GetGUID());
+    }
+
+    // "stop" also does what the stock "reset" does: no target, cast, movement, or wait is left, and the bot decides anew at once. On the world thread as the line is heard, like the stock command, so a bot that waits out a long delay hears the rest of "stop" right away.
+    void Unstick(Player* master, Player* bot)
+    {
+        if (!bot || bot == master || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() || bot->IsBeingTeleported())
+            return;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!IsToolsBot(bot, botAI) || botAI->GetMaster() != master)
+            return;
+        if (bot->GetVictim() || bot->IsNonMeleeSpellCast(false) || botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
+        {
+            std::lock_guard<std::mutex> guard(workLock);
+            unstuck.insert(bot->GetGUID());
+        }
+        TofuBots::Fight::StopFighting(bot, botAI);
+        botAI->Reset(true);
+    }
+
+    bool TakeUnstuck(ObjectGuid guid)
+    {
+        std::lock_guard<std::mutex> guard(workLock);
+        return unstuck.erase(guid) != 0;
     }
 
     bool TakeCalledAway(ObjectGuid guid)
@@ -979,8 +1005,9 @@ namespace
             bool const rested = TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Rest); // a silent one says nothing
             bool const jobs = StopJobs(bot, botAI, false); // not even the sell trip that "stop fishing" ends with
             bool const others = TofuBots::Controller::StopOtherTasks(bot, botAI);
+            bool const unstuck = TakeUnstuck(bot->GetGUID());
             if (!jobs && !others)
-                TofuBotReport::Say(bot, rested ? "Stopped resting" : "Nothing to stop");
+                TofuBotReport::Say(bot, rested ? "Stopped resting" : unstuck ? "Stopped" : "Nothing to stop");
             return true;
         }
     };
@@ -1570,6 +1597,8 @@ public:
     {
         if (player && receiver && TofuBots::Orders::IsMoveCommand(msg))
             CallAway(player, receiver);
+        if (player && receiver && msg == CMD_STOP_ALL)
+            Unstick(player, receiver);
         return true;
     }
 
@@ -1578,6 +1607,9 @@ public:
         if (player && group && TofuBots::Orders::IsMoveCommand(msg))
             for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
                 CallAway(player, itr->GetSource());
+        if (player && group && msg == CMD_STOP_ALL)
+            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                Unstick(player, itr->GetSource());
         return true;
     }
 };

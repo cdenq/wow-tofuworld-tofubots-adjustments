@@ -41,6 +41,8 @@ void AddSC_tofubots_jobs();
 void AddSC_tofubots_rest();
 void AddSC_tofubots_inventory();
 void AddSC_tofubots_loot();
+void AddSC_tofubots_editor();
+void AddSC_tofubots_spellbook();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -83,4 +85,6 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_rest();
     AddSC_tofubots_inventory();
     AddSC_tofubots_loot();
+    AddSC_tofubots_editor();
+    AddSC_tofubots_spellbook();
 }

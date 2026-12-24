@@ -54,9 +54,11 @@
 #include "BotController.h"
 #include "BotDruidForms.h"
 #include "BotRest.h"
+#include "BotRoles.h"
 #include "BotMountPick.h"
 #include "BotRiding.h"
 #include "BotToggles.h"
+#include "TofuBotsCommon.h"
 #include <algorithm>
 #include <mutex>
 #include <string>
@@ -201,7 +203,14 @@ namespace
     // The spec's own form: tree for Restoration, moonkin for Balance, bear for a bot running the stock "bear" strategy, else cat; 0 when that form is not known.
     uint32 SpecFormSpell(PlayerbotAI* botAI, Player* bot)
     {
-        switch (AiFactory::GetPlayerSpecTab(bot))
+        uint8 tree = AiFactory::GetPlayerSpecTab(bot);
+        // A player's bot goes by the role it plays, which may not be the one of its talents (BotRoles.h).
+        if (TofuBots::IsOwnBot(bot))
+        {
+            TofuBots::Roles::Role const role = TofuBots::Roles::Of(bot);
+            tree = role == TofuBots::Roles::Role::Healer ? DRUID_TAB_RESTORATION : role == TofuBots::Roles::Role::Ranged ? DRUID_TAB_BALANCE : DRUID_TAB_FERAL;
+        }
+        switch (tree)
         {
             case DRUID_TAB_RESTORATION:
                 return SpellIdOf(botAI, TREE_FORM);
