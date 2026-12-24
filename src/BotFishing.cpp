@@ -5,7 +5,7 @@
  * - "fish train" (Unbot's Fish; playerbots splits the whisper at its last space, so this is "fish" with the parameter "train"): fishes and trains Fishing, hands off (toggle "fishing training", value "1"). One loop per bot checks, in order: Fishing and Auto-Fishing known; a pole (TofuBots::Tools: bags, own bank, guild bank, then a vendor); below 450 the next rank (to the nearest fishing trainer within Fishing.TrainRange; short of gold, to the nearest guild vault, else it asks its master); the bags (opens unlocked loot items such as junk boxes, then sells junk and deposits when fewer than 2 slots are free); and water (where it stands, its last spot, or the nearest shore within Fishing.WaterRange). At 450 it goes on as plain fish. Anything it cannot do ends it with the reason. Skill-ups and loot wake the loop at once.
  * - "fish": the same loop without the rank steps (value "fish"). Repeating it while the loop runs changes nothing.
  * - "stop fishing" (and "stop profession"): ends the loop and puts the stored weapons back; a bot still holding a pole afterwards (no record, weapons gone, or the pole was on before) puts on its best weapons from its bags with the stock gear pick (EquipUpgradeAction). Then, with a friendly vendor or a guild bank within Fishing.ServiceRange, it walks there, sells its junk and deposits its items by mod-autonomous-altbots' multibox rules (TofuAutonomousAlt::SellJunk and DepositToGuildBank).
- * The loop is an override of the bot's stance and movement mode (Chris, 2026-12-22; BotTools.h): it changes no strategy, a movement command of the master (Follow included, also with the buff on) ends it without the sell trip, and afterwards the bot follows, or walks back to its Full Stay or Hold Ground spot.
+ * The loop is an override of the bot's stance and movement mode (Chris, 2026-12-22; BotTools.h): it changes no strategy, a movement command of the master (Follow included, also with the buff on) ends it without the sell trip, and afterwards the bot follows, or walks back to its Stay or Guard spot.
  * While it fishes it holds a fishing pole (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"; a bot already holding a pole stores "0:0", put its best weapons back) and casts mod-autofish's Auto-Fishing (900020) again whenever the buff Fishing the Day Away... (900021) ends. While that record exists, the sale and deposit (the loop's bag trips, the trip after stop fishing, and mod-autonomous-altbots' own when the player opens a vendor or guild bank) skip the put-away weapons and every other weapon, shield, or off-hand item of common quality or better (TofuAutonomousAlt::SetHeldItemCheck), and multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon.
  * Trigger "tofu fishing restore" puts the stored weapons back when the bot is in combat (the loop goes on after the fight), or when no loop runs.
  *
@@ -2072,7 +2072,18 @@ public:
         TofuAutonomousAlt::SetHeldItemCheck(IsHeldForFishing);
         if (!settings.enable)
             return;
-        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Fishing, { [](Player* bot) { return LoopOn(bot) || HasServiceJob(bot->GetGUID()); }, StopFishing, LoopTrains });
+        TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Fishing, { [](Player* bot) { return LoopOn(bot) || HasServiceJob(bot->GetGUID()); }, StopFishing, LoopTrains, [](Player* bot)
+        {
+            // It fishes where it was summoned to, not at its old spot. A trip to a trainer, vendor, or vault goes on.
+            std::optional<TrainLoop> loop = GetLoop(bot->GetGUID());
+            if (!loop)
+                return;
+            loop->haveSpot = false;
+            if (loop->phase == LoopPhase::Water)
+                loop->phase = LoopPhase::Decide;
+            loop->wake = true;
+            SetLoop(bot->GetGUID(), *loop);
+        } });
 
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();

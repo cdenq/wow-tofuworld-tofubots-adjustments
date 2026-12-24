@@ -25,6 +25,7 @@ namespace TofuBots::Tools
         Revive, // revive party (BotRevive.cpp): no profession, but the same kind of override
         Errand, // sell and restock, deposit guild bank (BotErrands.cpp), the same
         Rest,   // Rest Up (BotRest.cpp), the same
+        Loot,   // Loot Nearby (BotLoot.cpp), the same
         Count
     };
 
@@ -43,12 +44,14 @@ namespace TofuBots::Tools
         std::optional<Stopped> (*stop)(Player* bot, PlayerbotAI* botAI, bool byCommand) = nullptr;
         // What it does now is training: "stop training" ends it and "stop action" leaves it. nullptr: never. Any thread.
         bool (*training)(Player* bot) = nullptr;
+        // A summon moved the bot: the job forgets places it would walk back to. nullptr: it has none. Bot's thread.
+        void (*moved)(Player* bot) = nullptr;
     };
 
     // Called once per job on the first world tick.
     void RegisterJob(Job job, JobHooks const& hooks);
 
-    // A profession job, or the walk back to its spot after one, holds the bot: its Full Stay or Hold Ground spot waits for it. Any thread.
+    // A profession job, or the walk back to its spot after one, holds the bot: its Stay or Guard spot waits for it. Any thread.
     bool Working(Player* bot);
 
     // Ends every other profession job of the bot and says so: a new one starts. Bot's thread.
@@ -75,6 +78,9 @@ namespace TofuBots::Tools
 
     // Ends this one job without a word. Bot's thread.
     void EndQuietly(Player* bot, PlayerbotAI* botAI, Job job);
+
+    // A summon put the bot here: a job goes on, and a Stay or Guard bot returns to this spot after it, not to the old one. Any thread.
+    void HomeMoved(Player* bot, uint32 mapId, float x, float y, float z);
 
     // A tool trip runs for the bot. Any thread.
     bool Fetching(Player* bot);

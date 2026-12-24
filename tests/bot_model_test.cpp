@@ -139,6 +139,16 @@ namespace
         Expect(change && change->to == Behavior::Default && change->interrupted, "Follow interrupts a task");
         Expect(!Obey(state, Line("follow"), quiet).change, "Follow on a bot at rest changes no behavior");
 
+        // Summon moves the bot and ends nothing (Chris, 2026-12-24).
+        Obey(state, Line("fish"), quiet);
+        Expect(!Obey(state, Line("summon"), fishing).change && state.task == Task::Fishing, "Summon leaves a task alone");
+        Obey(state, Line("attack"), quiet);
+        Expect(!Obey(state, Line("summon"), quiet).change && state.behavior == Behavior::Combat && state.ordered, "Summon leaves an ordered fight alone");
+        Obey(state, Line("follow"), quiet);
+        Obey(state, Line("add all loot"), quiet);
+        Expect(state.behavior == Behavior::Specialized && state.task == Task::Looting && state.taskName == "Looting", "Loot Nearby is a task");
+        Obey(state, Line("follow"), quiet);
+
         // Passive while attacked: the task goes on.
         state = In(Behavior::Specialized, Stance::Passive);
         Expect(!Look(state, hit), "a Passive bot fishes on while attacked");

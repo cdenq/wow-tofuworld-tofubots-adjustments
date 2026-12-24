@@ -67,7 +67,7 @@ namespace TofuBots::Model
         { "trainer learn", Rest::Any, Kind::TaskOrder, "Learn from Trainer", Task::Moment, "Learning from the trainer" },
         { "sell and restock", Rest::Nothing, Kind::TaskOrder, "Sell and Restock", Task::Errand, "Selling and restocking" },
         { "deposit guild bank", Rest::Nothing, Kind::TaskOrder, "Deposit to Guild Bank", Task::Errand, "Depositing at the guild bank" },
-        { "add all loot", Rest::Nothing, Kind::TaskOrder, "Loot Nearby", Task::Moment, "Looting" },
+        { "add all loot", Rest::Nothing, Kind::TaskOrder, "Loot Nearby", Task::Looting, "Looting" },
 
         // Orders: preparing.
         { "rebuff", Rest::Nothing, Kind::TaskOrder, "Re-Buff", Task::Moment },
@@ -88,7 +88,6 @@ namespace TofuBots::Model
         { "reclaim", Rest::Nothing, Kind::WhileDead, "Revive at Corpse" },
 
         // Controls that end what the bot is doing.
-        { "summon", Rest::Nothing, Kind::End, "Summon" },
         { "stop", Rest::Nothing, Kind::End, "Stop" },
         { "stop training", Rest::Nothing, Kind::End, "Stop Training" },
         { "stop action", Rest::Nothing, Kind::End, "Stop Action" },
@@ -99,6 +98,7 @@ namespace TofuBots::Model
         { "reset botai", Rest::Nothing, Kind::End, "Reset AI" },
 
         // Controls that change no behavior.
+        { "summon", Rest::Nothing, Kind::Control, "Summon" },
         { "qsync", Rest::Nothing, Kind::Control, "Sync Quests" },
         { "qhard", Rest::Any, Kind::Control, "Wipe Quests" },
         { "qitem ?", Rest::Nothing, Kind::Control, "Choose Quest Item" },

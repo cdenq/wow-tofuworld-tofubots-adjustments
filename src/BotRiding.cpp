@@ -6,7 +6,7 @@
  *   - Gathering bots mount on their own terms (when, and that they stay mounted while the master walks), but take what the table says while he rides (WantedMounts).
  *   - Strategy "tofu follow fly", on every bot in both engines: "tofu follow fly" takes off with a flying master and lands (the stock flight-flag step, which stock runs only inside its own movement actions), and "tofu follow glide" moves a bot over a master on the ground, to a far master on foot, or down to land. The glide is a straight spline of its own, because the core's follow would path along the ground; it stands in for stock "follow", just above its relevance, so commands, loot, and errands come first.
  *   - Its multiplier turns off stock "check mount state" for the bots the table decides for, "follow" while the bot glides, and spells and form changes of a bot riding in Travel Form, Ghost Wolf, or a flight form, which would drop the form.
- *   - "set mount <auto|ground|flying|form|foot>" (Chris, 2026-12-23) stores a bot's mount setting (toggle "mount", no row for Auto, the default). A fixed setting is kept while the master walks, also on Full Stay; the bot gets off to loot, eat, drink, heal, cure, work, and fight, not only to refresh buffs, and Ground, Form, and Foot stay down beside a flying master (TofuAutonomousAlt::StaysGrounded for the stock flight step).
+ *   - "set mount <auto|ground|flying|form|foot>" (Chris, 2026-12-23) stores a bot's mount setting (toggle "mount", no row for Auto, the default). A fixed setting is kept while the master walks, also on Stay; the bot gets off to loot, eat, drink, heal, cure, work, and fight, not only to refresh buffs, and Ground, Form, and Foot stay down beside a flying master (TofuAutonomousAlt::StaysGrounded for the stock flight step).
  *   - When a fight starts, a bot leaves Ghost Wolf and flight forms (its spells do not work in them, and stock takes only mounts off); Travel and Aquatic Form: BotDruidForms.cpp.
  *
  * Keys TofuBotsAdjustments.Mount.Enable, .Log.
@@ -318,7 +318,7 @@ namespace
         return bot->GetHealthPct() < below || (bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < manaBelow);
     }
 
-    // A fixed setting that keeps the bot on the ground: never up with a flying master. On Flying, only a bot on Full Stay that is down already.
+    // A fixed setting that keeps the bot on the ground: never up with a flying master. On Flying, only a bot on Stay that is down already.
     bool Grounded(Player* bot)
     {
         Mount const mount = MountOf(bot);
@@ -361,7 +361,7 @@ namespace
         return ride;
     }
 
-    // Whether the bot may take a mount or form now (the rules of stock CheckMountStateAction::isUseful, loot in reach, and errands). A bot on Full Stay mounts only with a fixed setting.
+    // Whether the bot may take a mount or form now (the rules of stock CheckMountStateAction::isUseful, loot in reach, and errands). A bot on Stay mounts only with a fixed setting.
     bool MayMount(Player* bot, PlayerbotAI* botAI, Mount mount)
     {
         if ((mount == Mount::Auto && Stays(botAI)) || !botAI->HasStrategy("mount", BOT_STATE_NON_COMBAT) || !bot->IsOutdoors() || bot->IsNonMeleeSpellCast(false))

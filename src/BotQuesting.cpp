@@ -1660,7 +1660,7 @@ namespace
         }
     };
 
-    // qnpc errand: walks to the giver, turns in what is complete there, then accepts what the master wants, as a player at the NPC would. It is put in front of the bot's movement, not in place of it: until the bot arrives every tick counts as done, so follow (below it) cannot call the bot back between two steps, while heals, commands, and everything else above it still run; when it ends, follow, stay, or hold ground goes on by itself. Full Stay and Hold Ground are kept, and a new movement command ends it (CallAway).
+    // qnpc errand: walks to the giver, turns in what is complete there, then accepts what the master wants, as a player at the NPC would. It is put in front of the bot's movement, not in place of it: until the bot arrives every tick counts as done, so follow (below it) cannot call the bot back between two steps, while heals, commands, and everything else above it still run; when it ends, follow, stay, or hold ground goes on by itself. Stay and Guard are kept, and a new movement command ends it (CallAway).
     class TofuQNpcJobAction : public NewRpgBaseAction
     {
     public:

@@ -210,7 +210,7 @@ TofuBotsAdjustments.Mount.Enable = 0
 #     qitem [item]    take your target without attacking it, walk into range, and use the quest item on it; with no item named, the quest item that fits the target best; with nothing targeted, the creature or object within 8 yards of you that one of the bot's quest items is for (all your bots use the same one)
 #     qsync           quest sync (needs QuestTally.Enable): the bot, or in party or raid chat every bot of yours, gets each quest of your log it lacks and can take, with your progress; one report says what each got and what it still needs for the rest
 #     qhard [all]     quest wipe (needs QuestTally.Enable): the bot, or with "all" every bot of yours in your group, abandons every quest in its log and on its quest shelf
-#     qnpc            target a quest giver: the bot walks to it, turns in every quest it has complete there, then accepts there the quests you have in your log or have turned in, as a player at the NPC would (the giver's scripts run); follow goes on when it is done, Full Stay and Hold Ground are kept, and a movement command ends it; with QuestTally.Enable a summary counts the bots that got it done
+#     qnpc            target a quest giver: the bot walks to it, turns in every quest it has complete there, then accepts there the quests you have in your log or have turned in, as a player at the NPC would (the giver's scripts run); follow goes on when it is done, Stay and Guard are kept, and a movement command ends it; with QuestTally.Enable a summary counts the bots that got it done
 # Automatic: a bot driving a vehicle drives it after you (or your vehicle), and when you cast a spell from a vehicle you drive, each of your bots in another vehicle with the same spell casts it on the same target.
 # The strategy "tofu questing" is registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. Turning it off with .reload config stops every command and behavior at once.
 ################################################################################
@@ -610,12 +610,12 @@ TofuBotsAdjustments.Passive.Enable = 0
 ################################################################################
 # Movement modes
 #
-# Follow, Hold Ground, and Full Stay for a player's own bots (Unbot's Follow, Hold Ground, and Full Stay buttons). Follow: stock follow, plus a check every 2 s: a bot that cannot walk to its master (another map, or no path) stops and whispers once that it can't reach him, and follows again by itself when it can. Hold Ground (new strategy "hold ground"): stays within 10 yards of the spot where it stood when told to, moving as stock lets it inside that leash (melee, backing off, dodging, walking to heal), never fleeing, and walks back to its spot. Full Stay (the stock name "stay"): never takes a step (no dodging, backing off, reaching, or movement spells), only turns to face; Summon and the fishing and training trips still move it. Both remember the spot through fights; giving the command again or a summon takes a new one. Random bots keep stock stay and follow. Read at startup only (a restart changes it).
+# Follow, Guard, and Stay for a player's own bots (Unbot's Follow, Guard, and Stay buttons). Follow: stock follow, plus a check every 2 s: a bot that cannot walk to its master (another map, or no path) stops and whispers once that it can't reach him, and follows again by itself when it can. Guard (new strategy "hold ground"): stays within 10 yards of the spot where it stood when told to, moving as stock lets it inside that leash (melee, backing off, dodging, walking to heal), never fleeing, and walks back to its spot. Stay (the stock name "stay"): never takes a step (no dodging, backing off, reaching, or movement spells), only turns to face; Summon and the fishing and training trips still move it. Both remember the spot through fights; giving the command again or a summon takes a new one. Random bots keep stock stay and follow. Read at startup only (a restart changes it).
 ################################################################################
 
 #
 #    TofuBotsAdjustments.Stances.Enable
-#        Description: Follow reach check, Hold Ground, and Full Stay for own bots.
+#        Description: Follow reach check, Guard, and Stay for own bots.
 #        Default:     0 - (Disabled, stock follow and stay)
 #                     1 - (Enabled)
 

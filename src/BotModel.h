@@ -67,6 +67,7 @@ namespace TofuBots::Model
         Reviving,   // revive party
         Errand,     // sell and restock, deposit guild bank
         Resting,    // eat, drink, and the automatic Rest Up
+        Looting,    // add all loot, and the automatic Loot Nearby
         Moment,     // done in one go or too short to follow: leave vehicle, a vehicle spell, rebuff
         Count,
     };
@@ -109,7 +110,7 @@ namespace TofuBots::Model
         TaskEnded,      // done, or it gave up
         AttackOrder,
         TaskOrder,
-        Command,        // Follow, Stay, Hold Ground, Stop, Summon, a reset
+        Command,        // Follow, Stay, Guard, Stop, a reset
         QuietStance,    // Passive or Pacifist set during a fight
     };
 
@@ -210,8 +211,8 @@ namespace TofuBots::Model
         PickOne,       // one bot of the group is chosen for it; the others are not disturbed
         WhileDead,     // release, reclaim
         // Controls.
-        End,           // Stop, Summon, the resets: ends what the bot is doing
-        Control,       // everything else the server does, and every report and window
+        End,           // Stop, the resets: ends what the bot is doing
+        Control,       // everything else the server does (Summon too: what the bot was doing goes on where it lands), and every report and window
     };
 
     struct Command
@@ -332,7 +333,7 @@ namespace TofuBots::Model
         switch (anchor)
         {
             case Anchor::Follow: return "Follow";
-            case Anchor::HoldGround: return "Hold Ground";
+            case Anchor::HoldGround: return "Guard";
             case Anchor::Stay: return "Stay";
         }
         return "?";

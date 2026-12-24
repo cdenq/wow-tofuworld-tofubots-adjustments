@@ -10,7 +10,7 @@
  *  - A dead bot that heard the order with its group joins in when it is revived.
  * It ends when no body is left, or when the bot cannot go on (then with the reason). One report per command, once all of them are done.
  *
- * It is a profession-style job (BotTools.h) and a Specialized task of the behavior model (Task::Reviving): one job at a time, any movement command, "stop action", or another job ends it, it waits while the bot fights, and a Full Stay or Hold Ground bot walks back to its spot. Nothing here decides what interrupts it.
+ * It is a profession-style job (BotTools.h) and a Specialized task of the behavior model (Task::Reviving): one job at a time, any movement command, "stop action", or another job ends it, it waits while the bot fights, and a Stay or Guard bot walks back to its spot. Nothing here decides what interrupts it.
  *
  * Reviving without the order: with TofuBotsAdjustments.Revive.Automatic at 0 own bots no longer do it out of combat (stock trigger "party member dead" off). Druids' Rebirth in combat, soulstones, and Reincarnation are other triggers and stay. Random bots keep stock.
  */

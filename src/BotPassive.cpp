@@ -1,13 +1,13 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the Pacifist and Passive stances for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-19; reworked 2026-12-20.
  *
- * Unbot's stance buttons pick one of four stances; Defensive (no strategy) and Aggressive (stock "grind") are stock. Stance, movement mode (Follow, Hold Ground, Full Stay; BotStances.cpp), and the master's attack command are separate axes (Chris, 2026-12-20). This file adds:
+ * Unbot's stance buttons pick one of four stances; Defensive (no strategy) and Aggressive (stock "grind") are stock. Stance, movement mode (Follow, Guard, Stay; BotStances.cpp), and the master's attack command are separate axes (Chris, 2026-12-20). This file adds:
  *  - "pacifist" (new strategy, both engines): the bot never fights, not even when a mob hits it or its master. Assist, grind, pulls, every attack, and every spell on a unit it could attack are 0. It still heals, cures, buffs, eats, drinks, loots, mounts, and takes every command.
  *  - "passive" (the stock name, so random bots keep stock passive): for an own bot, it does nothing but take commands, follow or stay, and mount. On top of the pacifist rules every spell cast (heals, cures, and buffs included) and eating and drinking are 0.
  * Pacifist also stops spells that harm or hit enemies around the bot (any spell that is not positive, such as Thunder Clap, Consecration, Frost Nova, or Fan of Knives, and the attacking totems and traps).
- * Switching to either stance mid-fight stops the fight at once: a check every STOP_CHECK_MS per own bot interrupts a hostile cast or channel, turns off auto attack and Auto Shot, clears the target, and sends its pet and guardians back to follow on passive (their stance goes back to Playerbots.DefaultPetStance when the bot leaves the stance). The movement mode is untouched: on Follow the bot follows its master also while still in combat (stock "follow" is only in the non-combat engine), on Full Stay it stays, and on Hold Ground it returns to its spot.
+ * Switching to either stance mid-fight stops the fight at once: a check every STOP_CHECK_MS per own bot interrupts a hostile cast or channel, turns off auto attack and Auto Shot, clears the target, and sends its pet and guardians back to follow on passive (their stance goes back to Playerbots.DefaultPetStance when the bot leaves the stance). The movement mode is untouched: on Follow the bot follows its master also while still in combat (stock "follow" is only in the non-combat engine), on Stay it stays, and on Guard it returns to its spot.
  * The master's commands run over the stance (Chris, 2026-12-22): on an attack command the stance rests, pets included, until the order ends (BotOrders.cpp, Attacking), so the bot fights, heals, and cures as its class does, then it goes back to the stance without a word. "summon" and the Tofu "mark" and "tag" always run.
- * Follow in a fight (Chris, 2026-12-23): the master's Follow ("follow", or "nc" with "+follow") calls a bot on Defensive or Aggressive back too. A bot that fights more than RECALL_NEAR yards from him drops the fight and runs to him under the Passive rules, pets included; once there, or after RECALL_LIMIT_MS, its stance decides again, so it fights on when the group is still attacked. An attack command, Full Stay, Hold Ground, Pacifist, and Passive end the way back. Strategy "tofu recall", both engines, on every own bot. A line with an "@..." prefix calls no one back.
+ * Follow in a fight (Chris, 2026-12-23): the master's Follow ("follow", or "nc" with "+follow") calls a bot on Defensive or Aggressive back too. A bot that fights more than RECALL_NEAR yards from him drops the fight and runs to him under the Passive rules, pets included; once there, or after RECALL_LIMIT_MS, its stance decides again, so it fights on when the group is still attacked. An attack command, Stay, Guard, Pacifist, and Passive end the way back. Strategy "tofu recall", both engines, on every own bot. A line with an "@..." prefix calls no one back.
  * Random bots and selfbots keep stock passive (the stock multiplier) and never get pacifist. No playerbots file is edited: the strategy and trigger contexts are added to the ten class registries on the first world tick, which replaces the stock creator of "passive".
  */
 
@@ -72,7 +72,7 @@ namespace
     std::string const RECALL = "tofu recall"; // strategy, trigger, action, and multiplier
     std::string const RECALL_ENTRY = "+tofu recall";
     std::string const FOLLOW_ACTION = "follow";      // stock action
-    std::string const STAY_NAME = "stay";            // stock strategy (Full Stay)
+    std::string const STAY_NAME = "stay";            // stock strategy (Stay)
     std::string const HOLD_NAME = "hold ground";     // BotStances.cpp
     std::string const TOFU_MARK_PREFIX = "tofu mark"; // BotMarkTag.cpp: "tofu mark", "tofu mark tag job"
     std::string const TOFU_TAG_PREFIX = "tofu tag";   // BotMarkTag.cpp: "tofu tag"
@@ -185,7 +185,7 @@ namespace
         }
         Player* master = botAI->GetMaster();
         uint32 const age = getMSTimeDiff(recall.sinceMs, getMSTime());
-        bool const follows = botAI->HasStrategy(FOLLOW_ACTION, BOT_STATE_NON_COMBAT) && !HasEither(botAI, STAY_NAME); // follow turns Hold Ground off (BotStances.cpp)
+        bool const follows = botAI->HasStrategy(FOLLOW_ACTION, BOT_STATE_NON_COMBAT) && !HasEither(botAI, STAY_NAME); // follow turns Guard off (BotStances.cpp)
         bool const fits = bot->IsAlive() && master->IsInWorld() && master->GetMap() == bot->GetMap() && !bot->IsInFlight() && !bot->GetVehicle() && !OnStance(botAI) && !TofuBots::Orders::Attacking(bot) && bot->GetExactDist(master) > RECALL_NEAR;
         bool over = !fits || age >= (recall.running ? RECALL_LIMIT_MS : RECALL_WAIT_MS);
         if (!over && recall.running)
@@ -413,7 +413,7 @@ namespace
 
     // ---------------------------------------------------------------- following in combat
 
-    // On Follow (stock "follow" in the non-combat engine, no Full Stay or Hold Ground) the bot keeps following its master while it is still in combat; stock "follow" exists only in the non-combat engine.
+    // On Follow (stock "follow" in the non-combat engine, no Stay or Guard) the bot keeps following its master while it is still in combat; stock "follow" exists only in the non-combat engine.
     class TofuStanceFollowTrigger : public Trigger
     {
     public:

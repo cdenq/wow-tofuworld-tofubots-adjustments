@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): "harvest" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
- * The bot gathers every herb, ore node, and skinnable corpse within Harvest.Range yards of itself that it has the skill and the tool for (stock playerbots' LootObject rules: Herbalism, Mining with a pick, Skinning with a knife), nearest first. It uses stock playerbots' loot list and its "loot", "move to loot", and "open loot" actions, so gathering, looting, and storing work as for any bot. It trains nothing. It is an override of its stance and movement mode (BotTools.h): "stop profession", any movement command of the master, or another profession job ends it, and a Full Stay or Hold Ground bot walks back to its spot afterwards. Unbot calls it Gather.
+ * The bot gathers every herb, ore node, and skinnable corpse within Harvest.Range yards of itself that it has the skill and the tool for (stock playerbots' LootObject rules: Herbalism, Mining with a pick, Skinning with a knife), nearest first. It uses stock playerbots' loot list and its "move to loot" and "open loot" actions, so gathering, looting, and storing work as for any bot. It trains nothing. It is an override of its stance and movement mode (BotTools.h): "stop profession", any movement command of the master, or another profession job ends it, and a Stay or Guard bot walks back to its spot afterwards. Unbot calls it Gather.
  *
  * No playerbots file is edited: the strategy "tofu harvest" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Harvest.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */
@@ -57,6 +57,8 @@ namespace
     constexpr uint32 JOB_BASE_MS = 30 * IN_MILLISECONDS;
     constexpr uint32 JOB_PER_TARGET_MS = 20 * IN_MILLISECONDS;
     constexpr uint32 IDLE_END_MS = 3 * IN_MILLISECONDS; // nothing left to do this long: done
+
+    constexpr float LOST_MARGIN = 10.0f; // yards past Harvest.Range: a target this far away is given up
 
     struct Settings
     {
@@ -204,6 +206,13 @@ namespace
             LootObjectStack* available = AI_VALUE(LootObjectStack*, "available loot");
             if (bot->IsNonMeleeSpellCast(false) || bot->GetLootGUID() || available->IsLootPending())
                 acted = true; // gathering cast or loot window under way
+            else if (WorldObject* object = botAI->GetWorldObject(AI_VALUE(LootObject, "loot target").guid); object && bot->GetExactDist(object) > settings.range + LOST_MARGIN)
+            {
+                // A summon took the bot away from it.
+                available->Remove(object->GetGUID());
+                context->GetValue<LootObject>("loot target")->Set(LootObject());
+                acted = true;
+            }
             else if (AI_VALUE(bool, "can loot"))
                 acted = botAI->DoSpecificAction("open loot", Event(), true);
             else
@@ -211,8 +220,13 @@ namespace
                 LootObject target = AI_VALUE(LootObject, "loot target");
                 if (!target.IsEmpty() && available->CanAttemptLoot(target.guid) && target.IsLootPossible(bot))
                     acted = botAI->DoSpecificAction("move to loot", Event(), true);
-                if (!acted && AI_VALUE(bool, "has available loot"))
-                    acted = botAI->DoSpecificAction("loot", Event(), true);
+                // Not stock "loot": it refuses in a Free For All group and looks only LootDistance yards far.
+                if (!acted)
+                    if (LootObject next = available->GetLoot(settings.range); !next.IsEmpty())
+                    {
+                        context->GetValue<LootObject>("loot target")->Set(next);
+                        acted = true;
+                    }
             }
 
             if (acted)

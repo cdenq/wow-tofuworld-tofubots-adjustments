@@ -15,6 +15,7 @@
  *   - Tasks: a fight ends the task, with one report; a task the model has ended and today's code still runs is stopped after LEFTOVER_MS.
  *   - Stance: kept by the controller and written to the strategies "passive", "pacifist", and "grind" when they differ, so a stock strategy reset does not lose it. It starts at Defensive.
  *   - Automatic Rest Up: sent in Default, within STANCE_RANGE of the master on Follow, not on Passive.
+ *   - Automatic Loot Nearby (BotLoot.cpp): sent in Default, not on Passive. The stock loot actions never run.
  *   - In a vehicle the stock tactics decide.
  *   - A job that fights by itself (Gathering) has no gate but the meals, and no Engage.
  *
@@ -65,6 +66,7 @@
 #include "BotCommandTable.h"
 #include "BotFight.h"
 #include "BotJobs.h"
+#include "BotLoot.h"
 #include "BotOrders.h"
 #include "BotRest.h"
 #include "BotStances.h"
@@ -539,7 +541,7 @@ namespace
         bool const fight = change.cause == Cause::Attacked || change.cause == Cause::GroupAttacked || change.cause == Cause::AttackOrder;
         if (before != Task::None && watch.state.task != before && hooks.stop && (fight || change.cause == Cause::Died) && Runs(bot, before))
         {
-            bool const silent = before == Task::Resting && TofuBots::Rest::Silent(bot);
+            bool const silent = (before == Task::Resting && TofuBots::Rest::Silent(bot)) || (before == Task::Looting && TofuBots::Loot::Silent(bot));
             hooks.stop(bot, botAI);
             watch.leftover[static_cast<size_t>(before)] = false;
             if (fight && !silent && before != Task::QuestGiver) // the errand has a report of its own
@@ -628,6 +630,27 @@ namespace
             Changed(bot, watch, Task::None, *obeyed.change, "automatic Rest Up");
     }
 
+    // The automatic behavior Loot Nearby: the same order, given silently, for corpses and needed quest objects.
+    void LootIfAny(Player* bot, PlayerbotAI* botAI, Watch& watch, uint32 now)
+    {
+        State& state = watch.state;
+        if (state.behavior != Behavior::Default || state.stance == Stance::Passive || bot->duel || TofuBots::Fight::Recalling(bot) || TofuBots::Tools::Working(bot))
+            return;
+        if (!TofuBots::AutoBehaviors::LootsByItself(bot) || !TofuBots::Loot::StartSilently(bot, botAI))
+            return;
+        Command command;
+        command.kind = Kind::TaskOrder;
+        command.name = "Loot Nearby";
+        command.task = Task::Looting;
+        command.taskName = TaskText(Task::Looting);
+        Obeyed const obeyed = Obey(state, command, Facts());
+        watch.taskMs = now;
+        watch.taskSeen = true;
+        watch.leftover[static_cast<size_t>(Task::Looting)] = false;
+        if (obeyed.change)
+            Changed(bot, watch, Task::None, *obeyed.change, "automatic Loot Nearby");
+    }
+
     // 0 for an action the model does not allow the bot now, else 1.
     float Gate(Player* bot, PlayerbotAI* botAI, Action* action)
     {
@@ -639,6 +662,9 @@ namespace
         std::string const name = action->getName();
         if (name == "eat" || name == "drink")
             return TofuAutonomousAlt::IsHardcore(bot) && bot->GetHealthPct() < TofuAutonomousAlt::GetSettings().hardcoreRestHealthPct ? 1.0f : 0.0f;
+        // Looting is a task of its own (BotLoot.cpp), by order or by the switch.
+        if (name == "loot" || name == "move to loot" || name == "open loot" || name == "add all loot" || name == "add gathering loot")
+            return 0.0f;
         // In a vehicle the stock tactics decide, seats that do not let the bot itself fight included.
         if (bot->duel || bot->GetVehicle() || TofuBots::Orders::Attacking(bot) || TofuBots::Fight::IsCommand(action) || JobOf(bot).ownFight)
             return 1.0f;
@@ -1033,9 +1059,15 @@ namespace
             return;
         }
         EndLeftovers(bot, botAI, watch, now);
-        // On a stance that answers no attack the task goes on in a fight, but nobody eats in one, and the job would hold the bot where it stands.
+        // On a stance that answers no attack the task goes on in a fight, but nobody eats or loots in one, and the job would hold the bot where it stands.
         if (bot->IsInCombat() && TofuBots::Rest::Resting(bot))
             TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Rest);
+        if (bot->IsInCombat() && TofuBots::Loot::Looting(bot))
+        {
+            if (!TofuBots::Loot::Silent(bot))
+                TofuBotReport::Say(bot, "Looting interrupted, attacked");
+            TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Loot);
+        }
         if (bot->duel || JobOf(bot).ownFight)
         {
             RestIfLow(bot, botAI, watch, now);
@@ -1046,6 +1078,7 @@ namespace
         else
             StayOutOfFights(bot, botAI, watch);
         RestIfLow(bot, botAI, watch, now);
+        LootIfAny(bot, botAI, watch, now);
     }
 
     // ---------------------------------------------------------------- notes from other threads

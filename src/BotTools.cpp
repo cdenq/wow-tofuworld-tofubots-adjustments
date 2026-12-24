@@ -1,8 +1,8 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the shared part of the profession jobs of a player's own bots (altbots, class bots, autonomous alts while grouped with him), and "buy tools", "stop profession", "stop training", and "stop action". Interface: BotTools.h.
  *
- * Profession jobs as overrides (Chris, 2026-12-22): train <profession> (BotProfessions.cpp), fish (BotFishing.cpp), harvest (BotHarvest.cpp), train riding and buy mount (BotRideShop.cpp), and the tool trip below register here. While one runs, the multiplier "tofu profession work" keeps the bot from following, staying, or going back to its spot, and, out of combat, from starting or joining fights, casting, eating, or looting on its own; its strategies are not touched, so when the job ends its own stance and movement mode go on by themselves. A bot attacked itself defends as usual, and the master's attack commands run. A Full Stay or Hold Ground bot walks back to where it stood when the job began ("tofu work return"); that spot is in memory, so after a relog it is where the bot logged in. One job runs at a time: a new one ends the others.
- * Ending one: "stop profession" (every job), "stop training" (train <profession>, fish train, train riding; Unbot's Stop Training), "stop action" (the rest: fish, harvest, buy tools, and out of combat a cast in progress such as a craft; Unbot's Stop Action), or any movement command of the master (summon, follow, stay, hold ground: TofuBots::Orders::IsMoveCommand), noted in the chat hooks and acted on by the bot's own update, also in combat. After a movement command it does not walk back.
+ * Profession jobs as overrides (Chris, 2026-12-22): train <profession> (BotProfessions.cpp), fish (BotFishing.cpp), harvest (BotHarvest.cpp), train riding and buy mount (BotRideShop.cpp), and the tool trip below register here. While one runs, the multiplier "tofu profession work" keeps the bot from following, staying, or going back to its spot, and, out of combat, from starting or joining fights, casting, eating, or looting on its own; its strategies are not touched, so when the job ends its own stance and movement mode go on by themselves. A bot attacked itself defends as usual, and the master's attack commands run. A Stay or Guard bot walks back to where it stood when the job began ("tofu work return"); that spot is in memory, so after a relog it is where the bot logged in. One job runs at a time: a new one ends the others.
+ * Ending one: "stop profession" (every job), "stop training" (train <profession>, fish train, train riding; Unbot's Stop Training), "stop action" (the rest: fish, harvest, buy tools, and out of combat a cast in progress such as a craft; Unbot's Stop Action), or any movement command of the master (follow, stay, hold ground: TofuBots::Orders::IsMoveCommand; not summon, after which the job goes on), noted in the chat hooks and acted on by the bot's own update, also in combat. After a movement command it does not walk back.
  *
  * Tools: for one skill, or for "buy tools" the gathering tools (skinning knife, mining pick, fishing pole, each for a skill it has). Order: bags and equipped (the core's totem category test where the tool has one, so a Gnomish Army Knife counts); its own bank, taken directly, no banker needed; the guild bank, every tab its rank may take from, at the nearest guild vault; then vendors: the nearest on its map that sells one for gold with unlimited stock and is not hostile, and on to the next for the rest. Gold it lacks for the vendor comes from the guild bank when it may take it. Enchanting and Engineering also take a rod or an engineer's tool from the banks when there is one; the training plan makes them otherwise.
  *
@@ -93,7 +93,7 @@ namespace
     std::string const ACT_STOP_TRAINING = "tofu stop training";
     std::string const CMD_STOP_ACTION = "stop action";
     std::string const ACT_STOP_ACTION = "tofu stop action";
-    std::string const RETURN = "tofu work return"; // back to its Full Stay or Hold Ground spot after a job
+    std::string const RETURN = "tofu work return"; // back to its Stay or Guard spot after a job
     std::string const MULTIPLIER_NAME = "tofu profession work";
 
     // The master's attack commands: they run while a job is on.
@@ -731,7 +731,7 @@ namespace
     {
         bool running = false;
         bool returning = false; // walking back to home
-        bool hasHome = false;   // it held a spot (Full Stay or Hold Ground) when the job began
+        bool hasHome = false;   // it held a spot (Stay or Guard) when the job began
         uint32 mapId = 0;
         float x = 0.0f;
         float y = 0.0f;
@@ -835,7 +835,7 @@ namespace
         return any;
     }
 
-    // Full Stay or Hold Ground, read from the non-combat engine as BotStances.cpp does.
+    // Stay or Guard, read from the non-combat engine as BotStances.cpp does.
     bool HoldsSpot(PlayerbotAI* botAI)
     {
         if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
@@ -1450,6 +1450,21 @@ void TofuBots::Tools::EndQuietly(Player* bot, PlayerbotAI* botAI, Job job)
         hook.stop(bot, botAI, false);
     if (TripForJob(bot))
         DropTrip(bot);
+}
+
+void TofuBots::Tools::HomeMoved(Player* bot, uint32 mapId, float x, float y, float z)
+{
+    for (JobHooks const& hook : hooks)
+        if (hook.moved)
+            hook.moved(bot);
+    std::lock_guard<std::mutex> guard(workLock);
+    auto itr = works.find(bot->GetGUID());
+    if (itr == works.end())
+        return;
+    itr->second.mapId = mapId;
+    itr->second.x = x;
+    itr->second.y = y;
+    itr->second.z = z;
 }
 
 bool TofuBots::Tools::Fetching(Player* bot)
