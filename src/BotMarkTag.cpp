@@ -653,12 +653,12 @@ public:
             {
                 Job job;
                 return PeekJob(bot, job) && job.kind == Kind::Mark;
-            });
+            }, [](Player* bot, PlayerbotAI* /*botAI*/) { DropJob(bot); });
             TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Tag, [](Player* bot)
             {
                 Job job;
                 return PeekJob(bot, job) && job.kind == Kind::Tag;
-            });
+            }, [](Player* bot, PlayerbotAI* /*botAI*/) { DropJob(bot); });
             LOG_INFO("module", "TofuBotsAdjustments: mark and tag commands enabled (the group's best Hunter's Mark, or one spell that pulls without damage, on the master's target).");
         }
         AppendStrategy(sPlayerbotAIConfig.CombatStrategies);

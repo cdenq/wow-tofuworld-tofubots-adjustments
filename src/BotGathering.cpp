@@ -72,7 +72,8 @@
 
 #include "BotFollowCommon.h"
 #include "BotRiding.h"
-#include "BotToggles.h"
+#include "BotController.h"
+#include "BotJobs.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
@@ -96,11 +97,9 @@ namespace
     // ---------------------------------------------------------------- names
 
     std::string const COMMAND = "gathering";                      // whisper command (trigger name)
-    std::string const TOGGLE_STRATEGY = "tofu gathering toggle";  // every player-owned bot: the command and the re-apply check
+    std::string const TOGGLE_STRATEGY = "tofu gathering toggle";  // every player-owned bot: the command
     std::string const TOGGLE_ENTRY = "+" + TOGGLE_STRATEGY;
     std::string const ACT_COMMAND = "tofu gathering command";
-    std::string const SYNC = "tofu gathering sync";               // trigger and action
-    std::string const DAILIES_TOGGLE = "dailies";                 // BotDailies.cpp's toggle
 
     std::string const T_MOUNT = "tofu gathering mount";
     std::string const T_AURA = "tofu gathering aura";
@@ -119,7 +118,6 @@ namespace
     std::string const MULTIPLIER_DEFENSIVE = "tofu gathering defensive";
     std::string const MULTIPLIER_AGGRESSIVE = "tofu gathering aggressive";
 
-    constexpr uint32 SYNC_INTERVAL_MS = 2000;
     constexpr uint32 MOUNT_CHECK_INTERVAL_MS = 1000;
     constexpr uint32 CANDIDATE_CACHE_MS = 500;        // how long a candidate search result is reused (the pull trigger and action both ask every tick)
     constexpr uint32 PENDING_TAG_MS = 3000;           // a tag that has not put the mob in combat by then failed
@@ -149,8 +147,8 @@ namespace
         float leashMargin = 5.0f;
         uint32 maxPull = 6;
         float stopPullHealthPct = 55.0f;
-        float startPullHealthPct = 70.0f;
-        float startPullManaPct = 30.0f;
+        float startPullHealthPct = 50.0f;
+        float startPullManaPct = 50.0f;
         uint32 maxLevelAbove = 2;
     };
 
@@ -164,8 +162,8 @@ namespace
         s.leashMargin = std::max(0.0f, sConfigMgr->GetOption<float>("TofuBotsAdjustments.Gathering.LeashMargin", 5.0f));
         s.maxPull = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("TofuBotsAdjustments.Gathering.MaxPull", 6));
         s.stopPullHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Gathering.StopPullHealthPct", 55.0f);
-        s.startPullHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Gathering.StartPullHealthPct", 70.0f);
-        s.startPullManaPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Gathering.StartPullManaPct", 30.0f);
+        s.startPullHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Gathering.StartPullHealthPct", 50.0f);
+        s.startPullManaPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Gathering.StartPullManaPct", 50.0f);
         s.maxLevelAbove = sConfigMgr->GetOption<uint32>("TofuBotsAdjustments.Gathering.MaxLevelAbove", 2);
         settings = s;
     }
@@ -186,14 +184,11 @@ namespace
 
     Mode ModeFor(Player* bot)
     {
-        if (!settings.enable || !IsGatheringBot(bot))
+        if (TofuBots::Jobs::Of(bot) != TofuBots::Jobs::Job::Gathering)
             return Mode::Off;
-        uint32 const guid = bot->GetGUID().GetCounter();
-        if (TofuBots::Toggles::IsOn(guid, AGGRESSIVE))
-            return Mode::Aggressive;
-        if (TofuBots::Toggles::IsOn(guid, DEFENSIVE))
-            return Mode::Defensive;
-        return Mode::Off;
+        // The stance picks the half: Aggressive and Furious both keep the stock "grind" strategy on (BotController.cpp).
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        return botAI && botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT) ? Mode::Aggressive : Mode::Defensive;
     }
 
     // Adds a strategy to both engines when want, removes it from both otherwise. With dryRun nothing changes. Returns true when something does (or would).
@@ -443,7 +438,8 @@ namespace
 
     bool ReadyToPull(Player* bot)
     {
-        return bot->GetHealthPct() >= settings.startPullHealthPct && (bot->GetMaxPower(POWER_MANA) == 0 || bot->GetPowerPct(POWER_MANA) >= settings.startPullManaPct);
+        // Above, not at: at the automatic threshold of Rest Up (BotRest.cpp, also 50%) the bot rests first.
+        return bot->GetHealthPct() > settings.startPullHealthPct && (bot->GetMaxPower(POWER_MANA) == 0 || bot->GetPowerPct(POWER_MANA) > settings.startPullManaPct);
     }
 
     // True when a mob on the bot is outside its leash limit and its leash extension (and taunt) is about to run out.
@@ -718,8 +714,6 @@ namespace
         Predicate predicate;
     };
 
-    bool SyncNeeded(Player* bot, PlayerbotAI* botAI) { return ApplyGathering(bot, botAI, true); }
-
     bool MountActive(Player* bot, PlayerbotAI* botAI)
     {
         Mode const mode = ModeFor(bot);
@@ -939,7 +933,6 @@ namespace
                 return true;
             }
 
-            uint32 const guid = bot->GetGUID().GetCounter();
             std::string const param = event.getParam();
             if (param.empty())
             {
@@ -950,8 +943,8 @@ namespace
 
             if (param == "off")
             {
-                TofuBots::Gathering::TurnOff(guid);
-                ApplyGathering(bot, botAI, false);
+                if (TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Gathering)
+                    TofuBots::Jobs::Set(bot, botAI, TofuBots::Jobs::Job::Normal);
                 botAI->TellMaster("Gathering off.");
                 return true;
             }
@@ -962,25 +955,15 @@ namespace
                 return true;
             }
 
-            bool const dailiesWasOn = TofuBots::Toggles::IsOn(guid, DAILIES_TOGGLE);
+            // The job, and the stance that picks its half.
+            bool const dailiesWasOn = TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Dailies;
             bool const aggressive = param == "aggressive";
             std::string const& chosen = aggressive ? AGGRESSIVE : DEFENSIVE;
-            TofuBots::Toggles::Set(guid, aggressive ? DEFENSIVE : AGGRESSIVE, false);
-            TofuBots::Toggles::Set(guid, chosen, true);
-            if (dailiesWasOn)
-                TofuBots::Toggles::Set(guid, DAILIES_TOGGLE, false);
-            ApplyGathering(bot, botAI, false);
+            TofuBots::Controller::SetStance(bot, botAI, aggressive ? TofuBots::Model::Stance::Aggressive : TofuBots::Model::Stance::Defensive);
+            TofuBots::Jobs::Set(bot, botAI, TofuBots::Jobs::Job::Gathering);
             TofuBotReport::Say(bot, "Gathering on", chosen + (dailiesWasOn ? ", dailies off" : ""));
             return true;
         }
-    };
-
-    class TofuGatheringSyncAction : public Action
-    {
-    public:
-        TofuGatheringSyncAction(PlayerbotAI* botAI) : Action(botAI, SYNC) {}
-
-        bool Execute(Event /*event*/) override { return ApplyGathering(bot, botAI, false); }
     };
 
     // ---------------------------------------------------------------- multiplier
@@ -1092,7 +1075,7 @@ namespace
         }
     };
 
-    // On every player-owned bot of every class, in both engines: the whisper command and the 2-second re-apply.
+    // On every player-owned bot of every class, in both engines: the whisper command.
     class TofuGatheringToggleStrategy : public Strategy
     {
     public:
@@ -1103,7 +1086,6 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(COMMAND, { NextAction(ACT_COMMAND, ACTION_PASSTHROUGH) }));
-            triggers.push_back(new TriggerNode(SYNC, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
         }
     };
 
@@ -1124,7 +1106,6 @@ namespace
         ToggleTriggerContext()
         {
             creators[COMMAND] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, COMMAND); };
-            creators[SYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new GatheringTrigger(botAI, SYNC, SyncNeeded, SYNC_INTERVAL_MS); };
         }
     };
 
@@ -1134,7 +1115,6 @@ namespace
         ToggleActionContext()
         {
             creators[ACT_COMMAND] = [](PlayerbotAI* botAI) -> Action* { return new TofuGatheringCommandAction(botAI); };
-            creators[SYNC] = [](PlayerbotAI* botAI) -> Action* { return new TofuGatheringSyncAction(botAI); };
         }
     };
 
@@ -1196,15 +1176,6 @@ namespace
     }
 }
 
-namespace TofuBots::Gathering
-{
-    void TurnOff(uint32 guidLow)
-    {
-        TofuBots::Toggles::Set(guidLow, DEFENSIVE, false);
-        TofuBots::Toggles::Set(guidLow, AGGRESSIVE, false);
-    }
-}
-
 class TofuBotGathering_WorldScript : public WorldScript
 {
 public:
@@ -1242,6 +1213,7 @@ public:
         RegisterToggleIn<ShamanAiObjectContext>();
         RegisterToggleIn<WarlockAiObjectContext>();
 
+        TofuBots::Jobs::Register(TofuBots::Jobs::Job::Gathering, { [](Player* bot) { return settings.enable && IsGatheringBot(bot); }, [](Player* bot, PlayerbotAI* botAI) { ApplyGathering(bot, botAI, false); }, nullptr, true });
         PaladinAiObjectContext::sharedStrategyContexts.Add(new GatheringStrategyContext());
         PaladinAiObjectContext::sharedTriggerContexts.Add(new GatheringTriggerContext());
         PaladinAiObjectContext::sharedActionContexts.Add(new GatheringActionContext());

@@ -1,13 +1,22 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the controller in log-only mode (Chris, 2026-12-22): for each bot of a player it works out which behavior the model (BotModel.h) would have it in and writes that to Server.log, with the cause of every change, what each command of the master would do (BotCommandTable.h), and where today's code does something else. It changes nothing on any bot.
+ * mod-tofubots-adjustments (Tofu Worldview): the controller (Chris, 2026-12-22, live since 2026-12-24): for each bot of a player it works out which behavior the model (BotModel.h) has it in, from the world and the master's commands (BotCommandTable.h), writes every change with its cause to Server.log, and at mode 2 makes the bot follow it.
  *
- * Who: altbots, class bots, and autonomous alts while grouped with their player, each by its own key (TofuBotsAdjustments.Controller.AltBots, .ClassBots, .AutonomousAlts: 0 off, 1 log only; reloads). Not in battlegrounds and arenas.
+ * Who: altbots, class bots, and autonomous alts while grouped with their player, each by its own key (TofuBotsAdjustments.Controller.AltBots, .ClassBots, .AutonomousAlts: 0 off, 1 log only, 2 live; reloads). Not in battlegrounds and arenas. At 0 and 1 the bots fight and eat as before.
  *
  * Every CHECK_MS on the bot's own update (Tick): the master's lines heard since the last check are read through the table and obeyed, then the world is read into Facts and looked at.
- *   - Settings: the stance and the anchor are read from the strategies today's buttons set, so the log follows them. "set stance <name>" (the only way to Reactive and Furious yet) changes the stance in the log alone, until the next stance or Follow, Stay, or "grind" command.
  *   - Attacked (Reactive): an enemy's damage above 0 (UnitScript::OnDamage, after absorbs), or an aura of an enemy that stuns, roots, or causes aggro (SpellInfo::HasInitialAggro; Hunter's Mark does not), on the bot or its pet. It counts until that enemy is dead, gone, or out of the fight.
  *   - The group is attacked (Defensive): something the bot may attack is on, or has as a threat, the bot, a group member within STANCE_RANGE of it, or one of their pets. Once in the fight the range is FIGHT_RANGE. Enemy players are on no threat list, so who is attacking counts too.
- *   - Targets of their own (Aggressive, Furious): within STANCE_RANGE, in line of sight, inside the leash, attackable; never a creature of a faction players have a reputation with (town guards, whatever the standing), a critter, or a training dummy. Raid icons mean nothing.
+ *   - Targets of their own (Aggressive, Furious): within STANCE_RANGE, in line of sight, inside the leash, attackable; never a creature of a faction players have a reputation with (town guards, whatever the standing), a critter, or a training dummy. A job can name its own instead (BotJobs.h): Dailies only ever goes for quest mobs. Raid icons mean nothing.
+ *   - No fight in the air, more than FOLLOW_LEASH from the master on Follow, or on the way back to him (Fight::Recalling).
+ *
+ * Live, on top:
+ *   - Gate (multiplier "tofu controller", both engines): outside Combat nothing that starts a fight runs, whatever stock strategy asks for it; in Combat the stock class strategies fight. Stock "eat" and "drink" never run (BotRest.cpp), but for a Hardcore alt below its rest threshold.
+ *   - Entering Combat: stock picks among the group's attackers; what it does not pick itself (a target of Aggressive or Furious, Reactive's attacker, an enemy player) the controller attacks (Engage). Leaving it: the bot drops a target that is still alive.
+ *   - Tasks: a fight ends the task, with one report; a task the model has ended and today's code still runs is stopped after LEFTOVER_MS.
+ *   - Stance: kept by the controller and written to the strategies "passive", "pacifist", and "grind" when they differ, so a stock strategy reset does not lose it. It starts at Defensive.
+ *   - Automatic Rest Up: sent in Default, within STANCE_RANGE of the master on Follow, not on Passive.
+ *   - In a vehicle the stock tactics decide.
+ *   - A job that fights by itself (Gathering) has no gate but the meals, and no Engage.
  *
  * Threads: hooks and chat run on other threads than the bot, so they only leave notes in its Inbox. Everything else in Watch is touched by the bot's own update alone.
  */
@@ -31,15 +40,36 @@
 #include "Timer.h"
 #include "Unit.h"
 
+#include "Action.h"
 #include "AiObjectContext.h"
+#include "AttackAction.h"
+#include "AttackersValue.h"
 #include "ChatFilter.h"
+#include "DKAiObjectContext.h"
+#include "DruidAiObjectContext.h"
+#include "GenericSpellActions.h"
+#include "HunterAiObjectContext.h"
+#include "MageAiObjectContext.h"
+#include "Multiplier.h"
+#include "PaladinAiObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PriestAiObjectContext.h"
+#include "RogueAiObjectContext.h"
+#include "ShamanAiObjectContext.h"
+#include "WarlockAiObjectContext.h"
+#include "WarriorAiObjectContext.h"
 
+#include "BotAutoBehaviors.h"
 #include "BotCommandTable.h"
+#include "BotFight.h"
+#include "BotJobs.h"
+#include "BotOrders.h"
+#include "BotRest.h"
 #include "BotStances.h"
-#include "BotToggles.h"
+#include "BotTools.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -68,6 +98,15 @@ namespace
     constexpr uint32 TARGET_GONE_MS = 3000;       // an ordered target may be out of reach this long
     constexpr uint32 DIFFERS_MS = 3000;           // today's code must differ this long before it is logged
     constexpr size_t MAX_NOTES = 32;
+    constexpr uint32 LIVE = 2;
+    constexpr uint32 ENGAGE_WAIT_MS = 1500;       // stock picks among the group's attackers first
+    constexpr uint32 ENGAGE_AGAIN_MS = 1000;
+    constexpr uint32 LEFTOVER_MS = 3000;
+    constexpr uint32 REST_AGAIN_MS = 3000;        // from the start of one automatic rest to the next
+
+    std::string const STRATEGY_NAME = "tofu controller"; // strategy and multiplier
+    std::string const STRATEGY_ENTRY = "+" + STRATEGY_NAME;
+    std::string const ENGAGE = "tofu controller engage";
 
     struct Settings
     {
@@ -95,22 +134,22 @@ namespace
 
     bool AnyOn() { return altBotsMode || classBotsMode || autonomousAltsMode; }
 
-    // The one test of whether the controller has a bot.
-    bool Has(Player* bot, PlayerbotAI* botAI)
+    // The one test of whether the controller has a bot: its mode, 0 when it does not.
+    uint32 ModeOf(Player* bot, PlayerbotAI* botAI)
     {
         Player* master = botAI->GetMaster();
         if (!master || master == bot || !TofuBots::IsClientPlayer(master))
-            return false;
+            return 0;
         switch (TofuBots::GetBotType(bot))
         {
             case TofuBots::BotType::AltBot:
-                return altBotsMode != 0;
+                return altBotsMode;
             case TofuBots::BotType::AddclassBot:
-                return classBotsMode != 0;
+                return classBotsMode;
             case TofuBots::BotType::AutonomousAlt:
-                return autonomousAltsMode != 0 && TofuBots::IsOwnBot(bot);
+                return TofuBots::IsOwnBot(bot) ? autonomousAltsMode.load() : 0;
             default:
-                return false;
+                return 0;
         }
     }
 
@@ -139,6 +178,7 @@ namespace
     struct Watch
     {
         Inbox inbox;
+        std::atomic<bool> live{ false };       // read by other threads
 
         // The bot's own thread only from here on.
         uint32 checkMs = 0;
@@ -155,6 +195,12 @@ namespace
         bool hostileFound = false;
         bool neutralFound = false;
         std::string enemy;                     // who the last answer was about, for the log
+        ObjectGuid enemyGuid;                  // and for Engage
+        Stance want = Stance::Defensive;       // live: the stance the bot is kept on
+        uint32 noTargetMs = 0;                 // live, in Combat: without a target since then
+        uint32 engageMs = 0;
+        uint32 leftoverMs = 0;                 // live: the last change of behavior
+        uint32 restMs = 0;                     // live: the last automatic rest began
         uint32 differsMs = 0;
         bool differsTold = false;
         bool paused = false;                   // in a battleground or arena
@@ -188,11 +234,18 @@ namespace
         watching = !watches.empty();
     }
 
-    std::array<bool (*)(Player*), static_cast<size_t>(Task::Count)> taskRunning{}; // set on the first world tick, before any bot is in the world
+    struct TaskHooks
+    {
+        bool (*running)(Player*) = nullptr;
+        TofuBots::Controller::StopTask stop = nullptr;
+        bool job = false;
+    };
+
+    std::array<TaskHooks, static_cast<size_t>(Task::Count)> taskHooks{}; // set on the first world tick, before any bot is in the world
 
     bool Runs(Player* bot, Task task)
     {
-        auto const running = taskRunning[static_cast<size_t>(task)];
+        auto const running = taskHooks[static_cast<size_t>(task)].running;
         return running && running(bot);
     }
 
@@ -221,15 +274,20 @@ namespace
         return botAI->HasStrategy("hold ground", BOT_STATE_NON_COMBAT) && !botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) ? Anchor::HoldGround : Anchor::Follow;
     }
 
-    bool MayFight(Player* bot, PlayerbotAI* botAI) { return !bot->GetVehicle() || botAI->IsInVehicle(false, false, true); }
+    // Not from a seat that does not let it, and not in the air: it would fall to get at the enemy.
+    bool MayFight(Player* bot, PlayerbotAI* botAI)
+    {
+        if (bot->IsInFlight() || (!bot->GetVehicle() && bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING)))
+            return false;
+        return !bot->GetVehicle() || botAI->IsInVehicle(false, false, true);
+    }
 
-    // Alive, here, attackable, and not running home.
+    // Alive, here, attackable, not running home, and nothing stock refuses as a target (immune to all damage, claimed by a stranger, an unflagged player).
     bool CanFight(Player* bot, Unit* enemy)
     {
         if (!enemy || !enemy->IsInWorld() || !enemy->IsAlive() || !enemy->IsInMap(bot) || !bot->IsValidAttackTarget(enemy))
             return false;
-        Creature const* creature = enemy->ToCreature();
-        return !creature || !creature->IsInEvadeMode();
+        return AttackersValue::IsPossibleTarget(enemy, bot);
     }
 
     // Something the bot may attack that is on this unit, or has it on its threat list; nullptr when nothing is.
@@ -303,39 +361,57 @@ namespace
         return false;
     }
 
-    // Dailies and Gathering bots go for their own targets (quest mobs, skinnable mobs) until those jobs are in the model.
-    bool PicksItsOwn(Player* bot)
+    TofuBots::Jobs::Hooks const& JobOf(Player* bot) { return TofuBots::Jobs::HooksOf(TofuBots::Jobs::Of(bot)); }
+
+    void NoteEnemy(Watch& watch, Unit* enemy)
     {
-        uint32 const guid = bot->GetGUID().GetCounter();
-        return TofuBots::Toggles::IsOn(guid, "dailies") || TofuBots::Toggles::IsOn(guid, "gathering aggressive") || TofuBots::Toggles::IsOn(guid, "gathering defensive");
+        watch.enemy = enemy->GetName();
+        watch.enemyGuid = enemy->GetGUID();
     }
 
-    // What Aggressive and Furious would start on.
+    // What Aggressive and Furious start on: the job's own target, else the nearest hostile one, else on Furious the nearest neutral one.
     void SearchTargets(Player* bot, PlayerbotAI* botAI, Watch& watch)
     {
         watch.hostileFound = watch.neutralFound = false;
+        if (auto const target = JobOf(bot).target)
+        {
+            Unit* unit = target(bot, botAI);
+            if (CanFight(bot, unit) && InLeash(bot, botAI, watch.state.anchor, unit))
+            {
+                NoteEnemy(watch, unit);
+                watch.hostileFound = true;
+            }
+            return;
+        }
+        Unit* best = nullptr;
+        bool bestHostile = false;
+        float bestDistance = 0.0f;
         std::list<Unit*> units;
         Acore::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, STANCE_RANGE);
         Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, units, check);
         Cell::VisitObjects(bot, searcher, STANCE_RANGE);
         for (Unit* unit : units)
         {
-            if (!CanFight(bot, unit) || unit->IsCritter())
+            if (!CanFight(bot, unit) || unit->IsCritter() || unit->IsPolymorphed())
                 continue;
             if (!unit->GetCharmerOrOwnerPlayerOrPlayerItself() && (HasReputation(unit) || unit->GetName().find("Dummy") != std::string::npos))
                 continue;
             bool const hostile = bot->IsHostileTo(unit);
-            if ((!hostile && watch.state.stance != Stance::Furious) || !InLeash(bot, botAI, watch.state.anchor, unit) || !bot->IsWithinLOSInMap(unit))
+            if (!hostile && watch.state.stance != Stance::Furious)
                 continue;
-            watch.enemy = unit->GetName();
-            if (hostile)
-            {
-                watch.hostileFound = true;
-                watch.neutralFound = false;
-                return;
-            }
-            watch.neutralFound = true;
+            float const distance = bot->GetExactDistSq(unit);
+            if (best && (bestHostile > hostile || (bestHostile == hostile && distance >= bestDistance)))
+                continue;
+            if (!InLeash(bot, botAI, watch.state.anchor, unit) || !bot->IsWithinLOSInMap(unit))
+                continue;
+            best = unit;
+            bestHostile = hostile;
+            bestDistance = distance;
         }
+        if (!best)
+            return;
+        NoteEnemy(watch, best);
+        (bestHostile ? watch.hostileFound : watch.neutralFound) = true;
     }
 
     // Takes the hooks' notes in and drops who is dead, gone, or out of the fight. The first one left, if any.
@@ -398,13 +474,263 @@ namespace
 
     std::string SettingsText(State const& state) { return std::string(Name(state.stance)) + ", " + Name(state.anchor); }
 
+    void Changed(Player* bot, Watch& watch, Task before, Change const& change, std::string const& detail);
+
+    // ---------------------------------------------------------------- live
+
+    // How a report names a task: "Fishing".
+    std::string TaskText(Task task)
+    {
+        for (Row const& row : COMMANDS)
+            if (row.task == task)
+                return std::string(row.taskName.empty() ? row.name : row.taskName);
+        return "";
+    }
+
+    // The strategies that carry a stance: Reactive is none of them, and Furious is "grind" like Aggressive. Every name rebuilds an engine, so only differences are written.
+    void WriteStance(PlayerbotAI* botAI, Stance stance)
+    {
+        auto write = [botAI](BotState engine, char const* name, bool on)
+        {
+            if (botAI->HasStrategy(name, engine) != on)
+                botAI->ChangeStrategy(std::string(on ? "+" : "-") + name, engine);
+        };
+        for (BotState const engine : { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT })
+        {
+            write(engine, "passive", stance == Stance::Passive);
+            write(engine, "pacifist", stance == Stance::Pacifist);
+        }
+        write(BOT_STATE_NON_COMBAT, "grind", stance >= Stance::Aggressive);
+    }
+
+    // The stance a button's line asks for: Unbot sends a "co" and an "nc" line, and only "nc" tells Defensive from Aggressive. Read from the line, because a bot that casts carries it out later.
+    Stance PressedStance(std::string const& text, Stance now)
+    {
+        auto has = [&text](char const* part) { return text.find(part) != std::string::npos; };
+        if (has("+passive"))
+            return Stance::Passive;
+        if (has("+pacifist"))
+            return Stance::Pacifist;
+        if (has("+grind") || text == "grind")
+            return Stance::Aggressive;
+        if (has("-grind"))
+            return Stance::Defensive;
+        return (now == Stance::Passive && has("-passive")) || (now == Stance::Pacifist && has("-pacifist")) ? Stance::Defensive : now;
+    }
+
+    // The stance of a live bot: the one last asked for, written back when a stock strategy reset lost it.
+    Stance KeepStance(PlayerbotAI* botAI, Watch const& watch)
+    {
+        WriteStance(botAI, watch.want);
+        return watch.want;
+    }
+
+    // What a change of behavior does to the bot at once.
+    void Act(Player* bot, PlayerbotAI* botAI, Watch& watch, Task before, Change const& change)
+    {
+        // One action each, and they go on in a fight: a bot in Combat casts and fights on.
+        if (before == Task::QuestItem || before == Task::Mark || before == Task::Tag)
+        {
+            if (change.to == Behavior::Combat)
+                watch.leftover[static_cast<size_t>(before)] = false;
+            return;
+        }
+        TaskHooks const& hooks = taskHooks[static_cast<size_t>(before)];
+        bool const fight = change.cause == Cause::Attacked || change.cause == Cause::GroupAttacked || change.cause == Cause::AttackOrder;
+        if (before != Task::None && watch.state.task != before && hooks.stop && (fight || change.cause == Cause::Died) && Runs(bot, before))
+        {
+            bool const silent = before == Task::Resting && TofuBots::Rest::Silent(bot);
+            hooks.stop(bot, botAI);
+            watch.leftover[static_cast<size_t>(before)] = false;
+            if (fight && !silent && before != Task::QuestGiver) // the errand has a report of its own
+                TofuBotReport::Say(bot, change.endedTask + (change.cause == Cause::AttackOrder ? " interrupted, attack order" : " interrupted, attacked"));
+        }
+    }
+
+    // A task the model ended and the bot still runs, such as one it was told to leave by a movement command.
+    void EndLeftovers(Player* bot, PlayerbotAI* botAI, Watch& watch, uint32 now)
+    {
+        if (watch.state.behavior != Behavior::Default || getMSTimeDiff(watch.leftoverMs, now) < LEFTOVER_MS)
+            return;
+        for (size_t i = 1; i < watch.leftover.size(); ++i)
+            if (watch.leftover[i] && taskHooks[i].stop)
+            {
+                taskHooks[i].stop(bot, botAI);
+                watch.leftover[i] = false;
+            }
+    }
+
+    Unit* CurrentTarget(PlayerbotAI* botAI) { return botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get(); }
+
+    // In Combat: puts the bot on the enemy when stock has not picked one. Healers choose for themselves, and Pacifist never attacks.
+    void Engage(Player* bot, PlayerbotAI* botAI, Watch& watch, Facts const& facts, uint32 now)
+    {
+        State const& state = watch.state;
+        if (state.ordered || state.stance <= Stance::Pacifist || !facts.mayFight || bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+            return;
+        Unit* target = CurrentTarget(botAI);
+        bool const reactive = state.stance == Stance::Reactive;
+        bool const fits = target && target->IsAlive() && (!reactive || std::any_of(watch.attackers.begin(), watch.attackers.end(), [target](Attacker const& attacker) { return attacker.guid == target->GetGUID(); }));
+        if (fits)
+        {
+            watch.noTargetMs = 0;
+            return;
+        }
+        if (!watch.noTargetMs)
+            watch.noTargetMs = std::max<uint32>(now, 1);
+        bool const stockPicks = !reactive && facts.groupAttacked;
+        if (stockPicks && (facts.healer || getMSTimeDiff(watch.noTargetMs, now) < ENGAGE_WAIT_MS))
+            return;
+        if (watch.engageMs && getMSTimeDiff(watch.engageMs, now) < ENGAGE_AGAIN_MS)
+            return;
+        watch.engageMs = std::max<uint32>(now, 1);
+        botAI->DoSpecificAction(ENGAGE, Event(), true);
+    }
+
+    // Out of Combat: lets go of a living target. A dead one is left to stock, which loots it. Mark, Tag, and casts on order are no fights.
+    void StayOutOfFights(Player* bot, PlayerbotAI* botAI, Watch& watch)
+    {
+        if (bot->GetVehicle() || TofuBots::Orders::Attacking(bot) || watch.state.task == Task::Mark || watch.state.task == Task::Tag)
+            return;
+        Unit* target = CurrentTarget(botAI);
+        if (!bot->GetVictim() && !(target && target->IsAlive() && botAI->GetState() == BOT_STATE_COMBAT))
+            return;
+        TofuBots::Fight::StopFighting(bot, botAI);
+        botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
+        if (botAI->GetState() == BOT_STATE_COMBAT)
+            botAI->ChangeEngine(BOT_STATE_NON_COMBAT);
+    }
+
+    // The automatic behavior Rest Up: the same order, given silently.
+    void RestIfLow(Player* bot, PlayerbotAI* botAI, Watch& watch, uint32 now)
+    {
+        State& state = watch.state;
+        if (state.behavior != Behavior::Default || state.stance == Stance::Passive || !TofuBots::Rest::Low(bot) || !TofuBots::Rest::MayRest(bot) || bot->duel)
+            return;
+        if (TofuBots::Fight::Recalling(bot) || TofuBots::Tools::Working(bot) || TofuBots::Rest::FailedLately(bot) || !TofuBots::AutoBehaviors::RestsByItself(bot))
+            return;
+        if (state.anchor == Anchor::Follow && !bot->IsWithinDistInMap(botAI->GetMaster(), STANCE_RANGE))
+            return;
+        if (watch.restMs && getMSTimeDiff(watch.restMs, now) < REST_AGAIN_MS)
+            return;
+        watch.restMs = std::max<uint32>(now, 1);
+        TofuBots::Rest::StartSilently(bot);
+        Command command;
+        command.kind = Kind::TaskOrder;
+        command.name = "Rest Up";
+        command.task = Task::Resting;
+        command.taskName = TaskText(Task::Resting);
+        Obeyed const obeyed = Obey(state, command, Facts());
+        watch.taskMs = now;
+        watch.taskSeen = true;
+        watch.leftover[static_cast<size_t>(Task::Resting)] = false;
+        if (obeyed.change)
+            Changed(bot, watch, Task::None, *obeyed.change, "automatic Rest Up");
+    }
+
+    // 0 for an action the model does not allow the bot now, else 1.
+    float Gate(Player* bot, PlayerbotAI* botAI, Action* action)
+    {
+        if (!watching)
+            return 1.0f;
+        std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
+        if (!watch || !watch->live)
+            return 1.0f;
+        std::string const name = action->getName();
+        if (name == "eat" || name == "drink")
+            return TofuAutonomousAlt::IsHardcore(bot) && bot->GetHealthPct() < TofuAutonomousAlt::GetSettings().hardcoreRestHealthPct ? 1.0f : 0.0f;
+        // In a vehicle the stock tactics decide, seats that do not let the bot itself fight included.
+        if (bot->duel || bot->GetVehicle() || TofuBots::Orders::Attacking(bot) || TofuBots::Fight::IsCommand(action) || JobOf(bot).ownFight)
+            return 1.0f;
+        // The controller's own targets take the place of stock "grind" and "pvp".
+        if (name == "attack anything" || name == "attack enemy player")
+            return 0.0f;
+        State const& state = watch->state;
+        if (state.behavior == Behavior::Combat)
+            return state.stance == Stance::Reactive && TofuBots::Fight::PicksTarget(action) ? 0.0f : 1.0f;
+        if (TofuBots::Fight::StartsFight(bot, botAI, action))
+            return 0.0f;
+        // Reactive leaves friends in a fight alone until it is hit itself, heals included.
+        if (state.stance == Stance::Reactive)
+            if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
+                if (Unit* target = cast->GetTarget(); target && target != bot && target->IsInCombat())
+                    return 0.0f;
+        return 1.0f;
+    }
+
+    class TofuControllerMultiplier : public Multiplier
+    {
+    public:
+        TofuControllerMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, STRATEGY_NAME) {}
+
+        float GetValue(Action* action) override { return action && bot ? Gate(bot, botAI, action) : 1.0f; }
+    };
+
+    class TofuControllerEngageAction : public AttackAction
+    {
+    public:
+        TofuControllerEngageAction(PlayerbotAI* botAI) : AttackAction(botAI, ENGAGE) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            verbose = false;
+            std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
+            Unit* enemy = watch ? ObjectAccessor::GetUnit(*bot, watch->enemyGuid) : nullptr;
+            // Stock drops a polymorphed target at once, and a hit would break the spell.
+            return CanFight(bot, enemy) && !enemy->IsPolymorphed() && Attack(enemy);
+        }
+    };
+
+    class TofuControllerStrategy : public Strategy
+    {
+    public:
+        TofuControllerStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return STRATEGY_NAME; }
+
+        void InitMultipliers(std::vector<Multiplier*>& multipliers) override { multipliers.push_back(new TofuControllerMultiplier(botAI)); }
+    };
+
+    class TofuControllerStrategyContext : public NamedObjectContext<Strategy>
+    {
+    public:
+        TofuControllerStrategyContext() { creators[STRATEGY_NAME] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuControllerStrategy(botAI); }; }
+    };
+
+    class TofuControllerActionContext : public NamedObjectContext<Action>
+    {
+    public:
+        TofuControllerActionContext() { creators[ENGAGE] = [](PlayerbotAI* botAI) -> Action* { return new TofuControllerEngageAction(botAI); }; }
+    };
+
+    void AppendStrategy(std::string& list)
+    {
+        if (list.find(STRATEGY_ENTRY) != std::string::npos)
+            return;
+        if (!list.empty() && list.back() != ',')
+            list += ",";
+        list += STRATEGY_ENTRY;
+    }
+
+    template <class Ctx>
+    void RegisterIn()
+    {
+        Ctx::sharedStrategyContexts.Add(new TofuControllerStrategyContext());
+        Ctx::sharedActionContexts.Add(new TofuControllerActionContext());
+    }
+
     // Notes a change: forgets what belonged to the behavior left, and writes the line.
     void Changed(Player* bot, Watch& watch, Task before, Change const& change, std::string const& detail)
     {
         if (before != Task::None && before != Task::Moment && watch.state.task != before)
-            watch.leftover[static_cast<size_t>(before)] = Runs(bot, before);
+            watch.leftover[static_cast<size_t>(before)] = Runs(bot, before) && !(watch.live && taskHooks[static_cast<size_t>(before)].job); // live, a job ends itself (BotTools.h); what still runs then is its own end, such as the sell trip after "stop fishing"
         watch.differsMs = 0;
         watch.differsTold = false;
+        watch.leftoverMs = getMSTime();
+        watch.noTargetMs = 0;
+        watch.engageMs = 0;
+        if (watch.live)
+            Act(bot, GET_PLAYERBOT_AI(bot), watch, before, change);
 
         std::string text = std::string(Name(change.from)) + " -> " + Name(change.to);
         if (change.to == Behavior::Specialized)
@@ -442,14 +768,22 @@ namespace
             case Kind::SetStance:
             {
                 kind = "setting";
-                bool const forLog = Tidy(text).rfind("set stance", 0) == 0;
-                watch.logStance = forLog ? command->stance : std::nullopt;
+                bool const named = Tidy(text).rfind("set stance", 0) == 0;
+                if (watch.live && named)
+                {
+                    TofuBots::Controller::SetStance(bot, botAI, *command->stance);
+                    TofuBotReport::Say(bot, Name(*command->stance));
+                    return;
+                }
+                watch.logStance = named ? command->stance : std::nullopt;
+                watch.want = PressedStance(Tidy(text), watch.want);
                 command->stance.reset(); // Tick takes it from the bot's strategies, or from logStance: the buttons send two lines, and the bot acts on them a moment later
                 break;
             }
             case Kind::SetAnchor:
                 kind = "setting";
-                watch.logStance.reset();
+                if (!watch.live)
+                    watch.logStance.reset();
                 break;
             case Kind::SetMount:
             case Kind::SetOther:
@@ -540,7 +874,7 @@ namespace
                 if (row.task == task)
                 {
                     command.name = std::string(row.name);
-                    command.taskName = std::string(row.taskName.empty() ? row.name : row.taskName);
+                    command.taskName = TaskText(task);
                     break;
                 }
             Facts facts;
@@ -604,12 +938,14 @@ namespace
             if (!watch.paused)
                 Say(bot, "in a battleground or arena: the controller rests.");
             watch.paused = true;
+            watch.live = false;
             watch.known = false;
             watch.state = State();
             watch.attackers.clear();
             return;
         }
         watch.paused = false;
+        watch.live = ModeOf(bot, botAI) >= LIVE;
 
         State& state = watch.state;
         if (!watch.known)
@@ -617,7 +953,7 @@ namespace
             watch.known = true;
             state.stance = StanceOf(botAI);
             state.anchor = AnchorOf(botAI);
-            Say(bot, std::string("watching, log only. ") + Name(state.behavior) + " [" + SettingsText(state) + "].");
+            Say(bot, std::string(watch.live ? "live. " : "watching, log only. ") + Name(state.behavior) + " [" + SettingsText(state) + "].");
         }
 
         Facts facts;
@@ -628,14 +964,14 @@ namespace
         for (HeardLine const& line : lines)
             Hear(bot, botAI, watch, line, facts, now);
 
-        // The settings as today's code has them. A stance that a command changed ends a fight by the model's own rule.
-        Stance const stance = watch.logStance.value_or(StanceOf(botAI));
+        // The settings as the strategies have them; live, the stance the controller keeps. A stance that a command changed ends a fight by the model's own rule.
+        Stance const stance = watch.live ? KeepStance(botAI, watch) : watch.logStance.value_or(StanceOf(botAI));
         if (stance != state.stance)
         {
             Command command;
             command.kind = Kind::SetStance;
             command.stance = stance;
-            Say(bot, std::string("stance ") + Name(state.stance) + " -> " + Name(stance) + (watch.logStance ? " (in this log only)." : "."));
+            Say(bot, std::string("stance ") + Name(state.stance) + " -> " + Name(stance) + (watch.logStance && !watch.live ? " (in this log only)." : "."));
             Task const before = state.task;
             if (Obeyed const obeyed = Obey(state, command, facts); obeyed.change)
                 Changed(bot, watch, before, *obeyed.change, "");
@@ -650,7 +986,7 @@ namespace
             if (Unit* attacker = PruneAttackers(bot, watch, heard, now))
             {
                 facts.provoked = true;
-                watch.enemy = attacker->GetName();
+                NoteEnemy(watch, attacker);
                 detail = watch.enemy;
             }
             if (state.stance != Stance::Passive && state.stance != Stance::Reactive)
@@ -659,11 +995,15 @@ namespace
                     facts.groupAttacked = true;
                     if (!facts.provoked || state.stance == Stance::Pacifist)
                     {
-                        watch.enemy = found.enemy->GetName();
+                        NoteEnemy(watch, found.enemy);
                         detail = watch.enemy + " on " + found.victim->GetName();
                     }
                 }
-            bool const picks = !PicksItsOwn(bot) && state.stance >= Stance::Aggressive && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized;
+            // On its way back to the master, or too far from him: nothing holds it in a fight, and nothing starts one.
+            bool const away = TofuBots::Fight::Recalling(bot) || (state.anchor == Anchor::Follow && botAI->GetMaster()->IsInMap(bot) && !bot->IsWithinDistInMap(botAI->GetMaster(), FOLLOW_LEASH));
+            if (away)
+                facts.provoked = facts.groupAttacked = false;
+            bool const picks = !away && !JobOf(bot).ownFight && state.stance >= Stance::Aggressive && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized;
             if (!picks)
                 watch.hostileFound = watch.neutralFound = false;
             else if (!watch.searchMs || getMSTimeDiff(watch.searchMs, now) >= SEARCH_MS)
@@ -685,8 +1025,27 @@ namespace
         if (std::optional<Change> const change = Look(state, facts))
             Changed(bot, watch, before, *change, change->to == Behavior::Combat ? detail : "");
         SeeTasks(bot, watch, now);
-        if (facts.alive)
+        if (!facts.alive)
+            return;
+        if (!watch.live)
+        {
             Compare(bot, botAI, watch, now);
+            return;
+        }
+        EndLeftovers(bot, botAI, watch, now);
+        // On a stance that answers no attack the task goes on in a fight, but nobody eats in one, and the job would hold the bot where it stands.
+        if (bot->IsInCombat() && TofuBots::Rest::Resting(bot))
+            TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Rest);
+        if (bot->duel || JobOf(bot).ownFight)
+        {
+            RestIfLow(bot, botAI, watch, now);
+            return;
+        }
+        if (state.behavior == Behavior::Combat)
+            Engage(bot, botAI, watch, facts, now);
+        else
+            StayOutOfFights(bot, botAI, watch);
+        RestIfLow(bot, botAI, watch, now);
     }
 
     // ---------------------------------------------------------------- notes from other threads
@@ -723,15 +1082,52 @@ namespace
     }
 }
 
-void TofuBots::Controller::RegisterTask(Model::Task task, bool (*running)(Player* bot))
+void TofuBots::Controller::RegisterTask(Model::Task task, bool (*running)(Player* bot), StopTask stop, bool job)
 {
-    taskRunning[static_cast<size_t>(task)] = running;
+    taskHooks[static_cast<size_t>(task)] = { running, stop, job };
+}
+
+bool TofuBots::Controller::Live(Player* bot)
+{
+    if (!watching || !bot)
+        return false;
+    std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
+    return watch && watch->live;
+}
+
+void TofuBots::Controller::SetStance(Player* bot, PlayerbotAI* botAI, Model::Stance stance)
+{
+    if (std::shared_ptr<Watch> const watch = Find(bot->GetGUID()))
+    {
+        watch->want = stance;
+    }
+    WriteStance(botAI, stance);
+}
+
+bool TofuBots::Controller::StopOtherTasks(Player* bot, PlayerbotAI* botAI)
+{
+    bool any = false;
+    for (size_t i = 1; i < taskHooks.size(); ++i)
+    {
+        TaskHooks const& hooks = taskHooks[i];
+        if (hooks.job || !hooks.stop || !Runs(bot, static_cast<Task>(i)))
+            continue;
+        hooks.stop(bot, botAI);
+        any = true;
+        if (static_cast<Task>(i) == Task::QuestGiver)
+            continue; // it has a report of its own
+        std::string name = TaskText(static_cast<Task>(i));
+        if (!name.empty())
+            name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[0])));
+        TofuBotReport::Say(bot, "Stopped " + name);
+    }
+    return any;
 }
 
 class TofuBotController_WorldScript : public WorldScript
 {
 public:
-    TofuBotController_WorldScript() : WorldScript("TofuBotController_WorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD }) {}
+    TofuBotController_WorldScript() : WorldScript("TofuBotController_WorldScript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD, WORLDHOOK_ON_UPDATE }) {}
 
     void OnAfterConfigLoad(bool /*reload*/) override
     {
@@ -741,10 +1137,31 @@ public:
             LOG_INFO("module", "TofuBotsAdjustments: controller off.");
             return;
         }
-        LOG_INFO("module", "TofuBotsAdjustments: controller enabled, log only (altbots {}, class bots {}, autonomous alts {}; it changes nothing on any bot).", s.altBots, s.classBots, s.autonomousAlts);
-        if (std::max({ s.altBots, s.classBots, s.autonomousAlts }) > 1)
-            LOG_WARN("module", "TofuBotsAdjustments: controller: values above 1 (live) are not built yet and count as 1, log only.");
+        LOG_INFO("module", "TofuBotsAdjustments: controller enabled (altbots {}, class bots {}, autonomous alts {}; 1 log only, 2 live).", s.altBots, s.classBots, s.autonomousAlts);
     }
+
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        if (!registered)
+        {
+            registered = true;
+            RegisterIn<WarriorAiObjectContext>();
+            RegisterIn<PaladinAiObjectContext>();
+            RegisterIn<DruidAiObjectContext>();
+            RegisterIn<DKAiObjectContext>();
+            RegisterIn<HunterAiObjectContext>();
+            RegisterIn<MageAiObjectContext>();
+            RegisterIn<PriestAiObjectContext>();
+            RegisterIn<RogueAiObjectContext>();
+            RegisterIn<ShamanAiObjectContext>();
+            RegisterIn<WarlockAiObjectContext>();
+        }
+        AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
+        AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+    }
+
+private:
+    bool registered = false;
 };
 
 class TofuBotController_PlayerScript : public PlayerScript
@@ -761,7 +1178,7 @@ public:
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
         if (!botAI)
             return;
-        if (!Has(player, botAI))
+        if (!ModeOf(player, botAI))
         {
             if (watching)
                 Drop(player->GetGUID());

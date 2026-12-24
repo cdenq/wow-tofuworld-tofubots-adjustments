@@ -45,11 +45,23 @@ Lets bots cast custom spells. Playerbots looks spells up by name among the spell
 
 ### Bot controller (`src/BotController.cpp`, keys `TofuBotsAdjustments.Controller.*`)
 
-One behavior model for a player's own bots. A bot is in exactly one behavior: Default (follow or hold, loot, eat, buff), Specialized (one task it was ordered to do), Combat, or Dead. Its stance decides what the world may start, its master's commands decide the rest, and whatever ends goes back to Default. Log only for now: it writes to Server.log what the model would do and where today's bots do something else, and changes nothing.
+One behavior model for a player's own bots (`src/BotModel.h`, commands in `src/BotCommandTable.h`): a bot is in Default, Specialized (one task), Combat, or Dead. Its stance decides what the world may start, its master's commands what he starts, and whatever ends goes back to Default. Per kind of bot: 0 off, 1 log only, 2 live. It rests in battlegrounds and arenas, and in a vehicle the stock tactics decide.
 
-- `src/BotModel.h`: the rules. `src/BotCommandTable.h`: every chat command as one row with its kind (setting, order, or control). Neither uses game headers; `tests/bot_model_test.cpp` checks every combination of behavior, stance, and facts (`g++ -std=c++20 -Isrc tests/bot_model_test.cpp -o /tmp/bot_model_test && /tmp/bot_model_test`).
-- Log lines: `TofuBotsAdjustments: controller: <bot>: Default -> Combat: was attacked, <enemy> [Defensive, Follow].`, `... DIFFERS: today it fights <enemy>, the model has it in Default.`
-- `set stance <name>` tries a stance in the log only.
+Live:
+
+- Outside Combat nothing that starts a fight runs, whatever stock strategy asks for it. In Combat the stock class strategies fight; a target they do not pick themselves the controller attacks. No fight is started in the air, or more than 100 yards from the master on Follow.
+- Six stances: Passive, Pacifist, Reactive (only what attacked the bot itself), Defensive, Aggressive (also hostile targets within 30 yards), and Furious (also neutral ones). `set stance <name>` sets any of them. The controller keeps the stance through stock strategy resets.
+- A fight ends a task (`Fishing interrupted, attacked.`); it does not start again by itself. `stop` ends any task.
+- Stock eating and drinking is off, except for a Hardcore alt below its rest threshold.
+- Server.log: `TofuBotsAdjustments: controller: <bot>: Default -> Combat: was attacked, <enemy> [Defensive, Follow].`
+
+### Rest Up (`src/BotRest.cpp`, no keys)
+
+`eat` or `drink` (Unbot's Rest Up): the bot sits down until health and mana are both full. The automatic behavior `rest` sends the same order silently when the bot is out of combat, in Default, not on Passive, within 30 yards of its master on Follow, and at 50% health or mana or less. Only for bots the controller runs live.
+
+### Jobs (`src/BotJobs.cpp`, no keys)
+
+One job per bot, saved as the toggle `job`: Normal, Dailies, or Gathering. `job <normal|dailies|gathering>` sets it, `job` says it, and `dailies` and `gathering <defensive|aggressive|off>` set the same thing. A job registers what it changes (`TofuBots::Jobs::Hooks`), and this file applies it every 2 seconds. On Dailies, Aggressive and Furious go only after quest mobs. On Gathering the stance picks the half: Aggressive and Furious round up skinnable mobs, every other stance rides along. Toggles from before the jobs are converted at the first look.
 
 ### Quest resets for online bots (`src/BotResets.cpp`, no keys)
 
@@ -69,7 +81,7 @@ One behavior model for a player's own bots. A bot is in exactly one behavior: De
 
 ### Automatic behaviors (`src/BotAutoBehaviors.cpp`, no keys)
 
-What a player's own bots do by themselves can be turned off per bot: the guild bank deposit, sell and restock, the hearthstone sync, class spells, talent points, and putting on better gear. Everything is on by default, and off stops only what happens by itself; the commands still work. Only what is off is stored (`auto off <key>` in `tofubots_bot_toggles`). The features ask `TofuAutonomousAlt::IsAutoBehaviorOn` in the playerbots fork, whose check is set here.
+What a player's own bots do by themselves can be turned off per bot: the guild bank deposit, sell and restock, the hearthstone sync, class spells, talent points, putting on better gear, and Rest Up. Everything is on by default, and off stops only what happens by itself; the commands still work. Only what is off is stored (`auto off <key>` in `tofubots_bot_toggles`). The features ask `TofuAutonomousAlt::IsAutoBehaviorOn` in the playerbots fork, whose check is set here.
 
 - Unbot's Manage Auto-Behaviors window: `.tofuauto state [name]` and `.tofuauto set <bank|vendor|hearth|spells|talents|equip> <on|off> [name]`, for the named bot or every own bot in the group; the answers are hidden addon whispers with the prefix `TofuAuto`.
 - Report: `Turned off automatic Sell and Restock: all <n> bots.`
@@ -89,7 +101,7 @@ What a player's own bots do by themselves can be turned off per bot: the guild b
 
 ### Stopping profession work (`src/BotTools.cpp`)
 
-- `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`, `revive party`) and, out of combat, a cast in progress such as a craft.
+- `stop` ends any task. `stop profession` ends any job. `stop training` ends only training (`train <profession>`, `fish train`, `train riding`). `stop action` ends the rest (`fish`, `harvest`, `buy tools`, `revive party`) and, out of combat, a cast in progress such as a craft.
 
 ### Group flights (`src/BotFlights.cpp`, keys `TofuBotsAdjustments.Flights.*`)
 
@@ -147,7 +159,7 @@ Daily-quest strategies for a player's own bots of every class. Whisper `dailies`
 - Every other bot (healer specs and Blood death knights included) keeps its stock class and spec strategies and gets `dailies assist` in both engines. Reply `Dailies on (dailies assist).`
 
 
-The toggle is stored per character in `acore_characters.tofubots_bot_toggles` (`src/BotToggles.cpp`), so it survives logouts and restarts, and is re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
+It is a job (above), stored per character in `acore_characters.tofubots_bot_toggles` (`src/BotToggles.cpp`), so it survives logouts and restarts, and is re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
 
 - Death knight variants: `dailies frost`, `dailies unholy`.
 - Every variant: Unholy Presence always (the stock DK strategies force Blood Presence, which is why a variant replaces them); Mind Freeze on interruptible casts; at `DefensiveHealthPct` Anti-Magic Shell when an enemy is casting a non-physical spell at the bot or a non-physical damage-over-time effect from an enemy is on it, else Icebound Fortitude; at `DeathPactHealthPct` Raise Dead when no ghoul is up, then Death Pact (Icebound Fortitude when Raise Dead cannot be cast: no corpse and no Corpse Dust); Horn of Winter; a rune spell that cannot be cast for lack of its rune casts Blood Tap first, only in combat and only when Blood Tap covers the shortfall; Deathchill right before Icy Touch, Howling Blast, and Frost Strike (the stock Deathchill action casts Frost Presence first, so the module has its own).
@@ -351,7 +363,7 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 
 | Key | Default | Meaning |
 |---|---|---|
-| `TofuBotsAdjustments.Controller.AltBots`, `.ClassBots`, `.AutonomousAlts` | 0 | The behavior controller per kind of bot: 0 off, 1 log only (reloads) |
+| `TofuBotsAdjustments.Controller.AltBots`, `.ClassBots`, `.AutonomousAlts` | 0 | The behavior controller per kind of bot: 0 off, 1 log only, 2 live (reloads) |
 | `TofuBotsAdjustments.Dailies.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 takes every bot off dailies |
 | `TofuBotsAdjustments.Dailies.BigBossLevel` | 78 | A big boss is an elite, rare elite, boss, or rare of at least this level with more than `BigBossMinHealth` maximum health; any other elite is a boss. |
 | `TofuBotsAdjustments.Dailies.BigBossMinHealth` | 300000 | Maximum health a big boss has more than (as the server reports it, after scaling) |
@@ -368,8 +380,8 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | `TofuBotsAdjustments.Gathering.LeashMargin` | 5 | Yards inside each pulled mob's leash the bot keeps to |
 | `TofuBotsAdjustments.Gathering.MaxPull` | 6 | Most mobs pulled before it fights |
 | `TofuBotsAdjustments.Gathering.StopPullHealthPct` | 55 | Health percent at or below which it stops pulling |
-| `TofuBotsAdjustments.Gathering.StartPullHealthPct` | 70 | Health percent needed to start a pull |
-| `TofuBotsAdjustments.Gathering.StartPullManaPct` | 30 | Mana percent needed to start a pull |
+| `TofuBotsAdjustments.Gathering.StartPullHealthPct` | 50 | A pull starts above this health percent |
+| `TofuBotsAdjustments.Gathering.StartPullManaPct` | 50 | A pull starts above this mana percent |
 | `TofuBotsAdjustments.Gathering.MaxLevelAbove` | 2 | Most levels above the bot a pulled mob may be |
 
 ### Stuck trades

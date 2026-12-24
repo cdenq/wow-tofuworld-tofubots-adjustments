@@ -52,7 +52,9 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotController.h"
 #include "BotDruidForms.h"
+#include "BotRest.h"
 #include "BotMountPick.h"
 #include "BotCommandTable.h"
 #include "BotToggles.h"
@@ -298,6 +300,9 @@ namespace
     {
         if (!rides && bot->IsSitState())
             return true;
+        // The controller's bots eat only on the Rest Up task.
+        if (TofuBots::Controller::Live(bot))
+            return TofuBots::Rest::Resting(bot);
         float const below = static_cast<float>(rides ? sPlayerbotAIConfig.MediumHealth : sPlayerbotAIConfig.AlmostFullHealth);
         float const manaBelow = static_cast<float>(rides ? sPlayerbotAIConfig.HighMana : sPlayerbotAIConfig.AlmostFullHealth);
         return bot->GetHealthPct() < below || (bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < manaBelow);

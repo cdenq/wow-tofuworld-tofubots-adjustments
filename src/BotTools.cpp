@@ -85,6 +85,8 @@ namespace
     std::string const CMD_BUY = "buy tools";
     std::string const ACT_BUY = "tofu buy tools";
     std::string const JOB = "tofu tools job";
+    std::string const CMD_STOP_ALL = "stop"; // any task, jobs or not
+    std::string const ACT_STOP_ALL = "tofu stop";
     std::string const CMD_STOP = "stop profession";
     std::string const ACT_STOP = "tofu stop profession";
     std::string const CMD_STOP_TRAINING = "stop training";
@@ -964,6 +966,25 @@ namespace
         }
     };
 
+    // "stop": every job, and every other task the controller knows (BotController.h).
+    class TofuStopAction : public Action
+    {
+    public:
+        TofuStopAction(PlayerbotAI* botAI) : Action(botAI, ACT_STOP_ALL) {}
+
+        bool Execute(Event event) override
+        {
+            if (!IsToolsBot(bot, botAI) || event.getOwner() != botAI->GetMaster())
+                return false;
+            bool const rested = TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Rest); // a silent one says nothing
+            bool const jobs = StopJobs(bot, botAI, false); // not even the sell trip that "stop fishing" ends with
+            bool const others = TofuBots::Controller::StopOtherTasks(bot, botAI);
+            if (!jobs && !others)
+                TofuBotReport::Say(bot, rested ? "Stopped resting" : "Nothing to stop");
+            return true;
+        }
+    };
+
     // "stop training" and "stop action".
     class TofuStopKindAction : public Action
     {
@@ -1286,6 +1307,7 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(CMD_BUY, { NextAction(ACT_BUY, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(CMD_STOP_ALL, { NextAction(ACT_STOP_ALL, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_STOP, { NextAction(ACT_STOP, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_STOP_TRAINING, { NextAction(ACT_STOP_TRAINING, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(CMD_STOP_ACTION, { NextAction(ACT_STOP_ACTION, ACTION_PASSTHROUGH) }));
@@ -1311,6 +1333,7 @@ namespace
         TofuToolsTriggerContext()
         {
             creators[CMD_BUY] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_BUY); };
+            creators[CMD_STOP_ALL] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP_ALL); };
             creators[CMD_STOP] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP); };
             creators[CMD_STOP_TRAINING] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP_TRAINING); };
             creators[CMD_STOP_ACTION] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP_ACTION); };
@@ -1325,6 +1348,7 @@ namespace
         TofuToolsActionContext()
         {
             creators[ACT_BUY] = [](PlayerbotAI* botAI) -> Action* { return new TofuBuyToolsAction(botAI); };
+            creators[ACT_STOP_ALL] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopAction(botAI); };
             creators[ACT_STOP] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopProfessionAction(botAI); };
             creators[ACT_STOP_TRAINING] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopKindAction(botAI, ACT_STOP_TRAINING, StopKind::Training); };
             creators[ACT_STOP_ACTION] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopKindAction(botAI, ACT_STOP_ACTION, StopKind::Action); };
@@ -1419,6 +1443,15 @@ bool TofuBots::Tools::JobRuns(Player* bot, Job job)
     return hook.running && hook.running(bot);
 }
 
+void TofuBots::Tools::EndQuietly(Player* bot, PlayerbotAI* botAI, Job job)
+{
+    JobHooks const& hook = hooks[static_cast<size_t>(job)];
+    if (hook.stop)
+        hook.stop(bot, botAI, false);
+    if (TripForJob(bot))
+        DropTrip(bot);
+}
+
 bool TofuBots::Tools::Fetching(Player* bot)
 {
     return bot && HasJob(bot->GetGUID());
@@ -1452,11 +1485,11 @@ public:
                 return std::nullopt;
             return TofuBots::Tools::Stopped{ "getting tools", "" };
         } });
-        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Training, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Training); });
-        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Fishing, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Fishing); });
-        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Gathering, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Harvest); });
-        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::RideShop, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::RideShop); });
-        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Tools, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::ToolTrip) && !TripForJob(bot); });
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Training, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Training); }, [](Player* bot, PlayerbotAI* botAI) { TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Training); }, true);
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Fishing, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Fishing); }, [](Player* bot, PlayerbotAI* botAI) { TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Fishing); }, true);
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Gathering, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Harvest); }, [](Player* bot, PlayerbotAI* botAI) { TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Harvest); }, true);
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::RideShop, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::RideShop); }, [](Player* bot, PlayerbotAI* botAI) { TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::RideShop); }, true);
+        TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Tools, [](Player* bot) { return TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::ToolTrip) && !TripForJob(bot); }, [](Player* bot, PlayerbotAI* botAI) { TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::ToolTrip); }, true);
 
         RegisterIn<WarriorAiObjectContext>();
         RegisterIn<PaladinAiObjectContext>();

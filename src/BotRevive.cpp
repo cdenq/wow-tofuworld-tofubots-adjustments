@@ -1148,7 +1148,7 @@ public:
                 }
                 return TofuBots::Tools::Stopped{ "reviving", "" };
             } });
-            TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Reviving, [](Player* bot) { return HasJob(bot->GetGUID()); });
+            TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Reviving, [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* botAI) { TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Revive); }, true);
 
             RegisterIn<WarriorAiObjectContext>();
             RegisterIn<PaladinAiObjectContext>();

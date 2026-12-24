@@ -5,18 +5,13 @@
 #ifndef TOFUBOTS_GATHERING_H
 #define TOFUBOTS_GATHERING_H
 
-#include "Define.h"
-
 #include <string>
 
 namespace TofuBots::Gathering
 {
-    // Strategy names (in both engines); each is also the name of the per-character toggle that turns it on.
+    // Strategy names (in both engines) of the two halves of the Gathering job (BotJobs.h); the stance picks one.
     std::string const DEFENSIVE = "gathering defensive";
     std::string const AGGRESSIVE = "gathering aggressive";
-
-    // Turns both gathering toggles off for the character (by low GUID). Dailies calls this when it turns on; the 2-second sync then removes the strategies.
-    void TurnOff(uint32 guidLow);
 }
 
 #endif

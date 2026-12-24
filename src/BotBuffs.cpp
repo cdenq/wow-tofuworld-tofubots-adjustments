@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): group buffs only in combat, at most once per target per fight, for a player's own bots (altbots, class bots, autonomous alts while grouped with him) while they are on dailies (the "dailies" toggle, with TofuBotsAdjustments.Dailies.Enable at 1). Every other bot buffs as stock (Chris, 2026-12-20).
+ * mod-tofubots-adjustments (Tofu Worldview): group buffs only in combat, at most once per target per fight, for a player's own bots (altbots, class bots, autonomous alts while grouped with him) while they are on dailies (the dailies job, BotJobs.h, with TofuBotsAdjustments.Dailies.Enable at 1). Every other bot buffs as stock (Chris, 2026-12-20).
  *
  * Why (Chris, 2026-12-18): paladin and druid bots recast Greater Blessings, Mark or Gift of the Wild, and Thorns on every buff check out of combat (every 4 s and 8 s in the 2026-12-18 Playerbots.log, each cast OK), so they keep seeing someone as unbuffed; the cause is not found yet. Buffing only in combat and capping the casts per target hides the loop.
  *
@@ -38,7 +38,7 @@
 #include "ShamanAiObjectContext.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
-#include "BotToggles.h"
+#include "BotJobs.h"
 #include "Config.h"
 #include "TofuBotsCommon.h"
 #include <atomic>
@@ -58,7 +58,6 @@ namespace
     char const* const NC_ENTRY = "+tofu buffs nc";
     char const* const MULTIPLIER_NAME = "tofu buffs";
     char const* const TRIGGER_PREFIX = "tofu buffs ";
-    char const* const DAILIES_TOGGLE = "dailies"; // BotDailies.cpp TOGGLE
 
     // TofuBotsAdjustments.Dailies.Enable, re-read on every config load (BotDailies.cpp reads the same key).
     std::atomic<bool> dailiesEnabled{ false };
@@ -134,7 +133,7 @@ namespace
             return false;
         if (!TofuBots::IsOwnBot(bot))
             return false;
-        return dailiesEnabled.load() && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), DAILIES_TOGGLE);
+        return dailiesEnabled.load() && TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Dailies;
     }
 
     bool CapAllows(Player* bot, BuffGroup group, Unit* target)

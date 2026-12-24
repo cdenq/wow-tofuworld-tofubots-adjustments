@@ -69,7 +69,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotRiding.h"
-#include "BotGathering.h"
+#include "BotJobs.h"
 #include "BotToggles.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
@@ -89,8 +89,8 @@ namespace
 {
     // ---------------------------------------------------------------- names
 
-    std::string const TOGGLE = "dailies";                       // stored toggle and whisper command
-    std::string const TOGGLE_STRATEGY = "tofu dailies toggle";  // always present: the command and the re-apply check
+    std::string const TOGGLE = "dailies";                       // whisper command; the job of the same name (BotJobs.h)
+    std::string const TOGGLE_STRATEGY = "tofu dailies toggle";  // always present: the command and the offtank check
     std::string const TOGGLE_ENTRY = "+" + TOGGLE_STRATEGY;
     std::string const NC_STRATEGY = "dailies nc";
     std::string const ASSIST_STRATEGY = "dailies assist";      // every dailies bot without a death knight variant, both engines
@@ -195,7 +195,6 @@ namespace
         }
     }
 
-    constexpr uint32 SYNC_INTERVAL_MS = 2000;
     constexpr uint32 QUEST_TARGET_INTERVAL_MS = 1000;
     constexpr uint32 INTERRUPT_LOCK_MS = 1500;
     constexpr uint32 PULL_LOCK_MS = 3000;
@@ -572,6 +571,8 @@ namespace
         locks[{ LockOwner(bot), target->GetGUID().GetRawValue(), uint8(kind) }] = now + durationMs;
     }
 
+    bool OnDailies(Player* bot) { return TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Dailies; }
+
     // ---------------------------------------------------------------- strategy membership
 
     Variant const* VariantFor(Player* bot)
@@ -620,7 +621,7 @@ namespace
             PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
             if (!memberAI || memberAI->GetMaster() != master || !IsEligibleBot(member))
                 continue;
-            if (!TofuBots::Toggles::IsOn(member->GetGUID().GetCounter(), TOGGLE) || !IsUnholyDailies(member))
+            if (!OnDailies(member) || !IsUnholyDailies(member))
                 continue;
             return member == bot;
         }
@@ -652,7 +653,7 @@ namespace
 
     bool DailiesActive(Player* bot)
     {
-        return settings.enable && IsEligibleBot(bot) && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE);
+        return settings.enable && IsEligibleBot(bot) && OnDailies(bot);
     }
 
     // The death knight part: the variant of its tree in place of the stock spec strategies while on (the stock tank strategies while an Unholy bot tanks for its dead master), the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
@@ -808,7 +809,7 @@ namespace
             if (!master || master == bot || master->IsAlive())
                 return false;
         }
-        if (!TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TOGGLE) || !IsUnholyDailies(bot))
+        if (!OnDailies(bot) || !IsUnholyDailies(bot))
             return tanking;
         return WantsOfftank(bot, botAI) != tanking;
     }
@@ -1188,11 +1189,6 @@ namespace
         if (!target || !TargetHasBothDiseases(botAI, target))
             return false;
         return AnyAddNear(bot, target, [botAI](Unit* add) { return !HasOwnDisease(botAI, "frost fever", add) || !HasOwnDisease(botAI, "blood plague", add); });
-    }
-
-    bool SyncNeeded(PlayerbotAI* botAI, Player* bot)
-    {
-        return ApplyDailies(bot, botAI, true);
     }
 
     // Big boss, and Army of the Dead already cast (or unknown): the other cooldowns wait for it.
@@ -1611,13 +1607,8 @@ namespace
                 return true;
             }
 
-            uint32 const guid = bot->GetGUID().GetCounter();
-            bool const on = !TofuBots::Toggles::IsOn(guid, TOGGLE);
-            TofuBots::Toggles::Set(guid, TOGGLE, on);
-            // Dailies and gathering are exclusive: turning dailies on turns gathering off (its 2-second sync removes the strategies).
-            if (on)
-                TofuBots::Gathering::TurnOff(guid);
-            ApplyDailies(bot, botAI, false);
+            bool const on = !OnDailies(bot);
+            TofuBots::Jobs::Set(bot, botAI, on ? TofuBots::Jobs::Job::Dailies : TofuBots::Jobs::Job::Normal);
 
             if (!on)
             {
@@ -1937,7 +1928,6 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(TOGGLE, { NextAction(ACT_TOGGLE, ACTION_PASSTHROUGH) }));
-            triggers.push_back(new TriggerNode(SYNC, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(OFFTANK_CHECK, { NextAction(SYNC, ACTION_PASSTHROUGH) }));
         }
     };
@@ -1959,7 +1949,6 @@ namespace
         ToggleTriggerContext()
         {
             creators[TOGGLE] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, TOGGLE); };
-            creators[SYNC] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, SYNC, SyncNeeded, SYNC_INTERVAL_MS); };
             creators[OFFTANK_CHECK] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, OFFTANK_CHECK, OfftankChangeNeeded); };
         }
     };
@@ -2158,6 +2147,7 @@ public:
         RegisterToggleIn<WarlockAiObjectContext>();
 
         TofuBots::Riding::RegisterFlight();
+        TofuBots::Jobs::Register(TofuBots::Jobs::Job::Dailies, { [](Player* bot) { return settings.enable && IsEligibleBot(bot); }, [](Player* bot, PlayerbotAI* botAI) { ApplyDailies(bot, botAI, false); }, FindQuestTarget, false });
 
         DKAiObjectContext::sharedStrategyContexts.Add(new DailiesStrategyContext());
         DKAiObjectContext::sharedTriggerContexts.Add(new DailiesTriggerContext());

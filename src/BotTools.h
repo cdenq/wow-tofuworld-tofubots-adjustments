@@ -24,6 +24,7 @@ namespace TofuBots::Tools
         ToolTrip,
         Revive, // revive party (BotRevive.cpp): no profession, but the same kind of override
         Errand, // sell and restock, deposit guild bank (BotErrands.cpp), the same
+        Rest,   // Rest Up (BotRest.cpp), the same
         Count
     };
 
@@ -71,6 +72,9 @@ namespace TofuBots::Tools
 
     // This job runs for the bot. Any thread.
     bool JobRuns(Player* bot, Job job);
+
+    // Ends this one job without a word. Bot's thread.
+    void EndQuietly(Player* bot, PlayerbotAI* botAI, Job job);
 
     // A tool trip runs for the bot. Any thread.
     bool Fetching(Player* bot);

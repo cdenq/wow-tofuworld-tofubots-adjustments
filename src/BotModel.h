@@ -17,7 +17,7 @@ namespace TofuBots::Model
 {
     enum class Behavior
     {
-        Default,     // at its anchor: follow or hold, loot, eat, buff, heal, cure
+        Default,     // at its anchor: follow or hold, loot, buff, heal, cure; never eats (Task::Resting)
         Specialized, // one task the master ordered
         Combat,
         Dead,
@@ -66,7 +66,8 @@ namespace TofuBots::Model
         Tag,
         Reviving,   // revive party
         Errand,     // sell and restock, deposit guild bank
-        Moment,     // done in one go or too short to follow: leave vehicle, a vehicle spell, eat, rebuff
+        Resting,    // eat, drink, and the automatic Rest Up
+        Moment,     // done in one go or too short to follow: leave vehicle, a vehicle spell, rebuff
         Count,
     };
 

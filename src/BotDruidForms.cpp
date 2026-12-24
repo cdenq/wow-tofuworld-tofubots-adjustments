@@ -51,7 +51,9 @@
 #include "ShamanAiObjectContext.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
+#include "BotController.h"
 #include "BotDruidForms.h"
+#include "BotRest.h"
 #include "BotMountPick.h"
 #include "BotRiding.h"
 #include "BotToggles.h"
@@ -422,6 +424,9 @@ namespace
 
     bool LowForRest(Player* bot)
     {
+        // The controller's bots eat only on the Rest Up task (BotRest.cpp), which takes them out of the form itself.
+        if (TofuBots::Controller::Live(bot))
+            return false;
         if (bot->GetHealthPct() < float(sPlayerbotAIConfig.MediumHealth))
             return true;
         return bot->GetMaxPower(POWER_MANA) > 0 && bot->GetPowerPct(POWER_MANA) < float(sPlayerbotAIConfig.MediumMana);
@@ -469,7 +474,7 @@ namespace
         TofuDruidTrigger(PlayerbotAI* botAI, std::string const& name, Predicate predicate, int32 interval)
             : Trigger(botAI, name, interval), predicate(predicate) {}
 
-        bool IsActive() override { return IsDruidBot(bot) && predicate(botAI, bot); }
+        bool IsActive() override { return IsDruidBot(bot) && !TofuBots::Rest::Resting(bot) && predicate(botAI, bot); }
 
     private:
         Predicate predicate;

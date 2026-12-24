@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the automatic behaviors a player can turn off per bot (Chris, 2026-12-23): guild bank deposit, sell and restock, hearthstone sync, class spells, talent points, and better gear. All are on by default, for every bot. Off stops only what happens by itself; the bot's commands still do it. No conf keys.
+ * mod-tofubots-adjustments (Tofu Worldview): the automatic behaviors a player can turn off per bot (Chris, 2026-12-23): guild bank deposit, sell and restock, hearthstone sync, class spells, talent points, better gear, and Rest Up. All are on by default, for every bot. Off stops only what happens by itself; the bot's commands still do it. No conf keys.
  *
  * Only what is off is stored: a toggle "auto off <key>" per bot (BotToggles.h). The features ask TofuAutonomousAlt::IsAutoBehaviorOn (playerbots fork), whose check is set here: mod-autonomous-altbots for the guild bank, vendor, class trainer, and gear on receipt, the fork for level-up spells, talents, and gear, and BotHearthstone.cpp.
  *
@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace Acore::ChatCommands;
@@ -39,12 +40,12 @@ namespace
 
     struct Entry
     {
-        AutoBehavior behavior;
+        std::optional<AutoBehavior> behavior; // empty: only this module asks for it
         char const* key;
         char const* title; // as in Unbot's window
     };
 
-    // In the order of AutoBehavior, which is the order of the digits Unbot reads (AutoBehaviors.lua).
+    // The order of the digits Unbot reads (AutoBehaviors.lua): AutoBehavior's first, then this module's own.
     constexpr Entry BEHAVIORS[] = {
         { AutoBehavior::GuildBank, "bank", "Deposit to Guild Bank" },
         { AutoBehavior::Vendor, "vendor", "Sell and Restock" },
@@ -52,10 +53,13 @@ namespace
         { AutoBehavior::Spells, "spells", "Learn Class Spells" },
         { AutoBehavior::Talents, "talents", "Spend Talent Points" },
         { AutoBehavior::Equip, "equip", "Equip Better Items" },
+        { std::nullopt, "rest", "Rest Up" },
     };
-    static_assert(std::size(BEHAVIORS) == static_cast<std::size_t>(AutoBehavior::Count));
+    static_assert(std::size(BEHAVIORS) == static_cast<std::size_t>(AutoBehavior::Count) + 1);
 
     std::string ToggleOf(Entry const& entry) { return std::string("auto off ") + entry.key; }
+
+    bool EntryOn(Player* bot, Entry const& entry) { return !bot || !TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), ToggleOf(entry)); }
 
     void SendAddon(Player* player, std::string const& body)
     {
@@ -84,7 +88,7 @@ namespace
         {
             std::string entry = bot->GetName() + "^";
             for (Entry const& behavior : BEHAVIORS)
-                entry += TofuBots::AutoBehaviors::IsOn(bot, behavior.behavior) ? '1' : '0';
+                entry += EntryOn(bot, behavior) ? '1' : '0';
             if (!body.empty() && body.size() + entry.size() + 1 > ADDON_MAX)
             {
                 SendAddon(main, body);
@@ -113,8 +117,16 @@ namespace TofuBots::AutoBehaviors
     {
         for (Entry const& entry : BEHAVIORS)
             if (entry.behavior == behavior)
-                return !bot || !TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), ToggleOf(entry));
+                return EntryOn(bot, entry);
         return true;
+    }
+
+    bool RestsByItself(Player* bot)
+    {
+        for (Entry const& entry : BEHAVIORS)
+            if (std::string_view(entry.key) == "rest")
+                return EntryOn(bot, entry);
+        return false;
     }
 
     std::vector<Player*> OwnBots(Player* main)

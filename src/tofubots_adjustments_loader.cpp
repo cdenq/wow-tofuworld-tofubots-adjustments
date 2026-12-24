@@ -37,6 +37,8 @@ void AddSC_tofubots_controller();
 void AddSC_tofubots_revive();
 void AddSC_tofubots_auto_behaviors();
 void AddSC_tofubots_errands();
+void AddSC_tofubots_jobs();
+void AddSC_tofubots_rest();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -75,4 +77,6 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_revive();
     AddSC_tofubots_auto_behaviors();
     AddSC_tofubots_errands();
+    AddSC_tofubots_jobs();
+    AddSC_tofubots_rest();
 }

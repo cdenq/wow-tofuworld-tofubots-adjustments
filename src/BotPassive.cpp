@@ -50,6 +50,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotFight.h"
 #include "BotOrders.h"
 #include "TofuBotsCommon.h"
 
@@ -287,20 +288,6 @@ namespace
         });
     }
 
-    // The bot drops a fight it is in: a hostile cast or channel interrupted, auto attack and Auto Shot off, no target.
-    void StopFighting(Player* bot, PlayerbotAI* botAI)
-    {
-        for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
-            if (HostileCast(bot, bot->GetCurrentSpell(type)))
-                bot->InterruptSpell(type, false);
-        if (!bot->GetVictim() && !bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
-            return;
-        bot->AttackStop();
-        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-        botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
-        bot->SetSelection(ObjectGuid::Empty);
-    }
-
     // ---------------------------------------------------------------- shared rule
 
     // 1 or 0 for the actions both stances decide the same way; -1 when the stance's own rule decides.
@@ -312,20 +299,9 @@ namespace
             return 1.0f;
         if (PICKS_TARGETS.count(name))
             return 0.0f;
-        StopFighting(bot, botAI);
-        if (ENGAGES.count(name))
+        TofuBots::Fight::StopFighting(bot, botAI);
+        if (TofuBots::Fight::StartsFight(bot, botAI, action))
             return 0.0f;
-        if (dynamic_cast<AttackAction*>(action))
-            return 0.0f;
-        if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
-        {
-            Unit* target = cast->GetTarget();
-            if (target && target != bot && bot->IsValidAttackTarget(target))
-                return 0.0f;
-            // heals, cures, and buffs on others are positive; area spells around the bot are cast on itself (or on no target)
-            if ((!target || target == bot) && HarmfulSpell(botAI, cast))
-                return 0.0f;
-        }
         return -1.0f;
     }
 
@@ -528,6 +504,46 @@ namespace
     std::atomic<bool> registered{ false }; // the contexts are in the registries (set on the world thread before any bot uses them)
 }
 
+namespace TofuBots::Fight
+{
+    void StopFighting(Player* bot, PlayerbotAI* botAI)
+    {
+        for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+            if (HostileCast(bot, bot->GetCurrentSpell(type)))
+                bot->InterruptSpell(type, false);
+        if (!bot->GetVictim() && !bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+            return;
+        bot->AttackStop();
+        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
+        bot->SetSelection(ObjectGuid::Empty);
+    }
+
+    bool PicksTarget(Action* action) { return PICKS_TARGETS.count(action->getName()) != 0; }
+
+    bool IsCommand(Action* action)
+    {
+        std::string const name = action->getName();
+        return ATTACK_COMMANDS.count(name) || COMMANDS.count(name) || StartsWith(name, TOFU_MARK_PREFIX) || StartsWith(name, TOFU_TAG_PREFIX);
+    }
+
+    bool StartsFight(Player* bot, PlayerbotAI* botAI, Action* action)
+    {
+        if (PicksTarget(action) || ENGAGES.count(action->getName()) || dynamic_cast<AttackAction*>(action))
+            return true;
+        CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+        if (!cast)
+            return false;
+        Unit* target = cast->GetTarget();
+        if (target && target != bot && bot->IsValidAttackTarget(target))
+            return true;
+        // heals, cures, and buffs on others are positive; area spells around the bot are cast on itself (or on no target)
+        return (!target || target == bot) && HarmfulSpell(botAI, cast);
+    }
+
+    bool Recalling(Player* bot) { return bot && ::Recalling(bot); }
+}
+
 class TofuBotPassive_WorldScript : public WorldScript
 {
 public:
@@ -625,7 +641,7 @@ public:
         bool const onStance = (OnStance(botAI) && !TofuBots::Orders::Attacking(player)) || Recalling(player);
         if (onStance && player->IsAlive())
         {
-            StopFighting(player, botAI);
+            TofuBots::Fight::StopFighting(player, botAI);
             bool const any = HoldMinions(player);
             if (any && !held)
             {

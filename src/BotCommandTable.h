@@ -42,6 +42,7 @@ namespace TofuBots::Model
         { "set mount", Rest::Needed, Kind::SetMount, "Mount" },
         { "grind", Rest::Nothing, Kind::SetStance, "Aggressive" },
         { "formation", Rest::Needed, Kind::SetOther, "Formation" },
+        { "job", Rest::Needed, Kind::SetOther, "Job" },
         { "dailies", Rest::Nothing, Kind::SetOther, "Job: Dailies" },
         { "gathering", Rest::Needed, Kind::SetOther, "Job: Gathering" },
 
@@ -70,8 +71,8 @@ namespace TofuBots::Model
 
         // Orders: preparing.
         { "rebuff", Rest::Nothing, Kind::TaskOrder, "Re-Buff", Task::Moment },
-        { "eat", Rest::Nothing, Kind::TaskOrder, "Rest Up", Task::Moment, "Resting" },
-        { "drink", Rest::Nothing, Kind::TaskOrder, "Rest Up", Task::Moment, "Resting" },
+        { "eat", Rest::Nothing, Kind::TaskOrder, "Rest Up", Task::Resting, "Resting" },
+        { "drink", Rest::Nothing, Kind::TaskOrder, "Rest Up", Task::Resting, "Resting" },
         { "revive party", Rest::Nothing, Kind::TaskOrder, "Revive via Spell or Item", Task::Reviving, "Reviving" },
 
         // Orders: a target, quests, vehicles.
@@ -109,6 +110,7 @@ namespace TofuBots::Model
         { "formation", Rest::Nothing, Kind::Control, "Show Formation" },
         { "formation ?", Rest::Nothing, Kind::Control, "Show Formation" },
         { "gathering", Rest::Nothing, Kind::Control, "Show Gathering" },
+        { "job", Rest::Nothing, Kind::Control, "Show Job" },
         { "spells", Rest::Any, Kind::Control, "Show Spells" },
         { "co ?", Rest::Nothing, Kind::Control, "Show Strategies" },
         { "nc ?", Rest::Nothing, Kind::Control, "Show Strategies" },

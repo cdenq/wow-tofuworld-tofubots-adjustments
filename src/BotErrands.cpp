@@ -630,7 +630,7 @@ public:
                 DropJob(bot->GetGUID());
                 return TofuBots::Tools::Stopped{ job->bank ? "depositing at the guild bank" : "selling and restocking", "" };
             } });
-            TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Errand, [](Player* bot) { return HasJob(bot->GetGUID()); });
+            TofuBots::Controller::RegisterTask(TofuBots::Model::Task::Errand, [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* botAI) { TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Errand); }, true);
             RegisterIn<WarriorAiObjectContext, PaladinAiObjectContext, DruidAiObjectContext, DKAiObjectContext, HunterAiObjectContext, MageAiObjectContext, PriestAiObjectContext, RogueAiObjectContext, ShamanAiObjectContext, WarlockAiObjectContext>();
             std::call_once(spawnCacheOnce, BuildSpawnCache);
             LOG_INFO("module", "TofuBotsAdjustments: errands enabled (sell and restock, deposit guild bank; within {} yards on the bot's map).", static_cast<uint32>(searchRange));
