@@ -64,6 +64,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotContainers.h"
 #include "BotToggles.h"
 #include "BotTools.h"
 #include "TofuAutonomousAlt.h"
@@ -556,13 +557,13 @@ namespace
         return best;
     }
 
-    // Starts the trip when a vendor or a guild bank is near. Returns false when neither is (nothing to do).
+    // The trip after "stop fishing": fishing is over, so it follows the automatic behavior switches. Returns false with nothing near to do.
     bool StartService(Player* bot)
     {
         if (settings.serviceRange <= 0.0f || HasServiceJob(bot->GetGUID()))
             return false;
-        Creature* vendor = NearestVendor(bot, settings.serviceRange);
-        GameObject* bank = bot->GetGuildId() ? NearestGuildBank(bot, settings.serviceRange) : nullptr;
+        Creature* vendor = TofuAutonomousAlt::IsAutoBehaviorOn(bot, TofuAutonomousAlt::AutoBehavior::Vendor) ? NearestVendor(bot, settings.serviceRange) : nullptr;
+        GameObject* bank = bot->GetGuildId() && TofuAutonomousAlt::IsAutoBehaviorOn(bot, TofuAutonomousAlt::AutoBehavior::GuildBank) ? NearestGuildBank(bot, settings.serviceRange) : nullptr;
         if (!vendor && !bank)
             return false;
         ServiceJob job;
@@ -910,7 +911,8 @@ namespace
     //      short -> to the nearest guild vault for the rest; no guild, no vault, or the bank refused -> ask the master for the gold (said once) and keep fishing,
     //      going as soon as its money covers it. A rank the trainer will not teach yet (level) is skipped.
     //   4. Open every lootable, unlocked item in the bags (junk boxes, clams); locked lockboxes stay shut. Fewer than BAG_MARGIN free slots -> sell junk at the
-    //      nearest vendor and deposit at the nearest guild vault within TrainRange; neither, or still short afterwards -> stop and report.
+    //      nearest vendor, deposit at the nearest guild vault within TrainRange, and fish on. Part of fishing (Chris, 2026-12-24), so the automatic behavior switches do not stop it.
+    //      Short afterwards, or neither in range -> it fishes on until its bags are completely full, tries once more, and only then stops and reports.
     //   5. Fishing: cast from where it stands when water is in reach, else walk to its last spot, else to the nearest shore with water within WaterRange; none -> stop and report.
     // A skill-up of Fishing and every looted item wake the loop at once; otherwise it checks every LOOP_CHECK_MS. A fight puts the weapons back on and the loop goes on after it.
     // A movement command of the master ends it (BotTools.cpp); a relog or strategy reset does not.
@@ -947,7 +949,9 @@ namespace
         uint32 askedMs = 0;
         uint32 lastCheckMs = 0;
         bool wake = true;
-        bool afterBagTrip = false;  // the last bag trip just ended: still short means stop
+        bool afterBagTrip = false;  // the last bag trip just ended
+        bool tight = false;         // a bag trip could not free BAG_MARGIN slots, or there is nowhere to go: it fishes on until no slot is free
+        bool bankFull = false;      // the last deposit left items in the bags (tabs full, or the rank cannot deposit)
         uint32 vaultRefusedMs = 0;  // the guild bank refused gold: ask the master instead for TRAIN_RETRY_MS
         uint32 trainFailedMs = 0;   // a trip to the trainer failed: no new one for TRAIN_RETRY_MS
         uint32 castFails = 0;       // Auto-Fishing would not start at a spot it walked to
@@ -1104,70 +1108,36 @@ namespace
         return false;
     }
 
-    // An item in the bags the bot can open: it carries loot (junk boxes, clams, crates), is not a wrapped gift, and is not locked (a lockbox that was never picked).
-    bool CanOpen(Item* item)
-    {
-        ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-        if (!proto || !proto->HasFlag(ITEM_FLAG_HAS_LOOT) || item->IsWrapped())
-            return false;
-        if (proto->LockID && item->IsLocked())
-            return false;
-        return !item->IsInTrade() && !item->IsEquipped();
-    }
-
-    // Opens one such item through the client's handler (WorldSession::HandleOpenItemOpcode: the core's checks and OnPlayerBeforeOpenItem hooks run), takes everything that fits, and closes the loot (an emptied item is destroyed). Returns true when it opened one.
+    // Opens one container in the bags (BotContainers.h) that is not in keepShut. Returns true when it opened one.
     bool OpenOneItem(Player* bot, std::string& opened, std::set<ObjectGuid::LowType>& keepShut)
     {
         if (!bot->GetLootGUID().IsEmpty())
             return false;
         for (Item* item : BagItems(bot))
         {
-            if (!CanOpen(item) || keepShut.count(item->GetGUID().GetCounter()))
+            bool const byUse = TofuBots::Containers::OpensByUse(item);
+            if ((!byUse && !TofuBots::Containers::CanOpen(item)) || keepShut.count(item->GetGUID().GetCounter()))
                 continue;
             ObjectGuid const itemGuid = item->GetGUID();
+            uint32 const count = item->GetCount();
             opened = item->GetTemplate()->Name1;
-            WorldPacket packet(CMSG_OPEN_ITEM, 2);
-            packet << item->GetBagSlot() << item->GetSlot();
-            bot->GetSession()->HandleOpenItemOpcode(packet);
-            if (bot->GetLootGUID() != itemGuid)
+            if (byUse)
             {
-                keepShut.insert(itemGuid.GetCounter()); // the core refused it; nothing is open, and it is not tried again (the next item gets its turn)
+                // A spell, so the line comes in first; the loop casts it again at once.
+                bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
+                bot->InterruptNonMeleeSpells(false);
+                TofuBots::Containers::Use(bot, item);
+                Item* left = bot->GetItemByGuid(itemGuid);
+                if (!left || left->GetCount() < count)
+                    return true;
+                keepShut.insert(itemGuid.GetCounter());
                 return false;
             }
-            Item* open = bot->GetItemByGuid(itemGuid);
-            if (open)
-            {
-                Loot* loot = &open->loot;
-                uint32 slots = uint32(loot->items.size());
-                QuestItemMap const& questItems = loot->GetPlayerQuestItems();
-                auto questItr = questItems.find(bot->GetGUID());
-                if (questItr != questItems.end())
-                    slots += uint32(questItr->second->size());
-                for (uint32 slot = 0; slot < slots && slot <= 0xFF; ++slot)
-                {
-                    QuestItem* questItem = nullptr;
-                    QuestItem* ffaItem = nullptr;
-                    QuestItem* condItem = nullptr;
-                    LootItem* lootItem = loot->LootItemInSlot(slot, bot, &questItem, &ffaItem, &condItem);
-                    if (!lootItem)
-                        continue;
-                    bool const looted = questItem ? questItem->is_looted : (ffaItem ? ffaItem->is_looted : (condItem ? condItem->is_looted : lootItem->is_looted));
-                    if (looted || !lootItem->AllowedForPlayer(bot, loot->sourceWorldObjectGUID))
-                        continue;
-                    InventoryResult msg = EQUIP_ERR_OK;
-                    bot->StoreLootItem(uint8(slot), loot, msg);
-                }
-                if (loot->gold > 0)
-                {
-                    bot->ModifyMoney(loot->gold);
-                    loot->gold = 0;
-                }
-            }
-            bot->GetSession()->DoLootRelease(itemGuid);
-            // An emptied item is destroyed by the release; one still holding loot (it did not fit, or is not the bot's to take) is left shut from now on.
+            bool const open = TofuBots::Containers::Open(bot, item);
+            // The core refused it, or it still holds loot that did not fit: left shut until the next bag trip.
             if (bot->GetItemByGuid(itemGuid))
                 keepShut.insert(itemGuid.GetCounter());
-            return true;
+            return open;
         }
         return false;
     }
@@ -1591,20 +1561,31 @@ namespace
                     return true;
             }
 
-            // 4. Bags: open what can be opened, then keep BAG_MARGIN slots free.
+            // 4. Bags: open what can be opened, then keep BAG_MARGIN slots free as long as a vendor or the guild bank can make room.
             std::string opened;
-            if (bot->GetFreeInventorySpace() >= BAG_MARGIN && OpenOneItem(bot, opened, loop.keepShut))
+            uint32 const free = bot->GetFreeInventorySpace();
+            if ((free >= BAG_MARGIN || (loop.tight && free)) && OpenOneItem(bot, opened, loop.keepShut))
             {
                 TrainLog(bot, "opened " + opened);
                 loop.wake = true;
                 SetLoop(guid, loop);
                 return true;
             }
-            if (bot->GetFreeInventorySpace() < BAG_MARGIN)
+            if (free >= BAG_MARGIN)
+                loop.tight = false;
+            else if (loop.afterBagTrip)
             {
-                if (loop.afterBagTrip)
-                    return Stop(loop, "My bags are still full after selling and banking.");
-                return StartBagTrip(loop);
+                if (!free)
+                    return Stop(loop, !loop.hasBank ? "My bags are full, and I cannot reach a guild bank." : loop.bankFull ? "My bags are full, and so are the guild bank tabs I may use." : "My bags are still full after selling and banking.");
+                loop.tight = true;
+            }
+            else if (!loop.tight || !free)
+            {
+                if (StartBagTrip(loop))
+                    return true;
+                if (!free)
+                    return Stop(loop, "My bags are full, and no vendor or guild bank is within " + YardsText(settings.trainRange) + ".");
+                loop.tight = true;
             }
             loop.afterBagTrip = false;
 
@@ -1644,12 +1625,14 @@ namespace
             return true;
         }
 
+        // False when neither a vendor nor a guild vault is in range.
         bool StartBagTrip(TrainLoop& loop)
         {
             std::optional<VendorSpawn> vendor = NearestVendorSpawn(bot, settings.trainRange);
             std::optional<VaultSpawn> bank = bot->GetGuildId() ? NearestVault(bot, settings.trainRange) : std::nullopt;
             if (!vendor && !bank)
-                return Stop(loop, "My bags are full, and no vendor or guild bank is within " + YardsText(settings.trainRange) + ".");
+                return false;
+            loop.bankFull = false;
             loop.hasVendor = vendor.has_value();
             loop.hasBank = bank.has_value();
             float legs = 0.0f;
@@ -1862,6 +1845,7 @@ namespace
                 {
                     if (std::optional<BankResult> result = TakeBankResult(guid))
                     {
+                        loop.bankFull = result->ran && result->failed;
                         if (result->ran && result->deposited)
                             TrainSay(bot, botAI, "Deposited in the guild bank", std::to_string(result->deposited) + " items");
                         return EndBagTrip(loop);
@@ -1921,16 +1905,24 @@ namespace
         bool EndBagTrip(TrainLoop& loop)
         {
             loop.afterBagTrip = true;
+            loop.keepShut.clear(); // there may be room for their loot now
             return BackToDecide(loop);
         }
 
-        // A trip that failed: a bag trip ends (the next check stops when the bags are still full), a rank trip waits TRAIN_RETRY_MS, a water walk searches again.
+        // A trip that failed: a bag trip goes on to the guild bank when the vendor was the problem, else it ends (step 4 decides), a rank trip waits TRAIN_RETRY_MS, a water walk searches again.
         bool TripFailed(TrainLoop& loop, std::string const& text)
         {
             TrainLog(bot, "trip failed: " + text);
             switch (loop.phase)
             {
                 case LoopPhase::Vendor:
+                    if (loop.hasBank)
+                    {
+                        loop.phase = LoopPhase::Bank;
+                        BeginTrip(loop, 2.0f * bot->GetExactDist(loop.vault.x, loop.vault.y, loop.vault.z));
+                        return true;
+                    }
+                    [[fallthrough]];
                 case LoopPhase::Bank:
                 case LoopPhase::BankWait:
                     TrainSayOnce(bot, botAI, text);
