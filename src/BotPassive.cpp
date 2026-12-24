@@ -7,10 +7,12 @@
  * Pacifist also stops spells that harm or hit enemies around the bot (any spell that is not positive, such as Thunder Clap, Consecration, Frost Nova, or Fan of Knives, and the attacking totems and traps).
  * Switching to either stance mid-fight stops the fight at once: a check every STOP_CHECK_MS per own bot interrupts a hostile cast or channel, turns off auto attack and Auto Shot, clears the target, and sends its pet and guardians back to follow on passive (their stance goes back to Playerbots.DefaultPetStance when the bot leaves the stance). The movement mode is untouched: on Follow the bot follows its master also while still in combat (stock "follow" is only in the non-combat engine), on Full Stay it stays, and on Hold Ground it returns to its spot.
  * The master's commands run over the stance (Chris, 2026-12-22): on an attack command the stance rests, pets included, until the order ends (BotOrders.cpp, Attacking), so the bot fights, heals, and cures as its class does, then it goes back to the stance without a word. "summon" and the Tofu "mark" and "tag" always run.
+ * Follow in a fight (Chris, 2026-12-23): the master's Follow ("follow", or "nc" with "+follow") calls a bot on Defensive or Aggressive back too. A bot that fights more than RECALL_NEAR yards from him drops the fight and runs to him under the Passive rules, pets included; once there, or after RECALL_LIMIT_MS, its stance decides again, so it fights on when the group is still attacked. An attack command, Full Stay, Hold Ground, Pacifist, and Passive end the way back. Strategy "tofu recall", both engines, on every own bot. A line with an "@..." prefix calls no one back.
  * Random bots and selfbots keep stock passive (the stock multiplier) and never get pacifist. No playerbots file is edited: the strategy and trigger contexts are added to the ten class registries on the first world tick, which replaces the stock creator of "passive".
  */
 
 #include "Config.h"
+#include "Group.h"
 #include "Log.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -20,11 +22,14 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "MoveSpline.h"
+#include "TargetedMovementGenerator.h"
 #include "Timer.h"
 
 #include "Action.h"
 #include "AttackAction.h"
 #include "GenericSpellActions.h"
+#include "MovementActions.h"
 #include "Multiplier.h"
 #include "NamedObjectContext.h"
 #include "PassiveMultiplier.h"
@@ -48,7 +53,9 @@
 #include "BotOrders.h"
 #include "TofuBotsCommon.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <mutex>
 #include <set>
 #include <string>
@@ -61,6 +68,8 @@ namespace
     std::string const PASSIVE_MULTIPLIER = "tofu passive";
     std::string const PACIFIST_MULTIPLIER = "tofu pacifist";
     std::string const T_STANCE_FOLLOW = "tofu stance follow";
+    std::string const RECALL = "tofu recall"; // strategy, trigger, action, and multiplier
+    std::string const RECALL_ENTRY = "+tofu recall";
     std::string const FOLLOW_ACTION = "follow";      // stock action
     std::string const STAY_NAME = "stay";            // stock strategy (Full Stay)
     std::string const HOLD_NAME = "hold ground";     // BotStances.cpp
@@ -81,6 +90,10 @@ namespace
 
     constexpr uint32 STOP_CHECK_MS = 200;               // how often an own bot on Pacifist or Passive is checked for a fight to drop
     constexpr uint32 STANCE_FOLLOW_CHECK_MS = 500;
+    constexpr float RECALL_NEAR = 10.0f;                // a called back bot has arrived this close to its master
+    constexpr uint32 RECALL_LIMIT_MS = 15 * IN_MILLISECONDS;
+    constexpr uint32 RECALL_WAIT_MS = 10 * IN_MILLISECONDS; // a heard Follow waits this long for its strategy to come on
+    constexpr float RECALL_RELEVANCE = ACTION_EMERGENCY + 5.0f;
 
     bool enable = false;
 
@@ -113,8 +126,81 @@ namespace
         bool petsHeld = false; // this file set the bot's pets passive
     };
 
+    struct Recall
+    {
+        uint32 sinceMs = 0;   // heard, or running since then
+        bool running = false;
+    };
+
     std::mutex stateLock;
     std::unordered_map<ObjectGuid, StanceState> states; // by bot
+    std::unordered_map<ObjectGuid, Recall> recalls;     // by bot, under stateLock
+    std::atomic<uint32> recallCount{ 0 };               // its size: no lock while nobody is called back
+
+    bool Recalling(Player* bot)
+    {
+        if (!recallCount)
+            return false;
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = recalls.find(bot->GetGUID());
+        return it != recalls.end() && it->second.running;
+    }
+
+    // The master's Follow, as Unbot's button and the stock shortcut send it.
+    bool IsFollowLine(std::string msg)
+    {
+        std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        size_t const start = msg.find_first_not_of(' ');
+        if (start == std::string::npos)
+            return false;
+        msg = msg.substr(start, msg.find_last_not_of(' ') - start + 1);
+        return msg == FOLLOW_ACTION || (StartsWith(msg, "nc ") && msg.find("+" + FOLLOW_ACTION) != std::string::npos);
+    }
+
+    void NoteFollow(Player* master, Player* bot)
+    {
+        if (!bot || bot == master || !bot->IsInWorld())
+            return;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI || botAI->GetMaster() != master || !IsOwnStanceBot(bot, botAI))
+            return;
+        std::lock_guard<std::mutex> guard(stateLock);
+        recalls[bot->GetGUID()] = { getMSTime(), false };
+        recallCount = static_cast<uint32>(recalls.size());
+    }
+
+    // On the bot's own update: starts the way back once Follow is on, and ends it.
+    void CheckRecall(Player* bot, PlayerbotAI* botAI)
+    {
+        if (!recallCount)
+            return;
+        Recall recall;
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            auto it = recalls.find(bot->GetGUID());
+            if (it == recalls.end())
+                return;
+            recall = it->second;
+        }
+        Player* master = botAI->GetMaster();
+        uint32 const age = getMSTimeDiff(recall.sinceMs, getMSTime());
+        bool const follows = botAI->HasStrategy(FOLLOW_ACTION, BOT_STATE_NON_COMBAT) && !HasEither(botAI, STAY_NAME); // follow turns Hold Ground off (BotStances.cpp)
+        bool const fits = bot->IsAlive() && master->IsInWorld() && master->GetMap() == bot->GetMap() && !bot->IsInFlight() && !bot->GetVehicle() && !OnStance(botAI) && !TofuBots::Orders::Attacking(bot) && bot->GetExactDist(master) > RECALL_NEAR;
+        bool over = !fits || age >= (recall.running ? RECALL_LIMIT_MS : RECALL_WAIT_MS);
+        if (!over && recall.running)
+            over = !follows;
+        else if (!over && follows)
+            over = !bot->IsInCombat() && !bot->GetVictim();
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = recalls.find(bot->GetGUID());
+        if (it == recalls.end() || it->second.sinceMs != recall.sinceMs)
+            return;
+        if (over)
+            recalls.erase(it);
+        else if (!recall.running && follows)
+            it->second = { getMSTime(), true };
+        recallCount = static_cast<uint32>(recalls.size());
+    }
 
     // ---------------------------------------------------------------- stopping a fight
 
@@ -281,6 +367,74 @@ namespace
         PassiveMultiplier stock;
     };
 
+    // ---------------------------------------------------------------- called back by Follow
+
+    // The Passive rules for the way back: no fight, spell, or meal of its own.
+    class TofuRecallMultiplier : public Multiplier
+    {
+    public:
+        TofuRecallMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, RECALL) {}
+
+        float GetValue(Action* action) override
+        {
+            if (!action || !bot || !Recalling(bot))
+                return 1.0f;
+            std::string const name = action->getName();
+            if (name == RECALL)
+                return 1.0f;
+            float const common = CommonRule(bot, botAI, action, name);
+            if (common >= 0.0f)
+                return common;
+            return FOOD.count(name) || dynamic_cast<CastSpellAction*>(action) ? 0.0f : 1.0f;
+        }
+    };
+
+    class TofuRecallTrigger : public Trigger
+    {
+    public:
+        TofuRecallTrigger(PlayerbotAI* botAI) : Trigger(botAI, RECALL) {}
+
+        bool IsActive() override { return bot && Recalling(bot); }
+    };
+
+    // True all the way, so nothing below it moves the bot elsewhere.
+    class TofuRecallAction : public MovementAction
+    {
+    public:
+        TofuRecallAction(PlayerbotAI* botAI) : MovementAction(botAI, RECALL) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            Player* master = botAI->GetMaster();
+            if (!master || master->GetMap() != bot->GetMap() || bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || bot->HasUnitState(UNIT_STATE_ROOT))
+                return false;
+            // A follow left over from before may be of someone else, or stopped: the core moves it again only when its target moves.
+            if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE && !bot->movespline->Finalized())
+            {
+                auto* current = static_cast<FollowMovementGenerator<Player>*>(bot->GetMotionMaster()->top());
+                if (current && current->GetTarget() == master)
+                    return true;
+            }
+            UpdateMovementState();
+            bot->InterruptNonMeleeSpells(false);
+            bot->GetMotionMaster()->Clear();
+            bot->GetMotionMaster()->MoveFollow(master, sPlayerbotAIConfig.FollowDistance, GetFollowAngle());
+            return true;
+        }
+    };
+
+    class TofuRecallStrategy : public Strategy
+    {
+    public:
+        TofuRecallStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+        std::string const getName() override { return RECALL; }
+
+        void InitTriggers(std::vector<TriggerNode*>& triggers) override { triggers.push_back(new TriggerNode(RECALL, { NextAction(RECALL, RECALL_RELEVANCE) })); }
+
+        void InitMultipliers(std::vector<Multiplier*>& multipliers) override { multipliers.push_back(new TofuRecallMultiplier(botAI)); }
+    };
+
     // ---------------------------------------------------------------- following in combat
 
     // On Follow (stock "follow" in the non-combat engine, no Full Stay or Hold Ground) the bot keeps following its master while it is still in combat; stock "follow" exists only in the non-combat engine.
@@ -334,20 +488,41 @@ namespace
         {
             creators[PASSIVE_NAME] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuPassiveStrategy(botAI); };
             creators[PACIFIST_NAME] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuPacifistStrategy(botAI); };
+            creators[RECALL] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuRecallStrategy(botAI); };
         }
     };
 
     class TofuStanceTriggerContext : public NamedObjectContext<Trigger>
     {
     public:
-        TofuStanceTriggerContext() { creators[T_STANCE_FOLLOW] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuStanceFollowTrigger(botAI); }; }
+        TofuStanceTriggerContext()
+        {
+            creators[T_STANCE_FOLLOW] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuStanceFollowTrigger(botAI); };
+            creators[RECALL] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuRecallTrigger(botAI); };
+        }
     };
+
+    class TofuStanceActionContext : public NamedObjectContext<Action>
+    {
+    public:
+        TofuStanceActionContext() { creators[RECALL] = [](PlayerbotAI* botAI) -> Action* { return new TofuRecallAction(botAI); }; }
+    };
+
+    void AppendStrategy(std::string& list)
+    {
+        if (list.find(RECALL_ENTRY) != std::string::npos)
+            return;
+        if (!list.empty() && list.back() != ',')
+            list += ",";
+        list += RECALL_ENTRY;
+    }
 
     template <class Ctx>
     void RegisterIn()
     {
         Ctx::sharedStrategyContexts.Add(new TofuStanceStrategyContext());
         Ctx::sharedTriggerContexts.Add(new TofuStanceTriggerContext());
+        Ctx::sharedActionContexts.Add(new TofuStanceActionContext());
     }
 
     std::atomic<bool> registered{ false }; // the contexts are in the registries (set on the world thread before any bot uses them)
@@ -366,6 +541,11 @@ public:
 
     void OnUpdate(uint32 /*diff*/) override
     {
+        if (registered)
+        {
+            AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
+            AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+        }
         if (tried)
             return;
         tried = true;
@@ -383,7 +563,9 @@ public:
         RegisterIn<ShamanAiObjectContext>();
         RegisterIn<WarlockAiObjectContext>();
         registered = true;
-        LOG_INFO("module", "TofuBotsAdjustments: pacifist and passive stances for own bots enabled (pacifist never fights but heals and cures; passive does nothing; a fight stops at once on the switch, pets included; on Follow they follow in combat too; attack rests the stance until the order ends; summon, mark, and tag always run; random bots keep stock passive).");
+        AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
+        AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+        LOG_INFO("module", "TofuBotsAdjustments: pacifist and passive stances for own bots enabled (pacifist never fights but heals and cures; passive does nothing; a fight stops at once on the switch, pets included; on Follow they follow in combat too; Follow calls bots on every stance back from a fight; attack rests the stance until the order ends; summon, mark, and tag always run; random bots keep stock passive).");
     }
 
 private:
@@ -394,7 +576,26 @@ private:
 class TofuBotPassive_PlayerScript : public PlayerScript
 {
 public:
-    TofuBotPassive_PlayerScript() : PlayerScript("TofuBotPassive_PlayerScript", { PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_LOGOUT }) {}
+    TofuBotPassive_PlayerScript() : PlayerScript("TofuBotPassive_PlayerScript", { PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
+
+    using PlayerScript::OnPlayerCanUseChat; // keep the base overloads visible
+
+    // Follow is only noted, never blocked.
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Player* receiver) override
+    {
+        if (registered && player && receiver && IsFollowLine(msg))
+            NoteFollow(player, receiver);
+        return true;
+    }
+
+    bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
+    {
+        if (!registered || !player || !group || !IsFollowLine(msg))
+            return true;
+        for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+            NoteFollow(player, itr->GetSource());
+        return true;
+    }
 
     void OnPlayerUpdate(Player* player, uint32 /*diff*/) override
     {
@@ -420,7 +621,8 @@ public:
         if (!TofuBots::IsOwnBot(player))
             return;
 
-        bool const onStance = OnStance(botAI) && !TofuBots::Orders::Attacking(player);
+        CheckRecall(player, botAI);
+        bool const onStance = (OnStance(botAI) && !TofuBots::Orders::Attacking(player)) || Recalling(player);
         if (onStance && player->IsAlive())
         {
             StopFighting(player, botAI);
@@ -445,6 +647,8 @@ public:
             return;
         std::lock_guard<std::mutex> guard(stateLock);
         states.erase(player->GetGUID());
+        recalls.erase(player->GetGUID());
+        recallCount = static_cast<uint32>(recalls.size());
     }
 };
 

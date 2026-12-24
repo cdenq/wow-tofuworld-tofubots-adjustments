@@ -7,6 +7,7 @@
  *  - Full Stay (the stock name "stay", so Unbot's "co +stay" and "nc +stay" and the fishing loop keep working): the stock strategy plus multiplier "tofu full stay": for an own bot, the bot's own movement (AI_MOVES: fleeing, dodging, backing off, going behind, formation and random moves, walking to loot, stock follow, the dailies spread walk and the gathering pull), every reach (ReachTargetAction), and the movement spells (Charge, Intercept, Intervene, Feral Charge, Shadowstep, Blink, Disengage) are 0. Attacks still run, so it fights what is in reach or range, and it turns to face its target ("set facing"). Stock "move to position" (the walk back to the stay spot, which the fishing loop uses after its vendor trip) still runs, so a bot knocked off its spot returns to it (out of combat after the same HOME_WAIT_MS). Summon, commands, and the Tofu job actions still move it.
  *  - The spot (Hold Ground and Full Stay, one per bot, in memory; Chris, 2026-12-21): where the bot stood when its master gave the command ("stay", or "nc" or "co" with "+stay" or "+hold ground", in a whisper, party, or raid chat; giving it again takes the spot again). It is also taken where the bot stands when a mode comes on without a heard command (a login, a feature), after a teleport while alive (a summon), after a map change, while on a boat or zeppelin, and when the bot stands still farther than playerbots' ReactDistance from it and is not on a profession job (BotTools.h). Full Stay keeps the stock "stay" position equal to it, because stock overwrites that position when a fight starts and clears it when the fight ends; a "stay" position someone else sets (summon, the fishing loop) becomes the spot.
  *  - Leftover movement: taking "follow" away does not end the core follow (MoveFollow) that the single formation started, and stock "stay" only stops the current step, so while a mode is on every core follow is cleared (every SPOT_CHECK_MS), and the command itself clears any movement.
+ *  - Report (Chris, 2026-12-23): after a stance or movement command each bot says what it is on now ("Full Stay."), folded into one line for all bots, or "Did not switch to Full Stay." when it is not on it within PRESS_LIMIT_MS. A line with an "@..." prefix gets no report.
  * Random bots and selfbots keep stock stay and follow. No playerbots file is edited: the strategy contexts are added to the ten class registries on the first world tick ("stay" replaces the stock creator).
  */
 
@@ -51,6 +52,7 @@
 
 #include "BotToggles.h"
 #include "BotTools.h"
+#include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -59,6 +61,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -95,6 +98,7 @@ namespace
     constexpr uint32 HOME_WAIT_MS = 1500;       // both modes, out of combat: it walks back after standing still this long
     constexpr uint32 HEARD_REPEAT_MS = 1000;    // the "nc" and "co" halves of one button are one command
     constexpr uint32 HEARD_KEEP_MS = 10000;     // a heard command waits this long for its strategy to come on
+    constexpr uint32 PRESS_LIMIT_MS = 10000;    // a stance or movement command that is not on by then failed
     constexpr uint32 HOLD_CHECK_MS = 500;
     constexpr uint32 REACH_CHECK_MS = 2000;
     constexpr float REACH_MIN_DISTANCE = 15.0f; // closer than this the master counts as reachable
@@ -239,6 +243,8 @@ namespace
         return false;
     }
 
+    void CheckPress(Player* bot, PlayerbotAI* botAI); // below
+
     // Every SPOT_CHECK_MS on the bot's own update: takes, keeps, or drops its spot, and ends leftover movement.
     void CheckSpot(Player* bot, PlayerbotAI* botAI)
     {
@@ -251,6 +257,7 @@ namespace
         }
         if (bot->IsBeingTeleported())
             return;
+        CheckPress(bot, botAI);
         Mode const mode = IsOwnMovementBot(bot, botAI) ? ModeOf(botAI) : Mode::None;
         BotState const engine = botAI->GetState();
         Spot const here = SpotOf(bot);
@@ -352,6 +359,137 @@ namespace
         state.heardFiltered = filtered;
         state.heardMs = now;
         state.heardSpot = SpotOf(bot);
+    }
+
+    // ---------------------------------------------------------------- the report after a stance or movement command
+
+    std::string const FOLLOW_TEXT = "Follow";
+    std::string const STAY_TEXT = "Full Stay";
+    std::string const HOLD_TEXT = "Hold Ground";
+    std::string const DEFENSIVE_TEXT = "Defensive";
+    std::string const AGGRESSIVE_TEXT = "Aggressive";
+    std::string const PACIFIST_TEXT = "Pacifist";
+    std::string const PASSIVE_TEXT = "Passive";
+
+    // What the master asked for and the bot has not confirmed yet; "" = nothing.
+    struct Press
+    {
+        std::string movement;
+        uint32 movementMs = 0;
+        std::string stance;
+        uint32 stanceMs = 0;
+    };
+
+    std::mutex pressLock;
+    std::unordered_map<ObjectGuid, Press> presses; // by bot
+
+    // The movement mode or stance a line asks for. Only the "nc" half of a button counts: it always carries the setting.
+    void ReadPress(std::string msg, std::string& movement, std::string& stance)
+    {
+        std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        size_t const start = msg.find_first_not_of(' ');
+        if (start == std::string::npos)
+            return;
+        msg = msg.substr(start, msg.find_last_not_of(' ') - start + 1);
+        if (msg == FOLLOW_ACTION)
+            movement = FOLLOW_TEXT;
+        else if (msg == STAY_NAME)
+            movement = STAY_TEXT;
+        if (msg.rfind("nc ", 0) != 0)
+            return;
+        auto has = [&msg](char const* part) { return msg.find(part) != std::string::npos; };
+        if (has("+hold ground"))
+            movement = HOLD_TEXT;
+        else if (has("+stay"))
+            movement = STAY_TEXT;
+        else if (has("+follow"))
+            movement = FOLLOW_TEXT;
+        if (has("+passive"))
+            stance = PASSIVE_TEXT;
+        else if (has("+pacifist"))
+            stance = PACIFIST_TEXT;
+        else if (has("+grind"))
+            stance = AGGRESSIVE_TEXT;
+        else if (has("-grind"))
+            stance = DEFENSIVE_TEXT;
+    }
+
+    void NotePress(Player* master, Player* bot, std::string const& movement, std::string const& stance)
+    {
+        if (!bot || bot == master || !bot->IsInWorld())
+            return;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI || botAI->GetMaster() != master || !IsOwnMovementBot(bot, botAI))
+            return;
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(pressLock);
+        Press& press = presses[bot->GetGUID()];
+        if (!movement.empty())
+        {
+            press.movement = movement;
+            press.movementMs = now;
+        }
+        if (!stance.empty())
+        {
+            press.stance = stance;
+            press.stanceMs = now;
+        }
+    }
+
+    // Read from both engines, so a half-applied change does not count as done.
+    std::string MovementText(PlayerbotAI* botAI)
+    {
+        auto either = [botAI](std::string const& name) { return botAI->HasStrategy(name, BOT_STATE_NON_COMBAT) || botAI->HasStrategy(name, BOT_STATE_COMBAT); };
+        switch (ModeOf(botAI))
+        {
+            case Mode::FullStay:
+                return STAY_TEXT;
+            case Mode::HoldGround:
+                return HOLD_TEXT;
+            default:
+                return botAI->HasStrategy(FOLLOW_ACTION, BOT_STATE_NON_COMBAT) && !either(STAY_NAME) ? FOLLOW_TEXT : "";
+        }
+    }
+
+    std::string StanceText(PlayerbotAI* botAI)
+    {
+        auto either = [botAI](char const* name) { return botAI->HasStrategy(name, BOT_STATE_NON_COMBAT) || botAI->HasStrategy(name, BOT_STATE_COMBAT); };
+        if (either("passive"))
+            return PASSIVE_TEXT;
+        if (either("pacifist"))
+            return PACIFIST_TEXT;
+        return botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT) ? AGGRESSIVE_TEXT : DEFENSIVE_TEXT;
+    }
+
+    // On the bot's own update, with every spot check.
+    void CheckPress(Player* bot, PlayerbotAI* botAI)
+    {
+        uint32 const now = getMSTime();
+        std::vector<std::string> lines;
+        {
+            std::lock_guard<std::mutex> guard(pressLock);
+            auto it = presses.find(bot->GetGUID());
+            if (it == presses.end())
+                return;
+            auto settle = [now, &lines](std::string& wanted, uint32 sinceMs, std::string const& current)
+            {
+                if (wanted.empty())
+                    return;
+                if (wanted == current)
+                    lines.push_back(wanted);
+                else if (getMSTimeDiff(sinceMs, now) >= PRESS_LIMIT_MS)
+                    lines.push_back("Did not switch to " + wanted);
+                else
+                    return;
+                wanted.clear();
+            };
+            settle(it->second.movement, it->second.movementMs, MovementText(botAI));
+            settle(it->second.stance, it->second.stanceMs, StanceText(botAI));
+            if (it->second.movement.empty() && it->second.stance.empty())
+                presses.erase(it);
+        }
+        for (std::string const& line : lines)
+            TofuBotReport::Say(bot, line);
     }
 
     // ---------------------------------------------------------------- Hold Ground
@@ -741,8 +879,12 @@ public:
     {
         if (!player)
             return;
-        std::lock_guard<std::mutex> guard(spotLock);
-        spots.erase(player->GetGUID());
+        {
+            std::lock_guard<std::mutex> guard(spotLock);
+            spots.erase(player->GetGUID());
+        }
+        std::lock_guard<std::mutex> guard(pressLock);
+        presses.erase(player->GetGUID());
     }
 
     // A teleport (a summon) moves the spot along; one by a spell of the bot (Blink) does not. Never blocks it.
@@ -763,16 +905,32 @@ public:
         bool filtered = false;
         if (enable && player && receiver && IsSpotCommand(msg, filtered))
             NoteCommand(player, receiver, filtered);
+        std::string movement, stance;
+        if (enable && player && receiver)
+            ReadPress(msg, movement, stance);
+        if (!movement.empty() || !stance.empty())
+            NotePress(player, receiver, movement, stance);
         return true;
     }
 
     bool OnPlayerCanUseChat(Player* player, uint32 /*type*/, uint32 /*language*/, std::string& msg, Group* group) override
     {
+        if (!enable || !player || !group)
+            return true;
         bool filtered = false;
-        if (!enable || !player || !group || !IsSpotCommand(msg, filtered))
+        bool const spot = IsSpotCommand(msg, filtered);
+        std::string movement, stance;
+        ReadPress(msg, movement, stance);
+        bool const press = !movement.empty() || !stance.empty();
+        if (!spot && !press)
             return true;
         for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
-            NoteCommand(player, itr->GetSource(), filtered);
+        {
+            if (spot)
+                NoteCommand(player, itr->GetSource(), filtered);
+            if (press)
+                NotePress(player, itr->GetSource(), movement, stance);
+        }
         return true;
     }
 };

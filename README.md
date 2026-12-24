@@ -233,7 +233,7 @@ Whisper or party chat `skills` from the bot's master (own bots only). The bot an
 
 ### Strategy sync (`src/BotStrategySync.cpp`, no keys)
 
-At an altbot's or class bot's login, playerbots applies the `co` and `nc` lists it saved at the bot's last strategy change (`PlayerbotRepository::Load`), which drops any Tofu strategy added since. Every 5 s each bot that is not a random bot gets back every `+tofu ...` strategy of `Playerbots.CombatStrategies` and `NonCombatStrategies` it lacks, so new commands (such as `skills`) work on every bot. Log: `TofuBotsAdjustments: put strategy '<name>' back on <bot> (<engine> engine; its saved strategy list did not have it).`
+At an altbot's or class bot's login, playerbots applies the `co` and `nc` lists it saved at the bot's last strategy change (`PlayerbotRepository::Load`), which drops any Tofu strategy added since (the fork leaves the saved stance and movement strategies out, so a player's bots always log in on Defensive and Follow). Every 5 s each bot that is not a random bot gets back every `+tofu ...` strategy of `Playerbots.CombatStrategies` and `NonCombatStrategies` it lacks, so new commands (such as `skills`) work on every bot. Log: `TofuBotsAdjustments: put strategy '<name>' back on <bot> (<engine> engine; its saved strategy list did not have it).`
 
 ### Pacifist and Passive stances (`src/BotPassive.cpp`, key `TofuBotsAdjustments.Passive.Enable`)
 
@@ -243,6 +243,8 @@ Unbot's stance buttons pick one of four stances for a player's own bots: Defensi
 - `passive` (the stock name, so random bots keep stock passive): does nothing but take commands, follow or stay, and mount; no spells (heals, cures, and buffs included), no eating or drinking.
 
 The master's commands run over the stance: on an attack command the stance rests, pets included, until the order ends (Orders, below), then it returns without a word. Summon, `mark`, and `tag` always run. The stock `follow` whisper removes `passive` (stock behavior); Unbot's Follow button does not.
+
+Follow in a fight (`follow`, or `nc` with `+follow`) calls a bot on Defensive or Aggressive back: when it fights more than 10 yards from you it drops the fight and runs to you, pets included, casting nothing. Once it is within 10 yards, or after 15 s, its stance decides again, so it fights on when your group is still attacked. An attack command, Full Stay, Hold Ground, Pacifist, or Passive ends the way back. Strategy `tofu recall`, both engines. A line with an `@...` prefix calls no one back.
 
 ### Orders (`src/BotOrders.cpp`, no keys)
 
@@ -267,6 +269,8 @@ The master's one-off commands, for his own bots, on top of the stance and the mo
 - Hold Ground (new strategy `hold ground`, both engines; off while the bot also has `follow`): the bot holds the spot where it stood when you gave the command (below). Within 10 yards of it the bot moves as stock lets it (steps up to melee, backs off to cast or shoot, dodges, walks to heal); it never flees, never reaches or charges a target farther than 10 yards plus that reach from the spot, and walks back to the spot (out of combat after standing still for 1.5 s, in combat when it is more than 13 yards off).
 - Full Stay (the stock name `stay`): none of the bot's own movement (no dodging, backing off, reaching, going behind, formation moves, or walking to loot) and no Charge, Intercept, Intervene, Feral Charge, Shadowstep, Blink, or Disengage; it attacks what is in reach or range and turns to face its target. Knocked off its spot, it walks back to it (stock `move to position`). Summon, commands, and the Tofu fishing, training, and errand trips still move it.
 - The spot of Hold Ground and Full Stay: where the bot stood when you gave the command (Unbot's buttons, `stay`, or `nc`/`co` with `+stay` or `+hold ground`, in a whisper, party, or raid chat). It lasts through fights; giving the command again takes a new one, and a summon or another teleport moves it to where the bot lands. It is kept in memory: after a login the bot holds where it stands. A bot that stands still more than `Playerbots.ReactDistance` yards away takes a new spot there. While either mode is on, a core follow left over from the formation is ended, so the bot does not trail you.
+
+After a stance or movement command (Unbot's buttons, `follow`, `stay`, or `nc` with one of them) your bots report what they are on now in one line: `Full Stay: all 19 bots.` A bot that is not on it after 10 s says `Did not switch to Full Stay.` A line with an `@...` prefix gets no report.
 
 Random bots and selfbots keep stock follow and stay.
 
