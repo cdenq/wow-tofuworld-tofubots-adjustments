@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the server side of Unbot's Strategy Editor: a bot's job (BotJobs.h) and role (BotRoles.h), for one bot or for every own bot of a class. No conf keys.
+ * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Strategy Editor: a bot's job (BotJobs.h) and role (BotRoles.h), for one bot or for every own bot of a class. No conf keys.
  *
- * Unbot asks with commands on the core's addon command channel, as the invite windows do (BotInvite.cpp):
+ * TofuBot asks with commands on the core's addon command channel, as the invite windows do (BotInvite.cpp):
  *   ".tofuedit state"
  *   ".tofuedit set <job|role> <word> <scope>": words as the chat commands "job" and "role" have them
  *   ".tofuedit reset <scope>": job Normal, role Auto, stance Defensive, Follow, and playerbots' saved strategy changes gone (what "reset botAI" does, and the stance)

@@ -3,7 +3,7 @@
  *
  * The core (Spell::EffectBind) stores the player's new home (Player::SetHomebind) and then sends him SMSG_PLAYERBOUND, which it sends at no other time. ServerScript::CanPacketSend sees that packet on his map thread and queues the place; the world thread gives the same home to every own bot of his party or raid that is online, wherever it stands. No playerbots file is edited and there is no conf key.
  *
- * A bot whose automatic hearthstone is off (BotAutoBehaviors.h) is left alone. "sync hearthstone" (Unbot) sets it at any time, wherever the bot stands, to the home its master has now.
+ * A bot whose automatic hearthstone is off (BotAutoBehaviors.h) is left alone. "sync hearthstone" (TofuBot) sets it at any time, wherever the bot stands, to the home its master has now.
  *
  * Skipped: a bot whose faction the innkeeper attacks, since it could not stay there. One report by the report standard: "Hearthstone set to <place>: all <n> bots."
  */

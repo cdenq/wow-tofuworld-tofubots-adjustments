@@ -118,7 +118,7 @@ namespace TofuBots::Model
         { "co ?", Rest::Nothing, Kind::Control, "Show Strategies" },
         { "nc ?", Rest::Nothing, Kind::Control, "Show Strategies" },
 
-        // Unbot buttons whose command does not exist yet.
+        // TofuBot buttons whose command does not exist yet.
         { "combat setup", Rest::Nothing, Kind::TaskOrder, "Combat Setup", Task::Moment },
         { "self buffs", Rest::Nothing, Kind::TaskOrder, "Self Buffs", Task::Moment },
         { "cooldowns", Rest::Nothing, Kind::Control, "Check Cooldowns" },

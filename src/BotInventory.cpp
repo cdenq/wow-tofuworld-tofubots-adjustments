@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the server side of Unbot's Manage Inventory window (Chris, 2026-12-24): one own bot's worn gear, bags, and bank, and what the player does with them there. No conf keys.
+ * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Manage Inventory window (Chris, 2026-12-24): one own bot's worn gear, bags, and bank, and what the player does with them there. No conf keys.
  *
  * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags). Moving between bags and bank works anywhere. A sell mark is kept per stack as toggle "sell <item GUID>" (BotToggles.h) with the item's entry as its value; mod-autonomous-altbots sells marked stacks at the next Sell and Restock and never deposits them. Marks of items that are gone are purged at startup (BotToggles.cpp).
  *

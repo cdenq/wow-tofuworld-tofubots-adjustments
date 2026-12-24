@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): Loot Nearby (Chris, 2026-12-24). The bot goes to everything it may loot within RANGE yards, nearest first, in every loot method, Free For All included, and takes all that the core lets it take.
  *
- * By order ("add all loot", Unbot's Loot Nearby): corpses, chests, objects on the ground that hold an item its quests need, and objects that a quest wants clicked. By itself (the automatic behavior "loot", BotAutoBehaviors.cpp, begun by the controller in Default): corpses and the objects that hold a needed quest item, nothing else. Never herbs, ore, fishing pools, or skins: those are Gather and Fish. Never the bot's quest items: those are "qitem".
+ * By order ("add all loot", TofuBot's Loot Nearby): corpses, chests, objects on the ground that hold an item its quests need, and objects that a quest wants clicked. By itself (the automatic behavior "loot", BotAutoBehaviors.cpp, begun by the controller in Default): corpses and the objects that hold a needed quest item, nothing else. Never herbs, ore, fishing pools, or skins: those are Gather and Fish. Never the bot's quest items: those are "qitem".
  *
  * Why not stock "loot": it refuses in a Free For All group (Playerbots.FreeMethodLoot 0), sees only LootDistance yards, and gathers and skins along the way. The controller turns the stock loot actions off for the bots it runs live; this task walks by itself and uses only stock "open loot", whose reply stock "store loot" handles.
  *

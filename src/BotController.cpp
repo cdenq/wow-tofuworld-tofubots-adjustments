@@ -506,7 +506,7 @@ namespace
         write(BOT_STATE_NON_COMBAT, "grind", stance >= Stance::Aggressive);
     }
 
-    // The stance a button's line asks for: Unbot sends a "co" and an "nc" line, and only "nc" tells Defensive from Aggressive. Read from the line, because a bot that casts carries it out later.
+    // The stance a button's line asks for: TofuBot sends a "co" and an "nc" line, and only "nc" tells Defensive from Aggressive. Read from the line, because a bot that casts carries it out later.
     Stance PressedStance(std::string const& text, Stance now)
     {
         auto has = [&text](char const* part) { return text.find(part) != std::string::npos; };

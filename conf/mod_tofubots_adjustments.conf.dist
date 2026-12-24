@@ -249,9 +249,9 @@ TofuBotsAdjustments.Channel.Name = "Playerbots"
 
 #
 #    TofuBotsAdjustments.Channel.WhisperReplies
-#        Description: A bot answering a whisper command of the last 2 seconds still whispers (Unbot reads those answers: co ?, nc ?, vcast ?, qitem ?). Commands sent in party chat are answered in the channel.
+#        Description: A bot answering a whisper command of the last 2 seconds still whispers (TofuBot reads those answers: co ?, nc ?, vcast ?, qitem ?). Commands sent in party chat are answered in the channel.
 #        Default:     1 - (Enabled)
-#                     0 - (Disabled: every answer goes to the channel; breaks Unbot's windows)
+#                     0 - (Disabled: every answer goes to the channel; breaks TofuBot's windows)
 
 TofuBotsAdjustments.Channel.WhisperReplies = 1
 
@@ -595,7 +595,7 @@ TofuBotsAdjustments.Harvest.Range = 40
 ################################################################################
 # Passive
 #
-# The Pacifist and Passive stances for a player's own bots (Unbot's Pacifist and Passive buttons). Pacifist (new strategy "pacifist"): never fights, not even when hit, but heals, cures, buffs, eats, drinks, loots, and takes every command. Passive (the stock name "passive"): does nothing but take commands, follow or stay, and mount (no spells, no eating or drinking). In both, "attack" is a one-off: the bot fights that target with its normal strategies until it dies, then goes back to its stance; Summon, mark, and tag always run. Random bots keep stock passive, which ignores most commands. Read at startup only (a restart changes it).
+# The Pacifist and Passive stances for a player's own bots (TofuBot's Pacifist and Passive buttons). Pacifist (new strategy "pacifist"): never fights, not even when hit, but heals, cures, buffs, eats, drinks, loots, and takes every command. Passive (the stock name "passive"): does nothing but take commands, follow or stay, and mount (no spells, no eating or drinking). In both, "attack" is a one-off: the bot fights that target with its normal strategies until it dies, then goes back to its stance; Summon, mark, and tag always run. Random bots keep stock passive, which ignores most commands. Read at startup only (a restart changes it).
 ################################################################################
 
 #
@@ -610,7 +610,7 @@ TofuBotsAdjustments.Passive.Enable = 0
 ################################################################################
 # Movement modes
 #
-# Follow, Guard, and Stay for a player's own bots (Unbot's Follow, Guard, and Stay buttons). Follow: stock follow, plus a check every 2 s: a bot that cannot walk to its master (another map, or no path) stops and whispers once that it can't reach him, and follows again by itself when it can. Guard (new strategy "hold ground"): stays within 10 yards of the spot where it stood when told to, moving as stock lets it inside that leash (melee, backing off, dodging, walking to heal), never fleeing, and walks back to its spot. Stay (the stock name "stay"): never takes a step (no dodging, backing off, reaching, or movement spells), only turns to face; Summon and the fishing and training trips still move it. Both remember the spot through fights; giving the command again or a summon takes a new one. Random bots keep stock stay and follow. Read at startup only (a restart changes it).
+# Follow, Guard, and Stay for a player's own bots (TofuBot's Follow, Guard, and Stay buttons). Follow: stock follow, plus a check every 2 s: a bot that cannot walk to its master (another map, or no path) stops and whispers once that it can't reach him, and follows again by itself when it can. Guard (new strategy "hold ground"): stays within 10 yards of the spot where it stood when told to, moving as stock lets it inside that leash (melee, backing off, dodging, walking to heal), never fleeing, and walks back to its spot. Stay (the stock name "stay"): never takes a step (no dodging, backing off, reaching, or movement spells), only turns to face; Summon and the fishing and training trips still move it. Both remember the spot through fights; giving the command again or a summon takes a new one. Random bots keep stock stay and follow. Read at startup only (a restart changes it).
 ################################################################################
 
 #
@@ -713,7 +713,7 @@ TofuBotsAdjustments.Controller.AutonomousAlts = 0
 ################################################################################
 # Revive
 #
-# Whisper or party chat "revive party" to a player's own bots (Unbot's Revive via Spell or Item): each bot revives the dead of its group within 30 yards by spell, then by item. The command is always on.
+# Whisper or party chat "revive party" to a player's own bots (TofuBot's Revive via Spell or Item): each bot revives the dead of its group within 30 yards by spell, then by item. The command is always on.
 ################################################################################
 
 #

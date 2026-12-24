@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): Rest Up (Chris, 2026-12-24). Eating and drinking is always an order, never something the bot does on its own: the controller (BotController.cpp) turns stock eating off. The order is "eat" or "drink" (Unbot's Rest Up), or the automatic behavior "rest" (BotAutoBehaviors.cpp), which the controller sends silently in Default at LOW_PCT health or mana or less.
+ * mod-tofubots-adjustments (Tofu Worldview): Rest Up (Chris, 2026-12-24). Eating and drinking is always an order, never something the bot does on its own: the controller (BotController.cpp) turns stock eating off. The order is "eat" or "drink" (TofuBot's Rest Up), or the automatic behavior "rest" (BotAutoBehaviors.cpp), which the controller sends silently in Default at LOW_PCT health or mana or less.
  *
  * The task is one of the jobs in BotTools.h, so a movement command, a stop command, or another job ends it and the bot does not follow meanwhile. It is done when health and mana are both full. A meal under the food cheat asks for a wait of up to 20 s in which the bot reads no command, so the task looks again every LOOK_MS instead.
  *

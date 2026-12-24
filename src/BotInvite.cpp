@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the server side of Unbot's two invite windows, Invite Altbots and Invite ClassBots.
+ * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's two invite windows, Invite Altbots and Invite ClassBots.
  *
- * The 3.3.5a client cannot see the item level, talents, or zone of an offline character, so the server sends the list. Unbot asks with ".tofuinvite ..." on the core's addon command channel, and the answers are hidden addon whispers (prefix TofuInvite).
+ * The 3.3.5a client cannot see the item level, talents, or zone of an offline character, so the server sends the list. TofuBot asks with ".tofuinvite ..." on the core's addon command channel, and the answers are hidden addon whispers (prefix TofuInvite).
  * - "list": every character of every player account, whether or not it shares his account or guild, without random and class bots (accounts named RND...), dead Hardcore characters, characters whose challenge state differs from his (mod-challenge-modes lets only equal ones group), and GM accounts unless he is a GM. Read with asynchronous queries, so opening the window never holds up the world.
  * - "state": who of that list is his own bot, in use by someone else, or on its way in, and the class bots in his group.
  * - "add <name>" logs a character of his last list in, with a permit for the ones playerbots' own rule refuses (TofuBotPermit.h in the fork), and brings it into his group; "remove <name>" takes it out and logs it out.
@@ -182,7 +182,7 @@ namespace
     std::unordered_map<ObjectGuid, Report> reports;
     QueryCallbackProcessor queries;
 
-    // ---- Answers to Unbot
+    // ---- Answers to TofuBot
 
     void SendAddon(Player* player, std::string const& body)
     {

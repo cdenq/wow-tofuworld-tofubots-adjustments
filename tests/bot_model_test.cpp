@@ -1,7 +1,7 @@
 /*
  * Checks the behavior model (src/BotModel.h) and the command table (src/BotCommandTable.h) outside the server.
  * Build and run: g++ -std=c++20 -Wall -Wextra -Isrc tests/bot_model_test.cpp -o /tmp/bot_model_test && /tmp/bot_model_test
- * With a file of chat lines as its argument (for example every line Unbot sends) it prints the kind of each and fails on one the table does not know.
+ * With a file of chat lines as its argument (for example every line TofuBot sends) it prints the kind of each and fails on one the table does not know.
  */
 
 #include "BotCommandTable.h"

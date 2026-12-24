@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): keeps the module's always-on strategies ("+tofu ..." in playerbots' CombatStrategies and NonCombatStrategies) on every bot that is not a random bot.
  *
- * Why: at an altbot's or class bot's login PlayerbotMgr runs ResetStrategies and then PlayerbotRepository::Load, which clears both engines and applies the co and nc lists saved in acore_playerbots.playerbots_db_store at the bot's last co/nc change (Unbot's stance buttons save one). A list saved before a Tofu strategy existed drops that strategy until the next strategy reset, so its commands do nothing (seen 2026-12-18: "skills" on Aliveordead).
+ * Why: at an altbot's or class bot's login PlayerbotMgr runs ResetStrategies and then PlayerbotRepository::Load, which clears both engines and applies the co and nc lists saved in acore_playerbots.playerbots_db_store at the bot's last co/nc change (TofuBot's stance buttons save one). A list saved before a Tofu strategy existed drops that strategy until the next strategy reset, so its commands do nothing (seen 2026-12-18: "skills" on Aliveordead).
  *
  * How: the world thread copies the "+tofu ..." entries of both lists every SNAPSHOT_MS; each bot's own update (its map thread) checks them every CHECK_MS and adds the missing ones with ChangeStrategy. No conf key.
  */

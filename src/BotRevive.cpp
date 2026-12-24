@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): "revive party" (Unbot's Revive via Spell or Item) for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-22.
+ * mod-tofubots-adjustments (Tofu Worldview): "revive party" (TofuBot's Revive via Spell or Item) for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-22.
  *
  * Whisper or party chat from the bot's master. Each bot revives the dead of its group within RANGE yards of itself, one after another, until nobody is left:
  *  - Who first: whoever can revive with a spell, then whoever can with an item, then everyone else; in each of the three, players before bots, then the nearest.

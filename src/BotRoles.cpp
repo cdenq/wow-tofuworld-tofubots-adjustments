@@ -1,10 +1,10 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the role of a player's own bots (altbots, class bots, autonomous alts while grouped with him), and "role".
  *
- * The setting (Unbot's Strategy Editor, BotEditor.cpp): Auto (no row) or a role, saved as the toggle "role". Auto follows the talents. A chosen role loads the class's rotation for it (BotRoleTable.h) in place of the one its talents would get; playerbots reads tank, healer, and ranged from the loaded rotation, so targets, distance, and mana follow. The class strategies "aoe", "cc", and "boost" still read the talents. BotJobs.cpp calls Apply after the jobs, every 2 s, so a stock strategy reset is undone within that time; it writes only when another role's rotation is loaded. On Auto that also takes off a rotation a saved strategy list brought back at login.
+ * The setting (TofuBot's Strategy Editor, BotEditor.cpp): Auto (no row) or a role, saved as the toggle "role". Auto follows the talents. A chosen role loads the class's rotation for it (BotRoleTable.h) in place of the one its talents would get; playerbots reads tank, healer, and ranged from the loaded rotation, so targets, distance, and mana follow. The class strategies "aoe", "cc", and "boost" still read the talents. BotJobs.cpp calls Apply after the jobs, every 2 s, so a stock strategy reset is undone within that time; it writes only when another role's rotation is loaded. On Auto that also takes off a rotation a saved strategy list brought back at login.
  * A Frost or Unholy death knight on Dailies keeps the rotation of the job (JobDecides).
  *
- * "role": the bot says its role. "role <auto|tank|healer|melee|ranged>": sets it. "role all" (Unbot's Group Roles, in party chat): one of his bots, the one with the lowest GUID, counts the whole party or raid by role, players and random bots included, and lists the names of each and who is offline.
+ * "role": the bot says its role. "role <auto|tank|healer|melee|ranged>": sets it. "role all" (TofuBot's Group Roles, in party chat): one of his bots, the one with the lowest GUID, counts the whole party or raid by role, players and random bots included, and lists the names of each and who is offline.
  *
  * No playerbots file is edited and there is no conf key: the strategy "tofu roles" is registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */

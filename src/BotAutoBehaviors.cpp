@@ -7,7 +7,7 @@
  *
  * The features ask TofuAutonomousAlt::IsAutoBehaviorOn (playerbots fork), whose check is set here: mod-autonomous-altbots for the guild bank, vendor, class trainer, and gear on receipt, the fork for level-up spells, talents, and gear, and BotHearthstone.cpp.
  *
- * Unbot's window talks to it like the invite windows (BotInvite.cpp): ".tofuauto state [name]" and ".tofuauto set <key> <on, off, or an option's word> [name]" on the core's addon command channel, for the named bot of the player's group or, without a name, all of his bots there. The answer to both is the state, as hidden addon whispers with the prefix TofuAuto: "B<name or empty>", "R<bot>^<one digit per behavior in the order of BEHAVIORS: 1 on and 0 off, or the option's place in its list>" entries joined with '~', and "E". A change is reported to him by the report standard.
+ * TofuBot's window talks to it like the invite windows (BotInvite.cpp): ".tofuauto state [name]" and ".tofuauto set <key> <on, off, or an option's word> [name]" on the core's addon command channel, for the named bot of the player's group or, without a name, all of his bots there. The answer to both is the state, as hidden addon whispers with the prefix TofuAuto: "B<name or empty>", "R<bot>^<one digit per behavior in the order of BEHAVIORS: 1 on and 0 off, or the option's place in its list>" entries joined with '~', and "E". A change is reported to him by the report standard.
  */
 
 #include "BotAutoBehaviors.h"
@@ -52,13 +52,13 @@ namespace
     {
         std::optional<AutoBehavior> behavior; // empty: only this module asks for it
         char const* key;
-        char const* title; // as in Unbot's window
+        char const* title; // as in TofuBot's window
         bool startsOn = true;
         std::vector<char const*> options = {}; // a choice instead of on and off: the words, in the order of their digits
         std::size_t start = 0;                 // and the option it starts on
     };
 
-    // The order of the digits Unbot reads (AutoBehaviors.lua): AutoBehavior's first, then this module's own.
+    // The order of the digits TofuBot reads (AutoBehaviors.lua): AutoBehavior's first, then this module's own.
     Entry const BEHAVIORS[] = {
         { AutoBehavior::GuildBank, "bank", "Deposit to Guild Bank" },
         { AutoBehavior::Vendor, "vendor", "Sell and Restock" },

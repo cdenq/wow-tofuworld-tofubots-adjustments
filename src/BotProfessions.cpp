@@ -114,7 +114,7 @@ namespace
 
     struct Profession
     {
-        std::string name; // lowercase, as Unbot sends it
+        std::string name; // lowercase, as TofuBot sends it
         uint32 skill;
         uint32 target;
         std::vector<uint32> bonus; // trainer spells taught once the target is reached (stock trainer_spell at core 020e207)

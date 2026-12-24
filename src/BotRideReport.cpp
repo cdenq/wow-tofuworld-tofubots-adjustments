@@ -14,7 +14,7 @@
  *   6. n/a
  * With nobody in a vehicle, "vcast ?" gets "Vehicle spells: no bots in a vehicle."
  *
- * A "ride" or "vcast ?" whispered to one bot opens no report: that bot answers as before (Unbot reads whispered answers).
+ * A "ride" or "vcast ?" whispered to one bot opens no report: that bot answers as before (TofuBot reads whispered answers).
  */
 
 #include "BotRideReport.h"

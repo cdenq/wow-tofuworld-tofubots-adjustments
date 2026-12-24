@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the Pacifist and Passive stances for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-19; reworked 2026-12-20.
  *
- * Unbot's stance buttons pick one of four stances; Defensive (no strategy) and Aggressive (stock "grind") are stock. Stance, movement mode (Follow, Guard, Stay; BotStances.cpp), and the master's attack command are separate axes (Chris, 2026-12-20). This file adds:
+ * TofuBot's stance buttons pick one of four stances; Defensive (no strategy) and Aggressive (stock "grind") are stock. Stance, movement mode (Follow, Guard, Stay; BotStances.cpp), and the master's attack command are separate axes (Chris, 2026-12-20). This file adds:
  *  - "pacifist" (new strategy, both engines): the bot never fights, not even when a mob hits it or its master. Assist, grind, pulls, every attack, and every spell on a unit it could attack are 0. It still heals, cures, buffs, eats, drinks, loots, mounts, and takes every command.
  *  - "passive" (the stock name, so random bots keep stock passive): for an own bot, it does nothing but take commands, follow or stay, and mount. On top of the pacifist rules every spell cast (heals, cures, and buffs included) and eating and drinking are 0.
  * Pacifist also stops spells that harm or hit enemies around the bot (any spell that is not positive, such as Thunder Clap, Consecration, Frost Nova, or Fan of Knives, and the attacking totems and traps).
@@ -147,7 +147,7 @@ namespace
         return it != recalls.end() && it->second.running;
     }
 
-    // The master's Follow, as Unbot's button and the stock shortcut send it.
+    // The master's Follow, as TofuBot's button and the stock shortcut send it.
     bool IsFollowLine(std::string msg)
     {
         std::transform(msg.begin(), msg.end(), msg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });

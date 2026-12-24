@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the server side of Unbot's Cast Spells window: one own bot's spellbook, and "selfcast". No conf keys.
+ * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Cast Spells window: one own bot's spellbook, and "selfcast". No conf keys.
  *
- * ".tofuspell list <name>" on the core's addon command channel (as BotInvite.cpp) is answered with hidden addon whispers with the prefix TofuSpell: "B<name>", "T<tab>^<title>" per tab (0 is General, the class's skill lines follow), "R<spell>^<tab>^<kind>^<cooldown left, s>^<cooldown, s>^<skill>^<skill's maximum>" entries joined with '~' (skill 0 for a spell of no profession), and "E". Unbot reads name, rank, and icon from its own client. Kinds:
+ * ".tofuspell list <name>" on the core's addon command channel (as BotInvite.cpp) is answered with hidden addon whispers with the prefix TofuSpell: "B<name>", "T<tab>^<title>" per tab (0 is General, the class's skill lines follow), "R<spell>^<tab>^<kind>^<cooldown left, s>^<cooldown, s>^<skill>^<skill's maximum>" entries joined with '~' (skill 0 for a spell of no profession), and "E". TofuBot reads name, rank, and icon from its own client. Kinds:
  *   c castable, f castable and lands at the bot's feet; not castable: p passive, w opens a profession's window, i needs an item, o needs an object or a corpse, t needs a target.
  *
  * What is listed is what the client shows in its spellbook: the bot's active spells of its active spec, the highest rank only, without recipes (SPELL_ATTR0_IS_TRADESKILL), hidden spells (SPELL_ATTR0_DO_NOT_DISPLAY), languages, mounts, and companions.

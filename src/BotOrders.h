@@ -12,7 +12,7 @@ class PlayerbotAI;
 
 namespace TofuBots::Orders
 {
-    // A master's chat line that moves his bots: "follow", "stay", or a strategy change that adds follow, stay, or hold ground (Unbot's movement buttons send "nc ..." and "co ..."). It ends every errand and job of the bots that hear it.
+    // A master's chat line that moves his bots: "follow", "stay", or a strategy change that adds follow, stay, or hold ground (TofuBot's movement buttons send "nc ..." and "co ..."). It ends every errand and job of the bots that hear it.
     bool IsMoveCommand(std::string const& msg);
 
     // The bot is on the master's attack command: its Pacifist or Passive stance rests until the target is dead, the master is too far away, or he calls it off. Any thread.

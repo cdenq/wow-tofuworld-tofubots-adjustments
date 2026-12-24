@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the automatic behaviors a player can turn off for his own bots (Unbot's Manage Auto-Behaviors window).
+ * mod-tofubots-adjustments (Tofu Worldview): the automatic behaviors a player can turn off for his own bots (TofuBot's Manage Auto-Behaviors window).
  */
 
 #ifndef TOFUBOTS_AUTO_BEHAVIORS_H

@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments, Playerbots channel (Tofu Worldview): a player's own bots report to him in a chat channel ("Playerbots" by default) instead of whispering, so their bookkeeping stays out of his whispers and general chat.
  *
- * - The playerbots fork offers every message a bot would whisper to its master (PlayerbotAI::TellMasterNoFacing) and its grouped error lines (PlayerbotMgr::CheckTellErrors) to TofuBotChannel's handlers, which this file sets. A message from one of a real player's own bots (altbot, class bot, or autonomous alt grouped with him) goes to the channel; with Channel.WhisperReplies = 1 a bot answering a whisper command of the last 2 seconds still whispers, because Unbot reads those answers ("co ?", "vcast ?", "qitem ?").
+ * - The playerbots fork offers every message a bot would whisper to its master (PlayerbotAI::TellMasterNoFacing) and its grouped error lines (PlayerbotMgr::CheckTellErrors) to TofuBotChannel's handlers, which this file sets. A message from one of a real player's own bots (altbot, class bot, or autonomous alt grouped with him) goes to the channel; with Channel.WhisperReplies = 1 a bot answering a whisper command of the last 2 seconds still whispers, because TofuBot reads those answers ("co ?", "vcast ?", "qitem ?").
  * - Channel lines are sent to the master alone (CHAT_MSG_CHANNEL with the channel's name, from the bot), not broadcast, so another player in the channel sees only his own bots.
  * - The master is put in the channel on the world thread within about a second of having an own bot in his group, or the first time one of his bots has something to say (as /join does), at least 5 s after he logs in, so the client's own rejoin of the channels it remembers comes first. The core has no hook for joining or leaving a channel and its member check is private, so his client's CMSG_JOIN_CHANNEL and CMSG_LEAVE_CHANNEL packets for this channel are watched (ServerScript::CanPacketReceive, by account). Until he is in it, and after he leaves it with /leave (respected until his next login), the bots whisper as before.
  * - Summary lines that no bot says (the quest tally, BotQuestTally.cpp) are sent with the master as the sender.
@@ -180,10 +180,10 @@ namespace
     {
         if (!IsOwnBotOf(bot, master))
             return false;
-        // Answers to a whisper command stay whispers (Unbot reads them); with the channel off, as stock.
+        // Answers to a whisper command stay whispers (TofuBot reads them); with the channel off, as stock.
         if (answeringWhisper && (!settings.enable || settings.whisperReplies))
             return false;
-        // Unbot reads the stock reward choice ("Select Reward") from whispers: never held or folded.
+        // TofuBot reads the stock reward choice ("Select Reward") from whispers: never held or folded.
         if (text.find("Select Reward") != std::string::npos)
         {
             if (!settings.enable || !ReadyFor(master))
