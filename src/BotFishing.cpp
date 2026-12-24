@@ -611,7 +611,7 @@ namespace
 
     // ---------------------------------------------------------------- fish train: fish and learn each rank to 450
 
-    // The fishing loop runs for fish train and, since plain fish uses it too (Chris, 2026-12-18), for plain fish; TRAIN_TOGGLE survives a relog and says which.
+    // The fishing loop runs for fish train and, since plain fish uses it too (Chris, 2026-12-18), for plain fish; TRAIN_TOGGLE says which. It ends at logout (OnPlayerLogout below) and at server start (TofuBots::Toggles::Load).
     bool LoopOn(Player* bot)
     {
         return bot && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TRAIN_TOGGLE);
@@ -915,7 +915,7 @@ namespace
     //      Short afterwards, or neither in range -> it fishes on until its bags are completely full, tries once more, and only then stops and reports.
     //   5. Fishing: cast from where it stands when water is in reach, else walk to its last spot, else to the nearest shore with water within WaterRange; none -> stop and report.
     // A skill-up of Fishing and every looted item wake the loop at once; otherwise it checks every LOOP_CHECK_MS. A fight puts the weapons back on and the loop goes on after it.
-    // A movement command of the master ends it (BotTools.cpp); a relog or strategy reset does not.
+    // A movement command of the master ends it (BotTools.cpp); so does its logout; a strategy reset does not.
 
     enum class LoopPhase
     {
@@ -2118,8 +2118,12 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
-        if (player)
-            ForgetService(player->GetGUID());
+        if (!player)
+            return;
+        ForgetService(player->GetGUID());
+        // Fishing ends with the session (Chris, 2026-12-24). The gear record stays, so the restore trigger puts its weapons back on at the next login.
+        if (LoopOn(player))
+            SetLoopOff(player);
     }
 
     // fish train: a Fishing skill-up wakes the loop (the next rank may be ready).

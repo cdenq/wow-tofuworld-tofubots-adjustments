@@ -6,7 +6,7 @@
  *  1. It reads its bags and the guild bank tabs in Professions.GuildBankTabs (1 and 2) and plans the cheapest path: at each skill it picks the recipe with the lowest gold cost per expected skill point, counting reagents in its bags or those tabs as free (ties go to fewer casts, then to the recipe whose scarcest reagent is most plentiful there), vendor reagents at the hub vendors' price, intermediates as recipes of their own, and dust, essences, shards, gems, and pigments from disenchanting, prospecting, or milling items in those tabs (expected yields from the loot tables). It trains only the ranks and recipes the path uses, plus the profession's bonus recipes (BONUS). It learns recipes from hub trainers; only when no trainer or known recipe can raise the skill at all does it learn one from a recipe item (pattern, plan, manual, formula, design) in its bags or those tabs, the one that stays useful longest. It never buys recipes from vendors. Skill gain: the live SkillGain.Crafting points per skill-up, and the SkillChance bands as the four-band core patch 0002 uses them (Orange and Yellow below the yellow-gray midpoint, Green from it to gray, Grey at gray).
  *  2. It walks to a guild vault and takes exactly the planned items and the gold the plan costs beyond what it carries, then to the vendors, trainers, and crafting stations of the hub (forge, anvil, and the other spell focus objects), and crafts. Enchanting enchants its own equipped gear (overwriting enchants). After each plan it deposits back into those tabs everything it crafted, what is left of what it withdrew, and the unused part of the gold it withdrew (it keeps its own gold and its tools), then plans again.
  *  3. On a snag it walks to the nearest guild vault of the hub, waits there, and says once what it needs: when nothing can be made, what to bring for the next stretch (Planner::ShoppingList: the recipe needing the fewest missing items per skill point) or a recipe it could learn; when the gold is short (its own plus the guild bank's), the shortfall. The wait ends when its bags or gold change (a trade) or every MATERIAL_RECHECK_MS (the tabs).
- *  4. It stops by itself, saying why, only for a tool it cannot get, a rank its level cannot train, no hub trainer for the next rank, MAX_STUCK plans in a row that raised nothing, or the target. "train stop", "stop profession", any movement command of its master, or another profession job ends it too (BotTools.cpp; it leaves guild bank items in its bags then). Leaving the hub pauses it (it follows its master again meanwhile); a relog or restart picks it up again (toggle TOGGLE, value the profession).
+ *  4. It stops by itself, saying why, only for a tool it cannot get, a rank its level cannot train, no hub trainer for the next rank, MAX_STUCK plans in a row that raised nothing, or the target. "train stop", "stop profession", any movement command of its master, or another profession job ends it too (BotTools.cpp; it leaves guild bank items in its bags then). Leaving the hub pauses it (it follows its master again meanwhile); its logout or a server restart ends it (toggle TOGGLE, value the profession).
  * It is an override of the bot's stance and movement mode (BotTools.h): while it runs the bot does not follow or fight on its own, and afterwards it follows, or walks back to its Stay or Guard spot.
  * Every line it says and each step goes to Server.log as "TofuBotsAdjustments: train <bot>: <text>".
  *
@@ -1876,7 +1876,7 @@ namespace
     public:
         TofuTrainJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, JOB) {}
 
-        // Out of combat, alive: every tick while it works or walks to the vault; every LOOP_CHECK_MS while it waits there or is away from the hub; and to pick training up again after a relog (the toggle is on, no job in memory).
+        // Out of combat, alive: every tick while it works or walks to the vault; every LOOP_CHECK_MS while it waits there or is away from the hub; and to pick training up again when it is back with its master (the toggle is on, no job in memory).
         bool IsActive() override
         {
             if (!bot || !bot->IsAlive() || TofuBots::Tools::Fighting(bot))
@@ -1973,7 +1973,7 @@ namespace
             std::optional<TrainJob> found = GetJob(guid);
             if (!found)
             {
-                // After a relog, a group change, or a server restart: pick training up again.
+                // After a group change or a death: pick training up again.
                 Profession const* profession = TrainingOn(bot) ? FindProfession(TofuBots::Toggles::GetValue(low, TOGGLE)) : nullptr;
                 if (!profession)
                 {
@@ -2834,11 +2834,14 @@ class TofuBotProfessions_PlayerScript : public PlayerScript
 public:
     TofuBotProfessions_PlayerScript() : PlayerScript("TofuBotProfessions_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
 
-    // The job goes; the toggle stays, so training picks up again after the relog.
+    // Training ends with the session (Chris, 2026-12-24).
     void OnPlayerLogout(Player* player) override
     {
-        if (player)
-            DropJob(player->GetGUID());
+        if (!player)
+            return;
+        DropJob(player->GetGUID());
+        if (TrainingOn(player))
+            TofuBots::Toggles::Set(player->GetGUID().GetCounter(), TOGGLE, false);
     }
 };
 
