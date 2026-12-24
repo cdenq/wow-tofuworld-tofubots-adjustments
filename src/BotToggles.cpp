@@ -25,6 +25,8 @@ namespace TofuBots::Toggles
     void Load()
     {
         CharacterDatabase.DirectExecute("DELETE t FROM `tofubots_bot_toggles` t LEFT JOIN `characters` c ON c.`guid` = t.`guid` WHERE c.`guid` IS NULL");
+        // Sell marks (BotInventory.cpp, "sell <item GUID>") of items that are gone or changed hands, so a reused item GUID is never sold by an old mark.
+        CharacterDatabase.DirectExecute("DELETE t FROM `tofubots_bot_toggles` t LEFT JOIN `item_instance` i ON i.`guid` = CAST(SUBSTRING(t.`toggle`, 6) AS UNSIGNED) AND i.`owner_guid` = t.`guid` WHERE t.`toggle` LIKE 'sell %' AND i.`guid` IS NULL");
 
         std::unordered_map<uint32, std::unordered_map<std::string, std::string>> loaded;
         uint32 count = 0;

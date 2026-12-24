@@ -86,6 +86,12 @@ What a player's own bots do by themselves can be turned off per bot: the guild b
 - Unbot's Manage Auto-Behaviors window: `.tofuauto state [name]` and `.tofuauto set <bank|vendor|hearth|spells|talents|equip> <on|off> [name]`, for the named bot or every own bot in the group; the answers are hidden addon whispers with the prefix `TofuAuto`.
 - Report: `Turned off automatic Sell and Restock: all <n> bots.`
 
+### Bot inventory (`src/BotInventory.cpp`, no keys)
+
+- The server side of Unbot's Manage Inventory window: one own bot's worn gear, bags, and bank. `.tofubag open <bot>`, `.tofubag close`, and `.tofubag item <equip|takeoff|use|move|mark|destroy> <bot> <item GUID> [argument]`; the answers are hidden addon whispers (format at the top of the file). While the window is open, a changed state is sent within a second.
+- Equip puts the item on whether or not it is an upgrade, unbound bind on equip gear included. Moving between bags and bank works anywhere. Containers are opened and emptied (`src/BotContainers.cpp`, shared with fishing).
+- Sell marks: a marked stack is sold at the bot's next Sell and Restock, whatever its usage, and is never deposited in the guild bank. Stored in `tofubots_bot_toggles` as `sell <item GUID>`; marks of items that are gone are deleted at startup.
+
 ### Errands (`src/BotErrands.cpp`, no keys)
 
 - `sell and restock`: the bot walks to the nearest vendor that repairs (any vendor when its gear is whole), sells its junk, repairs, and buys ammo and class reagents, then goes on to the nearest vendor that sells what it still lacks, four vendors at most. `Sold and restocked (sold 5 items for 3g, repaired for 1g, and bought [Saronite Razorheads] for 2g).`
@@ -202,9 +208,9 @@ With `PullBots = 1` (default), a player who joins the battle from outside the zo
 
 Whisper or party chat from the bot's master (own bots only). A profession job (Profession tools and jobs, below).
 
-- `fish train` (Unbot's Fish): fishes and trains Fishing in one loop that checks, in order: it knows Fishing and Auto-Fishing (mod-autofish); it has a fishing pole (else a tool trip); below 450, the next rank at the nearest fishing trainer within `TrainRange` (short of gold, first the nearest guild vault, else it asks you and keeps fishing); it opens unlocked loot such as junk boxes, and with fewer than 2 free bag slots it sells junk and deposits at the nearest vendor and guild vault within `TrainRange`; it fishes where it stands, at its last spot, or at the nearest shore within `WaterRange`. At 450 it says `Fishing is at 450, fishing on.` and goes on as `fish`. Anything it cannot do ends it with the reason.
+- `fish train` (Unbot's Fish): fishes and trains Fishing in one loop that checks, in order: it knows Fishing and Auto-Fishing (mod-autofish); it has a fishing pole (else a tool trip); below 450, the next rank at the nearest fishing trainer within `TrainRange` (short of gold, first the nearest guild vault, else it asks you and keeps fishing); it opens unlocked containers such as junk boxes and clams, and with fewer than 2 free bag slots it sells junk and deposits at the nearest vendor and guild vault within `TrainRange`, then fishes on (part of fishing, so the automatic behavior switches do not stop it; it never uses its own bank); when that frees nothing it fishes until its bags are completely full, tries once more, and only then stops; it fishes where it stands, at its last spot, or at the nearest shore within `WaterRange`. At 450 it says `Fishing is at 450, fishing on.` and goes on as `fish`. Anything it cannot do ends it with the reason.
 - `fish`: the same loop without the ranks.
-- `stop fishing` or `stop profession`: ends it and puts the weapons back; then, with a vendor or guild bank within `ServiceRange`, the bot sells its junk and deposits its items there. A movement command ends it without that trip.
+- `stop fishing` or `stop profession`: ends it and puts the weapons back; then, with a vendor or guild bank within `ServiceRange`, the bot sells its junk and deposits its items there, each only while that automatic behavior is on for it. A movement command ends it without that trip.
 - While it fishes its put-away weapons are never sold or deposited. Attacked itself, it puts its weapons on, defends, and goes on fishing after the fight.
 - A relog or restart picks the loop up again.
 
@@ -453,6 +459,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotOrders.h`, `src/BotOrders.cpp`: attack, summon, release, and `reclaim`.
 - `src/BotRevive.cpp`: `revive party`.
 - `src/BotAutoBehaviors.h`, `src/BotAutoBehaviors.cpp`: the automatic behaviors and `.tofuauto`; `src/BotErrands.cpp`: `sell and restock` and `deposit guild bank`.
+- `src/BotInventory.cpp`: `.tofubag` and the sell marks; `src/BotContainers.h`, `src/BotContainers.cpp`: opening containers and using items.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.
