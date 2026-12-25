@@ -269,9 +269,11 @@ Whisper or party chat `harvest`, `harvest herbs`, `harvest ore`, or `harvest ski
 
 ### Skills (`src/BotSkills.cpp`, no keys)
 
-Whisper or party chat `skills` from the bot's master (own bots only). The bot answers with two lines: `Primary: <profession> <skill>/450, ...` and `Secondary: First Aid <skill>/450, Cooking <skill>/450, Fishing <skill>/450.` (`none.` when it has none). The skill is the pure value (no racial or item bonus); a skill whose trained rank tops out below 450 adds `(rank cap <n>)`, and a profession with a specialization adds it, for example `Blacksmithing 400/450 (Armorsmith, Master Swordsmith)`. Specializations: Elixir, Potion, and Transmutation Master; Armorsmith, Weaponsmith, and Master Axesmith, Hammersmith, and Swordsmith; Gnomish and Goblin Engineer; Dragonscale, Elemental, and Tribal Leatherworking; Mooncloth, Shadoweave, and Spellfire Tailoring.
+`skills` in party or raid chat from the bots' master (own bots only): one report for all of them, a line per skill with every bot that has it, the highest first: `Alchemy: Cents (435/450, Elixir Master), Sense (210/225).` Primary professions by name, then Cooking, First Aid, Fishing, Riding (`Riding (yours is 300): ...`), and Lockpicking; skills nobody has get no line. The numbers are the pure skill (no racial or item bonus) and the cap of the trained rank. Specializations: Elixir, Potion, and Transmutation Master; Armorsmith, Weaponsmith, and Master Axesmith, Hammersmith, and Swordsmith; Gnomish and Goblin Engineer; Dragonscale, Elemental, and Tribal Leatherworking; Mooncloth, Shadoweave, and Spellfire Tailoring.
 
-- Startup log line: `TofuBotsAdjustments: skills command enabled (primary and secondary skills out of 450, rank caps, specializations).`
+Whispered to one bot, that bot answers with two lines, `Primary: ...` and `Secondary: ...`.
+
+- Startup log line: `TofuBotsAdjustments: skills command enabled (one line per skill with every bot that has it, rank caps, specializations).`
 
 ### Warrior stances (`src/BotWarriorStance.cpp`, no keys)
 
