@@ -93,6 +93,30 @@ BotDuels.ChallengePlayers.Chance = 0
 BotDuels.ChallengePlayers.CooldownSeconds = 1800
 
 #
+#    BotDuels.AcceptByLevel.Enable
+#        Description: How a random bot answers a real player's duel challenge. On, it goes by the bot's level as the player sees it: yellow or higher it accepts, green by chance (GreenChance), gray never, and it fights each player only a few times (MinDuels to MaxDuels). A bot that refuses whispers it, and its answer stands until the player's next login. A player's own bots (altbots, addclass bots, autonomous alts) are never affected. Works without BotDuels.Enable.
+#        Default:     0 - (Disabled, random bots accept every duel)
+#                     1 - (Enabled)
+
+BotDuels.AcceptByLevel.Enable = 0
+
+#
+#    BotDuels.AcceptByLevel.GreenChance
+#        Description: Percent chance that a bot whose level is green to the player accepts. Rolled once per player and bot until the player's next login.
+#        Default:     50
+
+BotDuels.AcceptByLevel.GreenChance = 50
+
+#
+#    BotDuels.AcceptByLevel.MinDuels
+#    BotDuels.AcceptByLevel.MaxDuels
+#        Description: A random bot fights one player at most this many times until the player's next login; the number is rolled between the two for each player and bot. At least 1.
+#        Default:     1 and 5
+
+BotDuels.AcceptByLevel.MinDuels = 1
+BotDuels.AcceptByLevel.MaxDuels = 5
+
+#
 #    BotDuels.Log
 #        Description: Write a line to the worldserver log for every challenge sent.
 #        Default:     0 - (Disabled)
