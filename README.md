@@ -303,6 +303,7 @@ The master's one-off commands, for his own bots, on top of the stance and the mo
 - `revive party` (TofuBot's Revive via Spell or Item), whisper or party chat: each bot revives the dead of its group within 30 yards of itself until nobody is left. First whoever can revive with a spell, then with an item, then everyone else; players before bots in each.
 - It uses its class spell and drinks when it is short of mana. Without a spell it can cast it uses an item (Goblin Jumper Cables, the XL ones, or the Gnomish Army Knife). One bot per body. It breaks a cast off when the body no longer needs it. Dead bots that heard the order with the group help once they are revived.
 - One report at the end: `Revived: <name> (by <bot>), ...`, offers not accepted yet, bodies left and why, and why a bot had to stop (`Cannot revive any more, item on cooldown: <bot> (28 min).`).
+- The 30 s timer of a PvP death does not hold it back. Every dead bot grouped with a real player, random bots included, takes a resurrection at once, whoever casts it, outside battlegrounds and arenas. A player gets the offer and can accept when his timer is done.
 - With `Revive.Automatic = 0` own bots revive nobody by themselves out of combat. Rebirth in combat, soulstones, and Reincarnation stay.
 
 ### Movement modes (`src/BotStances.cpp`, key `TofuBotsAdjustments.Stances.Enable`)

@@ -7,8 +7,11 @@
  *  - One bot per body: a bot claims a body before it walks there (claims), and leaves alone a body anyone else is casting on. The claim lapses when the bot dies, fights, or stops.
  *  - It aims at the body it claimed, never at a selection or itself: an unreleased body as a unit, a released one at its corpse. (Stock item use aims at the master's target, else at the bot.)
  *  - A cast is broken off when its body is revived, gets another offer, or is gone.
+ *  - The timer of a PvP death does not hold a caster back: a dead bot takes the offer at once (AcceptOffer, below), and a player's client shows him the offer and lets him accept when his timer is done.
  *  - A dead bot that heard the order with its group joins in when it is revived.
  * It ends when no body is left, or when the bot cannot go on (then with the reason). One report per command, once all of them are done.
+ *
+ * A resurrection offered to a dead bot, by anyone, is accepted at once and whatever its timer says (Chris, 2026-12-25): every bot grouped with a real player, random bots included, outside battlegrounds and arenas. Stock answers through WorldSession::HandleResurrectResponseOpcode, which throws the offer away while the timer runs. Reviving at the corpse is "reclaim" (BotOrders.cpp).
  *
  * It is a profession-style job (BotTools.h) and a Specialized task of the behavior model (Task::Reviving): one job at a time, any movement command, "stop action", or another job ends it, it waits while the bot fights, and a Stay or Guard bot walks back to its spot. Nothing here decides what interrupts it.
  *
@@ -32,6 +35,7 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 
+#include "AcceptResurrectAction.h"
 #include "ChatCommandTrigger.h"
 #include "Event.h"
 #include "HealthTriggers.h"
@@ -79,6 +83,7 @@ namespace
     std::string const CMD_REVIVE = "revive party";
     std::string const ACT_REVIVE = "tofu revive";
     std::string const JOB = "tofu revive job";
+    std::string const A_ACCEPT = "accept resurrect";       // stock action
     std::string const T_MEMBER_DEAD = "party member dead"; // stock trigger
 
     constexpr float RANGE = 30.0f;            // yards from the bot to a body (Chris, 2026-12-22)
@@ -110,6 +115,29 @@ namespace
             return false;
         Player* master = botAI->GetMaster();
         return master && master != bot && TofuBots::IsClientPlayer(master) && TofuBots::IsOwnBot(bot);
+    }
+
+    // ---------------------------------------------------------------- taking an offer
+
+    // A bot in the group of a real player, random bots included. Battlegrounds and arenas stay stock.
+    bool AcceptsAtOnce(Player* bot)
+    {
+        TofuBots::BotType const type = TofuBots::GetBotType(bot);
+        if (type == TofuBots::BotType::None || type == TofuBots::BotType::SelfBot || bot->InBattleground() || bot->InArena())
+            return false;
+        Group* group = bot->GetGroup();
+        for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+            if (TofuBots::IsClientPlayer(ref->GetSource()))
+                return true;
+        return false;
+    }
+
+    // What the core does with an accepted offer, without its look at the timer.
+    void AcceptOffer(Player* bot)
+    {
+        if (bot->IsAlive() || !bot->isResurrectRequested() || bot->IsBeingTeleported() || bot->HasPreventResurectionAura())
+            return;
+        bot->ResurectUsingRequestData();
     }
 
     // ---------------------------------------------------------------- jobs, claims, and rounds
@@ -493,7 +521,7 @@ namespace
     struct Bodies
     {
         std::vector<ObjectGuid> ready; // in the order to revive them
-        bool later = false;            // one is not to be revived just now: someone casts on it, or its reclaim delay runs
+        bool later = false;            // one is not to be revived just now: someone casts on it, or its timer runs and it would lose the offer
     };
 
     Bodies FindBodies(Player* bot, Job const& job, SpellInfo const* with)
@@ -520,8 +548,9 @@ namespace
             auto const tried = job.tries.find(member->GetGUID());
             if (tried != job.tries.end() && tried->second >= MAX_TRIES)
                 continue;
-            // The core drops an accepted offer while the delay runs (WorldSession::HandleResurrectResponseOpcode).
-            if (member->HasCorpseReclaimDelay() || OthersCastOn(bot, member, *place))
+            // The core drops an offer accepted while the timer runs (WorldSession::HandleResurrectResponseOpcode). A player's client waits with the answer, and AcceptOffer goes around it; that leaves the bots that answer as stock.
+            bool const losesOffer = member->HasCorpseReclaimDelay() && !TofuBots::IsClientPlayer(member) && !AcceptsAtOnce(member);
+            if (losesOffer || OthersCastOn(bot, member, *place))
             {
                 bodies.later = true;
                 continue;
@@ -898,6 +927,21 @@ namespace
         }
     };
 
+    // Stock answers through the core's handler, which would throw the offer away.
+    class TofuAcceptResurrectAction : public AcceptResurrectAction
+    {
+    public:
+        TofuAcceptResurrectAction(PlayerbotAI* botAI) : AcceptResurrectAction(botAI) {}
+
+        bool Execute(Event event) override
+        {
+            if (!AcceptsAtOnce(bot))
+                return AcceptResurrectAction::Execute(event);
+            AcceptOffer(bot);
+            return true;
+        }
+    };
+
     // Stock's "revive whoever is dead", out of combat.
     class TofuMemberDeadTrigger : public PartyMemberDeadTrigger
     {
@@ -1059,6 +1103,7 @@ namespace
         TofuReviveActionContext()
         {
             creators[ACT_REVIVE] = [](PlayerbotAI* botAI) -> Action* { return new TofuReviveAction(botAI); };
+            creators[A_ACCEPT] = [](PlayerbotAI* botAI) -> Action* { return new TofuAcceptResurrectAction(botAI); };
             creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuReviveJobAction(botAI); };
         }
     };
@@ -1180,7 +1225,7 @@ private:
 class TofuBotRevive_PlayerScript : public PlayerScript
 {
 public:
-    TofuBotRevive_PlayerScript() : PlayerScript("TofuBotRevive_PlayerScript", { PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_ON_PLAYER_RESURRECT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
+    TofuBotRevive_PlayerScript() : PlayerScript("TofuBotRevive_PlayerScript", { PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_AFTER_UPDATE, PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_ON_PLAYER_RESURRECT, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT }) {}
 
     using PlayerScript::OnPlayerCanUseChat; // keep the base overloads visible
 
@@ -1189,6 +1234,13 @@ public:
         if (!player || !player->IsInWorld() || !HasJob(player->GetGUID()))
             return;
         WatchCast(player);
+    }
+
+    // The same place playerbots runs a bot's AI from, but without the wait between two of its looks. Last in the core's update, because the resurrection teleports the bot to the caster.
+    void OnPlayerAfterUpdate(Player* player, uint32 /*diff*/) override
+    {
+        if (player && player->IsInWorld() && player->isResurrectRequested() && !player->IsAlive() && AcceptsAtOnce(player))
+            AcceptOffer(player);
     }
 
     // Counts whoever took a bot's offer, and lets a revived bot help.
