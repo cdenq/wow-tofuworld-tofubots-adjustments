@@ -499,7 +499,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
 - `src/BotWarriorStance.cpp`: the stance of warrior bots.
-- `src/BotJobs.h`, `src/BotJobs.cpp`: jobs; `src/BotRoles.h`, `src/BotRoles.cpp`, `src/BotRoleTable.h`: roles; `src/BotEditor.cpp`: `.tofuedit`; `src/BotSpellbook.cpp`: `.tofuspell` and `selfcast`. Tests outside the server: `tests/`.
+- `src/BotJobs.h`, `src/BotJobs.cpp`: jobs; `src/BotRoles.h`, `src/BotRoles.cpp`, `src/BotRoleTable.h`: roles, off-tanks, and off-healers (`role all` marks them, and the fork's formations place them); `src/BotEditor.cpp`: `.tofuedit`; `src/BotSpellbook.cpp`: `.tofuspell` and `selfcast`. Tests outside the server: `tests/`.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
 - `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.h`, `src/BotTools.cpp`: what every profession job shares, tools, `buy tools`, and `stop profession`. `src/BotRideShop.cpp`: `train riding` and `buy mount`. `src/BotSkills.cpp`: `skills`.

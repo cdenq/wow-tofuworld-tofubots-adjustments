@@ -6,6 +6,7 @@
 #define TOFUBOTS_ROLES_H
 
 #include "BotRoleTable.h"
+#include "TofuOffRoles.h"
 
 class Player;
 class PlayerbotAI;
@@ -20,6 +21,9 @@ namespace TofuBots::Roles
 
     // The role the bot plays now: a chosen one it can play, else the talents'. Players and random bots: the talents'. Never Auto. Any thread.
     Role Of(Player* player);
+
+    // What a DPS could also do (Chris, 2026-12-25): a melee DPS whose class can tank is an off-tank, on the job Dailies only an Unholy death knight, which takes over there; a ranged DPS whose class heals is an off-healer. A racial heal does not count. It changes names and places only. Any thread.
+    TofuOffRoles::OffRole OffRoleOf(Player* player);
 
     // Its class and spells have a rotation for this role. Auto always. Any thread.
     bool Offers(Player* bot, Role role);

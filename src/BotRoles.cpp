@@ -119,11 +119,28 @@ namespace
                 return true;
             using Names = std::vector<std::pair<std::string, std::string>>;
             std::map<Role, Names> names;
+            std::size_t offTanks = 0;
+            std::size_t offHealers = 0;
             Names offline;
             for (Group::MemberSlot const& slot : group->GetMemberSlots())
             {
                 if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
-                    names[TofuBots::Roles::Of(member)].push_back({ member->GetName(), "" });
+                {
+                    Names& list = names[TofuBots::Roles::Of(member)];
+                    switch (TofuBots::Roles::OffRoleOf(member))
+                    {
+                        case TofuOffRoles::OffRole::Tank: // first, as in the formations
+                            list.insert(list.begin() + static_cast<std::ptrdiff_t>(offTanks++), { member->GetName(), "off-tank" });
+                            break;
+                        case TofuOffRoles::OffRole::Healer: // last
+                            list.push_back({ member->GetName(), "off-healer" });
+                            ++offHealers;
+                            break;
+                        default:
+                            list.insert(list.end() - static_cast<std::ptrdiff_t>(&list == &names[Role::Ranged] ? offHealers : 0), { member->GetName(), "" });
+                            break;
+                    }
+                }
                 else
                     offline.push_back({ slot.name, "" });
             }
@@ -132,21 +149,27 @@ namespace
                 size_t const n = names[role].size();
                 return std::to_string(n) + " " + (n == 1 ? one : many);
             };
-            botAI->TellMaster("Group roles: " + count(Role::Tank, "tank", "tanks") + ", " + count(Role::Healer, "healer", "healers") + ", " + count(Role::Melee, "melee DPS", "melee DPS") + ", and " + count(Role::Ranged, "ranged DPS", "ranged DPS") + ".");
+            botAI->TellMaster("Group roles: " + count(Role::Tank, "tank", "tanks") + ", " + count(Role::Healer, "healer", "healers") + ", " + count(Role::Melee, "melee DPS", "melee DPS") + Off(offTanks, " (", "off-tank", ")") + ", and " + count(Role::Ranged, "ranged DPS", "ranged DPS") + Off(offHealers, " (", "off-healer", ")") + ".");
             Tell("Tanks", names[Role::Tank]);
             Tell("Healers", names[Role::Healer]);
-            Tell("Melee DPS", names[Role::Melee]);
-            Tell("Ranged DPS", names[Role::Ranged]);
+            Tell("Melee DPS", names[Role::Melee], Off(offTanks, ", ", "off-tank", ""));
+            Tell("Ranged DPS", names[Role::Ranged], Off(offHealers, ", ", "off-healer", ""));
             Tell("Offline", offline);
             return true;
         }
 
     private:
-        void Tell(std::string const& label, std::vector<std::pair<std::string, std::string>> const& names)
+        // " (2 off-tanks)"; nothing for none.
+        static std::string Off(std::size_t n, char const* before, char const* one, char const* after)
+        {
+            return n ? before + std::to_string(n) + " " + one + (n == 1 ? "" : "s") + after : "";
+        }
+
+        void Tell(std::string const& label, std::vector<std::pair<std::string, std::string>> const& names, std::string const& more = "")
         {
             if (names.empty())
                 return;
-            for (std::string const& line : TofuBotReport::ResultLines(label + " (" + std::to_string(names.size()) + ")", names))
+            for (std::string const& line : TofuBotReport::ResultLines(label + " (" + std::to_string(names.size()) + more + ")", names))
                 botAI->TellMaster(line);
         }
     };
@@ -254,6 +277,20 @@ namespace TofuBots::Roles
         return FromTalents(player);
     }
 
+    TofuOffRoles::OffRole OffRoleOf(Player* player)
+    {
+        Role const role = Of(player);
+        uint8 const cls = player->getClass();
+        if (role == Role::Ranged)
+            return cls == CLASS_DRUID || cls == CLASS_PRIEST || cls == CLASS_SHAMAN ? TofuOffRoles::OffRole::Healer : TofuOffRoles::OffRole::None;
+        if (role != Role::Melee)
+            return TofuOffRoles::OffRole::None;
+        bool offTank = cls == CLASS_DEATH_KNIGHT || cls == CLASS_DRUID || cls == CLASS_PALADIN || cls == CLASS_WARRIOR;
+        if (TofuBots::IsOwnBot(player) && TofuBots::Jobs::Of(player) == TofuBots::Jobs::Job::Dailies)
+            offTank = cls == CLASS_DEATH_KNIGHT && AiFactory::GetPlayerSpecTab(player) == DEATH_KNIGHT_TAB_UNHOLY;
+        return offTank ? TofuOffRoles::OffRole::Tank : TofuOffRoles::OffRole::None;
+    }
+
     void Set(Player* bot, Role role)
     {
         uint32 const guid = bot->GetGUID().GetCounter();
@@ -351,6 +388,7 @@ public:
         if (!registered)
         {
             registered = true;
+            TofuOffRoles::SetLookup(TofuBots::Roles::OffRoleOf);
             RegisterIn<WarriorAiObjectContext>();
             RegisterIn<PaladinAiObjectContext>();
             RegisterIn<DruidAiObjectContext>();
