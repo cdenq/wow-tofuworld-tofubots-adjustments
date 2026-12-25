@@ -652,6 +652,39 @@ namespace
         return true;
     }
 
+    // True when the spell is cast on a unit (or a corpse), as Spell::InitExplicitTargets decides it. Any other spell ignores the master's target.
+    bool TakesUnitTarget(SpellInfo const* info)
+    {
+        return info->GetExplicitTargetMask() & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_CORPSE_MASK);
+    }
+
+    // Why the core refused a vehicle spell, in words; the number for the rare ones.
+    std::string CastErrorText(SpellCastResult result)
+    {
+        switch (result)
+        {
+            case SPELL_FAILED_OUT_OF_RANGE:
+                return "out of range";
+            case SPELL_FAILED_LINE_OF_SIGHT:
+                return "no line of sight";
+            case SPELL_FAILED_NOT_READY:
+                return "not ready yet";
+            case SPELL_FAILED_SPELL_IN_PROGRESS:
+                return "another cast is running";
+            case SPELL_FAILED_NO_POWER:
+                return "not enough power";
+            case SPELL_FAILED_BAD_TARGETS:
+            case SPELL_FAILED_BAD_IMPLICIT_TARGETS:
+                return "wrong target";
+            case SPELL_FAILED_REQUIRES_SPELL_FOCUS:
+            case SPELL_FAILED_REQUIRES_AREA:
+            case SPELL_FAILED_INCORRECT_AREA:
+                return "not at the place it needs";
+            default:
+                return "error " + std::to_string(static_cast<uint32>(result));
+        }
+    }
+
     // Casts a spell of the bot's vehicle on a unit, at a position, or with no target, as the vehicle's driver or gunner would. Returns false with a reason. With checkOnly it only tells whether the cast would start now.
     bool CastVehicleSpell(Player* bot, uint32 spellId, Unit* target, std::optional<Position> const& dest, std::string& reason, bool checkOnly = false)
     {
@@ -702,8 +735,9 @@ namespace
             }
             targets.SetUnitTarget(target);
         }
-        else if (target)
+        else if (target && TakesUnitTarget(info))
             targets.SetUnitTarget(target);
+        // Any other spell gets no target: CheckPetCast runs before prepare drops a target the spell does not take, and would refuse the cast for the range or line of sight to it (Shredder Delivery).
 
         if (mask & TARGET_FLAG_SOURCE_LOCATION)
             targets.SetSrc(vehicle->GetPositionX(), vehicle->GetPositionY(), vehicle->GetPositionZ());
@@ -719,7 +753,7 @@ namespace
             delete spell;
             if (result == SPELL_CAST_OK)
                 return true;
-            reason = "The vehicle spell failed (error " + std::to_string(static_cast<uint32>(result)) + ").";
+            reason = "The vehicle spell failed: " + CastErrorText(result) + ".";
             return false;
         }
 
@@ -736,7 +770,7 @@ namespace
         result = spell->prepare(&targets);
         if (result != SPELL_CAST_OK)
         {
-            reason = "The vehicle spell failed (error " + std::to_string(static_cast<uint32>(result)) + ").";
+            reason = "The vehicle spell failed: " + CastErrorText(result) + ".";
             return false;
         }
         return true;
@@ -785,7 +819,9 @@ namespace
     bool CastMirror(Player* bot, PlayerbotAI* botAI, MirrorCast const& cast, bool checkOnly)
     {
         Unit* target = cast.unitTarget ? botAI->GetUnit(cast.unitTarget) : nullptr;
-        if (cast.unitTarget && !target)
+        // A target that is gone matters only to a spell that is cast on it.
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(cast.spellId);
+        if (cast.unitTarget && !target && (!info || TakesUnitTarget(info)))
             return false;
         std::string reason;
         return CastVehicleSpell(bot, cast.spellId, target, cast.dest, reason, checkOnly);
