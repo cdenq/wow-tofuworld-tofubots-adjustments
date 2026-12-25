@@ -266,6 +266,12 @@ Whisper or party chat `skills` from the bot's master (own bots only). The bot an
 
 - Startup log line: `TofuBotsAdjustments: skills command enabled (primary and secondary skills out of 450, rank caps, specializations).`
 
+### Warrior stances (`src/BotWarriorStance.cpp`, no keys)
+
+Every warrior bot, random bots included, keeps the stance of its rotation: Battle Stance for Arms, Berserker Stance for Fury, Defensive Stance for Protection (a role chosen by the player counts). A bot that has not learned that stance takes Battle Stance, and one that has not learned that either takes none. Out of combat it is a buff like any other: checked every 2 s, not while mounted, in a vehicle, sitting, resting, or casting, and not on Passive. In combat stock playerbots casts the stance, and this feature only the Battle Stance fallback.
+
+- Startup log line: `TofuBotsAdjustments: warrior stances enabled (every warrior bot: the stance of its rotation, else Battle Stance, else none).`
+
 ### Strategy sync (`src/BotStrategySync.cpp`, no keys)
 
 At an altbot's or class bot's login, playerbots applies the `co` and `nc` lists it saved at the bot's last strategy change (`PlayerbotRepository::Load`), which drops any Tofu strategy added since (the fork leaves the saved stance and movement strategies out, so a player's bots always log in on Defensive and Follow). Every 5 s each bot that is not a random bot gets back every `+tofu ...` strategy of `Playerbots.CombatStrategies` and `NonCombatStrategies` it lacks, so new commands (such as `skills`) work on every bot. Log: `TofuBotsAdjustments: put strategy '<name>' back on <bot> (<engine> engine; its saved strategy list did not have it).`
@@ -481,6 +487,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotInventory.cpp`: `.tofubag` and the sell marks; `src/BotContainers.h`, `src/BotContainers.cpp`: opening containers and using items.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
+- `src/BotWarriorStance.cpp`: the stance of warrior bots.
 - `src/BotJobs.h`, `src/BotJobs.cpp`: jobs; `src/BotRoles.h`, `src/BotRoles.cpp`, `src/BotRoleTable.h`: roles; `src/BotEditor.cpp`: `.tofuedit`; `src/BotSpellbook.cpp`: `.tofuspell` and `selfcast`. Tests outside the server: `tests/`.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.

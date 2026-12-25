@@ -2115,11 +2115,11 @@ namespace
             return inv;
         }
 
-        // Crafting and processing need the bot on foot, out of any shapeshift form, standing, and still (PlayerbotAI::CastSpell refuses a cast with a cast time while moving or sitting).
+        // Crafting and processing need the bot on foot, out of any shapeshift form (a warrior stance is none: every craft works in it), standing, and still (PlayerbotAI::CastSpell refuses a cast with a cast time while moving or sitting).
         void ReadyToCast()
         {
             TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
-            if (bot->GetShapeshiftForm() != FORM_NONE)
+            if (bot->GetShapeshiftForm() != FORM_NONE && bot->getClass() != CLASS_WARRIOR)
                 bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
             if (!bot->IsStandState())
                 bot->SetStandState(UNIT_STAND_STATE_STAND);
