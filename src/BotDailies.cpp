@@ -174,6 +174,9 @@ namespace
     // Stock death knight spec strategies a variant replaces.
     std::vector<std::string> const STOCK_SPEC_STRATEGIES = { "blood", "tank", "frost", "frost aoe", "unholy", "unholy aoe" };
 
+    // What a chosen Tank role adds (BotRoleTable.h) and a damage rotation has no use for.
+    std::vector<std::string> const TANK_ROLE_STRATEGIES = { "tank assist", "pull", "pull back", "tank face" };
+
     struct Variant
     {
         uint8 tab;
@@ -591,6 +594,7 @@ namespace
         {
             bool const tank = variant->tab == DEATH_KNIGHT_TAB_UNHOLY && WantsOfftank(bot, botAI);
             bool needCombat = false;
+            bool playsTank = false; // its role is Tank: the job's rotation takes that place
             bool needNonCombat = !botAI->HasStrategy(NC_STRATEGY, BOT_STATE_NON_COMBAT);
 
             if (tank)
@@ -603,7 +607,8 @@ namespace
             }
             else
             {
-                needCombat = wasTank || !botAI->HasStrategy(variant->strategy, BOT_STATE_COMBAT);
+                playsTank = !wasTank && std::any_of(TANK_ROLE_STRATEGIES.begin(), TANK_ROLE_STRATEGIES.end(), [botAI](std::string const& name) { return botAI->HasStrategy(name, BOT_STATE_COMBAT); });
+                needCombat = wasTank || playsTank || !botAI->HasStrategy(variant->strategy, BOT_STATE_COMBAT);
                 for (std::string const& name : STOCK_SPEC_STRATEGIES)
                     if (botAI->HasStrategy(name, BOT_STATE_COMBAT))
                         needCombat = true;
@@ -624,11 +629,11 @@ namespace
                 if (tank)
                     change += StockSpecRemovals(true) + "-dps assist,+tank,+tank assist,+" + OFFTANK_STRATEGY;
                 else
-                    change += StockSpecRemovals(false) + (wasTank ? "-tank assist,-" + OFFTANK_STRATEGY + ",+dps assist," : std::string()) + "+" + std::string(variant->strategy);
+                    change += StockSpecRemovals(false) + (wasTank ? "-tank assist,-" + OFFTANK_STRATEGY + ",+dps assist," : std::string()) + (playsTank ? "-tank assist,-pull,-pull back,-tank face,+dps assist,+behind," : "") + "+" + std::string(variant->strategy);
                 botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
             }
             if (needNonCombat)
-                botAI->ChangeStrategy("+" + NC_STRATEGY + (tank ? ",-dps assist,+tank assist" : ",-tank assist,+dps assist"), BOT_STATE_NON_COMBAT);
+                botAI->ChangeStrategy("+" + NC_STRATEGY + (tank ? ",-dps assist,+tank assist" : ",-tank assist,-pull,+dps assist"), BOT_STATE_NON_COMBAT);
 
             if (tank && !wasTank)
             {

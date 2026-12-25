@@ -1281,6 +1281,11 @@ namespace
                 WakeLoop(bot->GetGUID());
                 return true;
             }
+            if (bot->IsInCombat())
+            {
+                TofuBotReport::Say(bot, "Cannot fish, in combat");
+                return true;
+            }
             TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Fishing);
             StartLoop(train);
             TrainSay(bot, botAI, train ? "Fishing and training Fishing to 450." : "Fishing.");

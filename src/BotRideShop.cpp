@@ -385,7 +385,12 @@ namespace
         if (!IsShopBot(bot, botAI) || event.getOwner() != botAI->GetMaster() || !bot->IsAlive())
             return false;
         if (!HasJob(bot->GetGUID()))
-            return true;
+        {
+            if (!bot->IsInCombat())
+                return true;
+            TofuBotReport::Say(bot, "Cannot go shopping, in combat");
+            return false;
+        }
         botAI->TellMaster("Already on the way to a riding trainer or mount vendor.");
         return false;
     }

@@ -151,6 +151,12 @@ namespace
             if (!IsHarvestBot(bot, botAI) || event.getOwner() != botAI->GetMaster() || !bot->IsAlive())
                 return false;
 
+            if (bot->IsInCombat())
+            {
+                TofuBotReport::Say(bot, "Cannot gather, in combat");
+                return true;
+            }
+
             LootObjectStack* available = AI_VALUE(LootObjectStack*, "available loot");
             uint32 targets = 0;
             auto consider = [&](ObjectGuid guid)
@@ -161,8 +167,8 @@ namespace
                 LootObject loot(bot, guid);
                 if (loot.IsEmpty() || !IsGatheringSkill(loot.skillId) || !loot.IsLootPossible(bot))
                     return;
-                if (available->Add(guid))
-                    ++targets;
+                available->Add(guid); // false when stock has it on its list already
+                ++targets;
             };
             for (ObjectGuid guid : AI_VALUE(GuidVector, "nearest game objects"))
                 consider(guid);

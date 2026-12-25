@@ -75,6 +75,7 @@ namespace
     constexpr uint32 TARGET_MS = 20000;        // walking to one target and opening it takes no longer
     constexpr uint32 OPEN_MS = 6000;           // from opening to the loot being taken
     constexpr uint32 CLAIM_MS = 25000;
+    constexpr uint32 CALLED_OFF_MS = 12000;    // it does not look by itself this long after a command ended its looting
     constexpr uint32 JOB_MS = 180000;
     constexpr uint32 CORPSE_REST_MS = 600000;  // left alone by itself after a visit: a corpse is gone by then
     constexpr uint32 OBJECT_REST_MS = 30000;   // an object may respawn under the same GUID
@@ -115,6 +116,7 @@ namespace
     std::unordered_map<ObjectGuid, Job> jobs;                                    // by bot
     std::unordered_map<ObjectGuid, std::unordered_map<ObjectGuid, Visit>> visited; // by bot and target
     std::unordered_map<ObjectGuid, uint32> looks;                                // by bot: the last look by itself
+    std::unordered_map<ObjectGuid, uint32> calledOff;                            // by bot: a command ended its looting then
     std::unordered_map<ObjectGuid, Claim> claims;                                // by target
 
     std::optional<Job> Get(ObjectGuid guid)
@@ -500,11 +502,19 @@ namespace
         Ctx::sharedActionContexts.Add(new TofuLootActionContext());
     }
 
-    std::optional<TofuBots::Tools::Stopped> StopLoot(Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/)
+    std::optional<TofuBots::Tools::Stopped> StopLoot(Player* bot, PlayerbotAI* botAI, bool /*byCommand*/)
     {
         std::optional<Job> const job = Get(bot->GetGUID());
         if (!job)
             return std::nullopt;
+        // Not for a fight, or a master it only catches up with. Otherwise it was told something else, and going back to the same corpse at once would undo that.
+        if (!bot->IsInCombat() && !TooFarFromMaster(bot, botAI))
+        {
+            if (job->target)
+                Leave(job->target, bot->GetGUID(), false);
+            std::lock_guard<std::mutex> guard(lootLock);
+            calledOff[bot->GetGUID()] = getMSTime();
+        }
         Drop(bot->GetGUID());
         if (job->silent)
             return std::nullopt;
@@ -540,6 +550,12 @@ namespace TofuBots::Loot
         uint32 const now = getMSTime();
         {
             std::lock_guard<std::mutex> guard(lootLock);
+            if (auto it = calledOff.find(bot->GetGUID()); it != calledOff.end())
+            {
+                if (getMSTimeDiff(it->second, now) < CALLED_OFF_MS)
+                    return false;
+                calledOff.erase(it);
+            }
             uint32& last = looks[bot->GetGUID()];
             if (last && getMSTimeDiff(last, now) < LOOK_MS)
                 return false;
@@ -602,6 +618,7 @@ public:
         std::lock_guard<std::mutex> guard(lootLock);
         visited.erase(player->GetGUID());
         looks.erase(player->GetGUID());
+        calledOff.erase(player->GetGUID());
     }
 };
 

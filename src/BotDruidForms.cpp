@@ -198,7 +198,12 @@ namespace
 
     bool Underwater(Player* bot) { return bot->GetLiquidData().Status == LIQUID_MAP_UNDER_WATER; }
 
-    bool IsFeral(Player* bot) { return AiFactory::GetPlayerSpecTab(bot) == DRUID_TAB_FERAL; }
+    // By the role it plays, which a player can choose against the talents (BotRoles.h).
+    bool IsFeral(Player* bot)
+    {
+        TofuBots::Roles::Role const role = TofuBots::Roles::Of(bot);
+        return role == TofuBots::Roles::Role::Tank || role == TofuBots::Roles::Role::Melee;
+    }
 
     // The spec's own form: tree for Restoration, moonkin for Balance, bear for a bot running the stock "bear" strategy, else cat; 0 when that form is not known.
     uint32 SpecFormSpell(PlayerbotAI* botAI, Player* bot)

@@ -16,6 +16,7 @@
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "Timer.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -134,6 +135,7 @@ namespace
 
     void ResetBot(Player* bot, PlayerbotAI* botAI)
     {
+        TofuBots::Controller::StopEverything(bot, botAI, getMSTime());
         TofuBots::Roles::Set(bot, Role::Auto);
         TofuBots::Jobs::Set(bot, botAI, Job::Normal);
         PlayerbotRepository::instance().Reset(botAI);

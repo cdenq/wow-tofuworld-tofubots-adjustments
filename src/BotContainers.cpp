@@ -4,7 +4,9 @@
 
 #include "BotContainers.h"
 
+#include "DatabaseEnv.h"
 #include "Item.h"
+#include "LootItemStorage.h"
 #include "LootMgr.h"
 #include "Player.h"
 #include "SpellInfo.h"
@@ -77,6 +79,17 @@ namespace TofuBots::Containers
             {
                 bot->ModifyMoney(loot->gold);
                 loot->gold = 0;
+                // The core keeps the coins of an opened container in the database: without this they are there again after a relog (LootHandler.cpp, HandleLootMoneyOpcode).
+                if (loot->containerGUID)
+                {
+                    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+                    sLootItemStorage->RemoveStoredLootMoney(loot->containerGUID, loot, trans);
+                    if (trans->GetSize() > 0)
+                    {
+                        bot->SaveInventoryAndGoldToDB(trans);
+                        CharacterDatabase.CommitTransaction(trans);
+                    }
+                }
             }
         }
         bot->GetSession()->DoLootRelease(itemGuid);

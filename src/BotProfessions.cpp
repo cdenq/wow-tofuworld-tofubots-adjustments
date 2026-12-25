@@ -1948,6 +1948,11 @@ namespace
                 return true;
             }
 
+            if (bot->IsInCombat())
+            {
+                TofuBotReport::Say(bot, "Cannot train, in combat");
+                return true;
+            }
             TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Training);
             TofuBots::Toggles::SetValue(low, TOGGLE, profession->name);
             SetJob(bot->GetGUID(), NewJob(bot, profession));

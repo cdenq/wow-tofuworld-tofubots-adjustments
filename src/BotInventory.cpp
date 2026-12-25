@@ -32,6 +32,8 @@
 #include "BotToggles.h"
 #include "ChatHelper.h"
 #include "Event.h"
+#include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
 #include "TofuBotItems.h"
 #include "TofuBotsCommon.h"
 
@@ -280,6 +282,20 @@ namespace
             default:
                 return "It cannot do that right now.";
         }
+    }
+
+    // What cannot be undone is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's (Chris, 2026-12-24).
+    bool MayDecide(Player* player, Player* bot)
+    {
+        uint32 const account = player->GetSession()->GetAccountId();
+        uint32 const owner = bot->GetSession()->GetAccountId();
+        PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(player);
+        return account == owner || (mgr && sPlayerbotAIConfig.AllowTrustedAccountBots && mgr->IsAccountLinked(owner, account));
+    }
+
+    bool CannotBeUndone(Item* item, std::string const& verb)
+    {
+        return verb == "destroy" || verb == "mark" || (verb == "equip" && item->GetTemplate()->Bonding == BIND_WHEN_EQUIPPED && !item->IsSoulBound());
     }
 
     // Links do not fit the status line, so it names items by their plain name.
@@ -553,7 +569,11 @@ public:
             return true;
         }
         Item* item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(guidLow));
-        std::string const text = item ? Do(bot, item, verb, argument.value_or("")) : "That item is gone.";
+        std::string text = "That item is gone.";
+        if (item && CannotBeUndone(item, verb) && !MayDecide(player, bot))
+            text = "Only on characters of your own or a linked account.";
+        else if (item)
+            text = Do(bot, item, verb, argument.value_or(""));
         if (!text.empty())
             Send(player, "S" + text);
         auto watch = watches.find(player->GetGUID());

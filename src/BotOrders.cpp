@@ -868,6 +868,9 @@ namespace
         if (TofuBots::Orders::IsMoveCommand(text))
             for (Player* bot : bots)
                 EndRun(bot->GetGUID(), State::Failed, "Called away by your movement command");
+        if (text == "stop" || text == "stop action")
+            for (Player* bot : bots)
+                EndRun(bot->GetGUID(), State::Failed, "Stopped by you");
         if (text == CMD_RECLAIM)
         {
             std::vector<Player*> dead;

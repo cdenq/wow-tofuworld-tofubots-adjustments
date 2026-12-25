@@ -48,6 +48,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuBotItems.h"
 #include "TofuBotPermit.h"
 #include "TofuBotReport.h"
 #include "TofuGearTiers.h"
@@ -317,7 +318,6 @@ namespace
         std::string source;
         std::vector<uint32> restricting;
         uint32 dead;
-        uint32 disableLevel;
     };
 
     ChallengeKeys ReadChallengeKeys()
@@ -325,7 +325,6 @@ namespace
         ChallengeKeys keys;
         keys.source = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Challenge.SettingSource", "mod-challenge-modes");
         keys.dead = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Challenge.HardcoreDeadIndex", 8);
-        keys.disableLevel = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Challenge.DisableLevel", 80);
         std::string const list = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Challenge.RestrictingIndexes", "0,2,3,6,9");
         for (std::string_view part : Acore::Tokenize(list, ',', false))
             if (Optional<uint32> const index = Acore::StringTo<uint32>(part))
@@ -335,8 +334,6 @@ namespace
 
     bool OnChallenge(Player* player, ChallengeKeys const& keys)
     {
-        if (player->GetLevel() >= keys.disableLevel)
-            return false;
         return std::any_of(keys.restricting.begin(), keys.restricting.end(), [&](uint32 index) { return player->GetPlayerSetting(keys.source, index).value != 0; });
     }
 
@@ -403,7 +400,7 @@ namespace
             PlayerSettingVector const settings = PlayerSettingsStore::ParseSettingsData(data);
             auto const isOn = [&](uint32 index) { return index < settings.size() && settings[index].value != 0; };
             it->second.dead = isOn(keys.dead);
-            it->second.challenge = it->second.level < keys.disableLevel && std::any_of(keys.restricting.begin(), keys.restricting.end(), isOn);
+            it->second.challenge = std::any_of(keys.restricting.begin(), keys.restricting.end(), isOn);
         }
 
         bool const masterChallenge = OnChallenge(master, keys);
@@ -797,6 +794,7 @@ namespace
         uint32 const tier = total > 0.0 ? urandweighted(odds.size(), odds.data()) + 1 : 3;
 
         TofuGearTiers::ScopedTier const scoped(bot, tier);
+        TofuBotItems::OrderedEquip const ordered(bot); // else its unbound bind on equip gear stays in the bags
         PlayerbotFactory factory(bot, level); // the default quality, so the factory reads the tier
         for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
             if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))

@@ -283,6 +283,11 @@ namespace
     {
         if (!IsErrandBot(bot, botAI) || event.getOwner() != botAI->GetMaster() || !bot->IsAlive())
             return false;
+        if (bot->IsInCombat())
+        {
+            TofuBotReport::Say(bot, "Cannot run errands, in combat");
+            return false;
+        }
         TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Errand);
         DropJob(bot->GetGUID());
         return true;
