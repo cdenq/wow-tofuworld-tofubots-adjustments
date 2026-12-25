@@ -56,6 +56,7 @@ namespace TofuBots::Model
         { "pull rti", Rest::Nothing, Kind::Attack, "Pull Marked Target" },
         { "mark", Rest::Nothing, Kind::PickOne, "Group Mark", Task::Mark },
         { "tag", Rest::Nothing, Kind::PickOne, "Group Tag", Task::Tag },
+        { "round up", Rest::Nothing, Kind::TaskOrder, "Round Up", Task::RoundUp, "Rounding up" },
 
         // Orders: professions, gear, and training.
         { "train", Rest::Needed, Kind::TaskOrder, "Train", Task::Training, "Training" },
@@ -141,7 +142,7 @@ namespace TofuBots::Model
 
     inline std::optional<Stance> StanceNamed(std::string_view word)
     {
-        for (Stance const stance : { Stance::Passive, Stance::Pacifist, Stance::Reactive, Stance::Defensive, Stance::Aggressive, Stance::Furious })
+        for (Stance const stance : { Stance::Passive, Stance::Pacifist, Stance::Reactive, Stance::Defensive, Stance::Aggressive, Stance::Belligerent, Stance::Driven })
             if (Tidy(Name(stance)) == word)
                 return stance;
         return std::nullopt;

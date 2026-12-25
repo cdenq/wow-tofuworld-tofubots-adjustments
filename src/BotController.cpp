@@ -4,20 +4,19 @@
  * Who: altbots, class bots, and autonomous alts while grouped with their player, each by its own key (TofuBotsAdjustments.Controller.AltBots, .ClassBots, .AutonomousAlts: 0 off, 1 log only, 2 live; reloads). Not in battlegrounds and arenas. At 0 and 1 the bots fight and eat as before.
  *
  * Every CHECK_MS on the bot's own update (Tick): the master's lines heard since the last check are read through the table and obeyed, then the world is read into Facts and looked at.
- *   - Attacked (Reactive): an enemy's damage above 0 (UnitScript::OnDamage, after absorbs), or an aura of an enemy that stuns, roots, or causes aggro (SpellInfo::HasInitialAggro; Hunter's Mark does not), on the bot or its pet. It counts until that enemy is dead, gone, or out of the fight.
- *   - The group is attacked (Defensive): something the bot may attack is on, or has as a threat, the bot, a group member within STANCE_RANGE of it, or one of their pets. Once in the fight the range is FIGHT_RANGE. Enemy players are on no threat list, so who is attacking counts too.
- *   - Targets of their own (Aggressive, Furious): within STANCE_RANGE, in line of sight, inside the leash, attackable; never a creature of a faction players have a reputation with (town guards, whatever the standing), a critter, or a training dummy. A job can name its own instead (BotJobs.h): Dailies only ever goes for quest mobs. Raid icons mean nothing.
+ *   - In a fight (Reactive: the bot itself or its pet; Defensive and up: also a group member within STANCE_RANGE, or his pet): it damaged an enemy or cast a spell on it that causes aggro (SpellInfo::HasInitialAggro; Hunter's Mark does not), or an enemy damaged it (a hit absorbed whole counts) or cast any harmful spell on it. Being chased is not enough (Chris, 2026-12-24). The hooks note it per member (Member); it counts until that enemy is dead, gone, or out of the fight. Once a bot is in Combat, whatever has one of them as a threat counts too, so adds are fought.
+ *   - Targets of their own (Aggressive, Belligerent, Driven; SearchTargets): within PICK_RANGE of the master on Follow, within STANCE_RANGE of the bot on Guard and Stay, in line of sight, inside the leash, attackable; never a critter or a training dummy. Aggressive takes every hostile one, Belligerent also the others but no neutral creature of a faction players have a reputation with (town guards), Driven only creatures the bot or its master needs for a quest (BotQuestMobs.h). The job makes no difference. Raid icons mean nothing.
  *   - No fight in the air, more than FOLLOW_LEASH from the master on Follow, or on the way back to him (Fight::Recalling).
  *
  * Live, on top:
  *   - Gate (multiplier "tofu controller", both engines): outside Combat nothing that starts a fight runs, whatever stock strategy asks for it; in Combat the stock class strategies fight. Stock "eat" and "drink" never run (BotRest.cpp), but for a Hardcore alt below its rest threshold.
- *   - Entering Combat: stock picks among the group's attackers; what it does not pick itself (a target of Aggressive or Furious, Reactive's attacker, an enemy player) the controller attacks (Engage). Leaving it: the bot drops a target that is still alive.
+ *   - Entering Combat: stock picks among the group's attackers; what it does not pick itself (a target of its own, Reactive's enemy, an enemy player) the controller attacks (Engage). Leaving it: the bot drops a target that is still alive.
  *   - Tasks: a fight ends the task, with one report; a task the model has ended and today's code still runs is stopped after LEFTOVER_MS.
  *   - Stance: kept by the controller and written to the strategies "passive", "pacifist", and "grind" when they differ, so a stock strategy reset does not lose it. It starts at Defensive.
  *   - Automatic Rest Up: sent in Default, within STANCE_RANGE of the master on Follow, not on Passive.
  *   - Automatic Loot Nearby (BotLoot.cpp): sent in Default, not on Passive. The stock loot actions never run.
  *   - In a vehicle the stock tactics decide.
- *   - A job that fights by itself (Gathering) has no gate but the meals, and no Engage.
+ *   - Round Up (BotGathering.cpp) is a task that fights by itself: no gate but the meals, and no Engage.
  *
  * Threads: hooks and chat run on other threads than the bot, so they only leave notes in its Inbox. Everything else in Watch is touched by the bot's own update alone.
  */
@@ -36,6 +35,7 @@
 #include "Pet.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "Timer.h"
@@ -68,7 +68,9 @@
 #include "BotJobs.h"
 #include "BotLoot.h"
 #include "BotOrders.h"
+#include "BotQuestMobs.h"
 #include "BotRest.h"
+#include "BotRiding.h"
 #include "BotRoles.h"
 #include "BotStances.h"
 #include "BotTools.h"
@@ -82,6 +84,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -92,15 +95,17 @@ namespace
     using namespace TofuBots::Model;
 
     constexpr uint32 CHECK_MS = 500;
-    constexpr uint32 SEARCH_MS = 1000;            // how often Aggressive and Furious look for a target
-    constexpr float STANCE_RANGE = 30.0f;         // yards from the bot, every stance (Chris, 2026-12-22)
+    constexpr uint32 SEARCH_MS = 1000;            // how often a stance with targets of its own looks for one
+    constexpr float STANCE_RANGE = 30.0f;         // yards from the bot (Chris, 2026-12-22)
+    constexpr float PICK_RANGE = 40.0f;           // yards from the master, on Follow, for targets of its own (Chris, 2026-12-24)
     constexpr float FIGHT_RANGE = 100.0f;         // a fight it is in goes on this far
     constexpr float FOLLOW_LEASH = 100.0f;        // yards from the master
     constexpr uint32 TASK_START_MS = 5000;        // an order may take this long to begin
-    constexpr uint32 ATTACKER_KEEP_MS = 5000;     // an enemy that hit the bot counts this long without being in the fight
+    constexpr uint32 ENEMY_KEEP_MS = 5000;        // an enemy counts this long after the last blow without being in the fight
     constexpr uint32 TARGET_GONE_MS = 3000;       // an ordered target may be out of reach this long
     constexpr uint32 DIFFERS_MS = 3000;           // today's code must differ this long before it is logged
     constexpr size_t MAX_NOTES = 32;
+    constexpr size_t MAX_ENEMIES = 32;
     constexpr uint32 LIVE = 2;
     constexpr uint32 ENGAGE_WAIT_MS = 1500;       // stock picks among the group's attackers first
     constexpr uint32 ENGAGE_AGAIN_MS = 1000;
@@ -169,13 +174,6 @@ namespace
     {
         std::mutex lock;
         std::vector<HeardLine> lines;
-        std::vector<ObjectGuid> attackers;
-    };
-
-    struct Attacker
-    {
-        ObjectGuid guid;
-        uint32 lastMs = 0;
     };
 
     struct Watch
@@ -193,10 +191,11 @@ namespace
         uint32 taskMs = 0;                     // the order was given
         bool taskSeen = false;                 // it has run
         std::array<bool, static_cast<size_t>(Task::Count)> leftover{}; // tasks the model has ended and today's code still runs
-        std::vector<Attacker> attackers;
         uint32 searchMs = 0;
         bool hostileFound = false;
         bool neutralFound = false;
+        bool questFound = false;
+        ObjectGuid pick;                       // the last target it picked itself
         std::string enemy;                     // who the last answer was about, for the log
         ObjectGuid enemyGuid;                  // and for Engage
         Stance want = Stance::Defensive;       // live: the stance the bot is kept on
@@ -230,11 +229,85 @@ namespace
         return watch;
     }
 
+    // ---------------------------------------------------------------- who fights whom
+
+    struct Enemy
+    {
+        ObjectGuid guid;
+        uint32 lastMs = 0;
+        bool sure = false; // a blow, or a spell on the member; else only a spell the member cast, which counts once it brought the enemy into the fight
+    };
+
+    // A group member of a watched bot (players and bots alike), and the enemies it or its pet exchanged blows or spells with. Written by the hooks, read by every bot of its group.
+    struct Member
+    {
+        std::mutex lock;
+        std::vector<Enemy> enemies;
+    };
+
+    std::shared_mutex memberLock;
+    std::unordered_map<ObjectGuid, std::shared_ptr<Member>> members;
+
+    std::shared_ptr<Member> FindMember(ObjectGuid guid)
+    {
+        std::shared_lock<std::shared_mutex> guard(memberLock);
+        auto it = members.find(guid);
+        return it == members.end() ? nullptr : it->second;
+    }
+
+    std::shared_ptr<Member> FindOrAddMember(ObjectGuid guid)
+    {
+        if (std::shared_ptr<Member> known = FindMember(guid))
+            return known;
+        std::unique_lock<std::shared_mutex> guard(memberLock);
+        std::shared_ptr<Member>& member = members[guid];
+        if (!member)
+            member = std::make_shared<Member>();
+        return member;
+    }
+
+    void DropMember(ObjectGuid guid)
+    {
+        std::unique_lock<std::shared_mutex> guard(memberLock);
+        members.erase(guid);
+    }
+
+    // side: the member or something of his. Any thread.
+    void NoteEnemyOf(Unit* side, Unit* enemy, bool sure)
+    {
+        if (!side || !enemy || side == enemy)
+            return;
+        Player* player = side->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player || player == enemy->GetCharmerOrOwnerPlayerOrPlayerItself())
+            return;
+        std::shared_ptr<Member> const member = FindMember(player->GetGUID());
+        if (!member)
+            return;
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(member->lock);
+        auto it = std::find_if(member->enemies.begin(), member->enemies.end(), [enemy](Enemy const& known) { return known.guid == enemy->GetGUID(); });
+        if (it != member->enemies.end())
+        {
+            it->lastMs = now;
+            it->sure = it->sure || sure;
+        }
+        else if (member->enemies.size() < MAX_ENEMIES)
+            member->enemies.push_back({ enemy->GetGUID(), now, sure });
+    }
+
     void Drop(ObjectGuid guid)
     {
-        std::lock_guard<std::mutex> guard(watchLock);
-        watches.erase(guid);
-        watching = !watches.empty();
+        bool last = false;
+        {
+            std::lock_guard<std::mutex> guard(watchLock);
+            watches.erase(guid);
+            last = watches.empty();
+            watching = !last;
+        }
+        if (!last)
+            return;
+        std::unique_lock<std::shared_mutex> guard(memberLock);
+        members.clear();
     }
 
     struct TaskHooks
@@ -294,7 +367,7 @@ namespace
     }
 
     // Something the bot may attack that is on this unit, or has it on its threat list; nullptr when nothing is.
-    Unit* EnemyOn(Player* bot, Unit* unit)
+    Unit* ThreatOn(Player* bot, Unit* unit)
     {
         for (Unit* enemy : unit->getAttackers())
             if (CanFight(bot, enemy))
@@ -306,46 +379,68 @@ namespace
         return nullptr;
     }
 
+    // The enemies this member (on the bot's map) is in a fight with, the ones that are over dropped.
+    std::vector<ObjectGuid> EnemiesOf(Player* member, uint32 now)
+    {
+        std::vector<ObjectGuid> enemies;
+        std::shared_ptr<Member> const notes = FindOrAddMember(member->GetGUID());
+        Pet* pet = member->GetPet();
+        std::lock_guard<std::mutex> guard(notes->lock);
+        std::erase_if(notes->enemies, [&](Enemy const& known)
+        {
+            Unit* enemy = ObjectAccessor::GetUnit(*member, known.guid);
+            bool const fresh = getMSTimeDiff(known.lastMs, now) <= ENEMY_KEEP_MS;
+            if (!enemy || !enemy->IsAlive())
+                return true;
+            bool const inFight = enemy->IsInCombatWith(member) || (pet && enemy->IsInCombatWith(pet));
+            if (!inFight && !fresh)
+                return true;
+            if (inFight || known.sure)
+                enemies.push_back(known.guid);
+            return false;
+        });
+        return enemies;
+    }
+
+    // The first of them the bot can fight. inFight: the bot is in Combat, where a mob that only has the member as a threat counts too.
+    Unit* EnemyOf(Player* bot, Player* member, bool inFight, uint32 now)
+    {
+        for (ObjectGuid const guid : EnemiesOf(member, now))
+            if (Unit* enemy = ObjectAccessor::GetUnit(*bot, guid); CanFight(bot, enemy) && bot->IsWithinDistInMap(enemy, FIGHT_RANGE))
+                return enemy;
+        if (!inFight)
+            return nullptr;
+        if (Unit* enemy = ThreatOn(bot, member))
+            return enemy;
+        Pet* pet = member->GetPet();
+        return pet && pet->IsInWorld() && pet->IsAlive() && pet->IsInMap(bot) ? ThreatOn(bot, pet) : nullptr;
+    }
+
     struct Found
     {
         Unit* enemy = nullptr;
         Unit* victim = nullptr;
     };
 
-    Found AttackerOfGroup(Player* bot, float range)
+    // The fight of another group member near the bot.
+    Found FightOfGroup(Player* bot, bool inFight, uint32 now)
     {
-        auto check = [bot](Player* member) -> Found
-        {
-            if (Unit* enemy = EnemyOn(bot, member))
-                return { enemy, member };
-            if (Pet* pet = member->GetPet())
-                if (pet->IsInWorld() && pet->IsAlive() && pet->IsInMap(bot))
-                    if (Unit* enemy = EnemyOn(bot, pet))
-                        return { enemy, pet };
-            return {};
-        };
-        if (Found const own = check(bot); own.enemy)
-            return own;
         Group* group = bot->GetGroup();
         if (!group)
             return {};
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member == bot || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot) || !bot->IsWithinDistInMap(member, range))
+            if (!member || member == bot || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot))
                 continue;
-            if (Found const other = check(member); other.enemy)
-                return other;
+            // Before the range test, so the hooks note a member from the start.
+            FindOrAddMember(member->GetGUID());
+            if (!bot->IsWithinDistInMap(member, inFight ? FIGHT_RANGE : STANCE_RANGE))
+                continue;
+            if (Unit* enemy = EnemyOf(bot, member, inFight, now))
+                return { enemy, member };
         }
         return {};
-    }
-
-    // Belongs to a faction players have a reputation with: town guards, vendors, and the other faction's people, at any standing.
-    bool HasReputation(Unit* unit)
-    {
-        FactionTemplateEntry const* factionTemplate = unit->GetFactionTemplateEntry();
-        FactionEntry const* faction = factionTemplate ? sFactionStore.LookupEntry(factionTemplate->faction) : nullptr;
-        return faction && faction->CanHaveReputation();
     }
 
     // Inside the leash of the anchor: near the master, near the spot, or already in reach.
@@ -372,38 +467,43 @@ namespace
         watch.enemyGuid = enemy->GetGUID();
     }
 
-    // What Aggressive and Furious start on: the job's own target, else the nearest hostile one, else on Furious the nearest neutral one.
+    // No target for a stance to pick: a training dummy (by name, as stock AttackAnythingAction), or what a hit would free.
+    bool LeftAlone(Unit* unit) { return unit->IsPolymorphed() || (!unit->GetCharmerOrOwnerPlayerOrPlayerItself() && unit->GetName().find("Dummy") != std::string::npos); }
+
+    // What a stance with targets of its own starts on: the nearest one to the bot, on Belligerent a hostile one first.
     void SearchTargets(Player* bot, PlayerbotAI* botAI, Watch& watch)
     {
-        watch.hostileFound = watch.neutralFound = false;
-        if (auto const target = JobOf(bot).target)
-        {
-            Unit* unit = target(bot, botAI);
-            if (CanFight(bot, unit) && InLeash(bot, botAI, watch.state.anchor, unit))
-            {
-                NoteEnemy(watch, unit);
-                watch.hostileFound = true;
-            }
-            return;
-        }
+        watch.hostileFound = watch.neutralFound = watch.questFound = false;
+        Stance const stance = watch.state.stance;
+        Player* master = botAI->GetMaster();
+        bool const nearMaster = watch.state.anchor == Anchor::Follow && master->IsInMap(bot);
+        WorldObject* center = nearMaster ? static_cast<WorldObject*>(master) : bot;
+        float const range = nearMaster ? PICK_RANGE : STANCE_RANGE;
+
         Unit* best = nullptr;
         bool bestHostile = false;
         float bestDistance = 0.0f;
         std::list<Unit*> units;
-        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, STANCE_RANGE);
-        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, units, check);
-        Cell::VisitObjects(bot, searcher, STANCE_RANGE);
+        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(center, bot, range);
+        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(center, units, check);
+        Cell::VisitObjects(center, searcher, range);
         for (Unit* unit : units)
         {
-            if (!CanFight(bot, unit) || unit->IsCritter() || unit->IsPolymorphed())
-                continue;
-            if (!unit->GetCharmerOrOwnerPlayerOrPlayerItself() && (HasReputation(unit) || unit->GetName().find("Dummy") != std::string::npos))
-                continue;
             bool const hostile = bot->IsHostileTo(unit);
-            if (!hostile && watch.state.stance != Stance::Furious)
-                continue;
             float const distance = bot->GetExactDistSq(unit);
-            if (best && (bestHostile > hostile || (bestHostile == hostile && distance >= bestDistance)))
+            if (best && (stance == Stance::Belligerent && hostile != bestHostile ? bestHostile : distance >= bestDistance))
+                continue;
+            if (stance == Stance::Aggressive && !hostile)
+                continue;
+            if (stance == Stance::Driven)
+            {
+                Creature* creature = unit->ToCreature();
+                if (!creature || LeftAlone(unit) || !CanFight(bot, unit))
+                    continue;
+                if (!TofuBots::QuestMobs::Needed(bot, creature) && !(master->IsInMap(bot) && TofuBots::QuestMobs::Needed(master, creature)))
+                    continue;
+            }
+            else if (!TofuBots::Controller::Viable(bot, unit))
                 continue;
             if (!InLeash(bot, botAI, watch.state.anchor, unit) || !bot->IsWithinLOSInMap(unit))
                 continue;
@@ -414,33 +514,8 @@ namespace
         if (!best)
             return;
         NoteEnemy(watch, best);
-        (bestHostile ? watch.hostileFound : watch.neutralFound) = true;
-    }
-
-    // Takes the hooks' notes in and drops who is dead, gone, or out of the fight. The first one left, if any.
-    Unit* PruneAttackers(Player* bot, Watch& watch, std::vector<ObjectGuid> const& heard, uint32 now)
-    {
-        for (ObjectGuid const guid : heard)
-        {
-            auto it = std::find_if(watch.attackers.begin(), watch.attackers.end(), [guid](Attacker const& attacker) { return attacker.guid == guid; });
-            if (it == watch.attackers.end())
-                watch.attackers.push_back({ guid, now });
-            else
-                it->lastMs = now;
-        }
-        Unit* first = nullptr;
-        std::erase_if(watch.attackers, [&](Attacker const& attacker)
-        {
-            Unit* enemy = ObjectAccessor::GetUnit(*bot, attacker.guid);
-            if (!CanFight(bot, enemy) || !bot->IsWithinDistInMap(enemy, FIGHT_RANGE))
-                return true;
-            if (!enemy->IsInCombatWith(bot) && getMSTimeDiff(attacker.lastMs, now) > ATTACKER_KEEP_MS)
-                return true;
-            if (!first)
-                first = enemy;
-            return false;
-        });
-        return first;
+        watch.pick = best->GetGUID();
+        (stance == Stance::Driven ? watch.questFound : bestHostile ? watch.hostileFound : watch.neutralFound) = true;
     }
 
     bool OrderTargetUp(Player* bot, PlayerbotAI* botAI, Watch& watch, uint32 now)
@@ -490,7 +565,7 @@ namespace
         return "";
     }
 
-    // The strategies that carry a stance: Reactive is none of them, and Furious is "grind" like Aggressive. Every name rebuilds an engine, so only differences are written.
+    // The strategies that carry a stance: Reactive is none of them, and every stance with targets of its own is "grind" (what stock does in a battleground or with the controller off; live, the gate stops stock's own search). Every name rebuilds an engine, so only differences are written.
     void WriteStance(PlayerbotAI* botAI, Stance stance)
     {
         auto write = [botAI](BotState engine, char const* name, bool on)
@@ -503,7 +578,7 @@ namespace
             write(engine, "passive", stance == Stance::Passive);
             write(engine, "pacifist", stance == Stance::Pacifist);
         }
-        write(BOT_STATE_NON_COMBAT, "grind", stance >= Stance::Aggressive);
+        write(BOT_STATE_NON_COMBAT, "grind", PicksItself(stance));
     }
 
     // The stance a button's line asks for: TofuBot sends a "co" and an "nc" line, and only "nc" tells Defensive from Aggressive. Read from the line, because a bot that casts carries it out later.
@@ -573,12 +648,20 @@ namespace
             return;
         Unit* target = CurrentTarget(botAI);
         bool const reactive = state.stance == Stance::Reactive;
-        bool const fits = target && target->IsAlive() && (!reactive || std::any_of(watch.attackers.begin(), watch.attackers.end(), [target](Attacker const& attacker) { return attacker.guid == target->GetGUID(); }));
+        auto isMine = [bot, now](Unit* enemy)
+        {
+            std::vector<ObjectGuid> const mine = EnemiesOf(bot, now);
+            return std::find(mine.begin(), mine.end(), enemy->GetGUID()) != mine.end() || enemy->GetVictim() == bot || enemy->GetVictim() == bot->GetPet();
+        };
+        bool const fits = target && target->IsAlive() && (!reactive || isMine(target));
         if (fits)
         {
             watch.noTargetMs = 0;
             return;
         }
+        // A job may ride on through the group's fights, never past a target the stance picked.
+        if (auto const ridesOn = JobOf(bot).ridesOn; ridesOn && (facts.provoked || facts.groupAttacked) && ridesOn(bot, botAI))
+            return;
         if (!watch.noTargetMs)
             watch.noTargetMs = std::max<uint32>(now, 1);
         bool const stockPicks = !reactive && facts.groupAttacked;
@@ -602,6 +685,17 @@ namespace
         botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
         if (botAI->GetState() == BOT_STATE_COMBAT)
             botAI->ChangeEngine(BOT_STATE_NON_COMBAT);
+    }
+
+    // A task that fights by itself sits down between two fights as one of its own steps, whatever the switch says: it could not go on without.
+    void RestInTask(Player* bot, Watch& watch, uint32 now)
+    {
+        if (!TofuBots::Rest::Low(bot) || !TofuBots::Rest::MayRest(bot) || TofuBots::Rest::Resting(bot) || TofuBots::Rest::FailedLately(bot) || bot->duel)
+            return;
+        if (watch.restMs && getMSTimeDiff(watch.restMs, now) < REST_AGAIN_MS)
+            return;
+        watch.restMs = std::max<uint32>(now, 1);
+        TofuBots::Rest::StartSilently(bot);
     }
 
     // The automatic behavior Rest Up: the same order, given silently.
@@ -667,12 +761,14 @@ namespace
         if (name == "loot" || name == "move to loot" || name == "open loot" || name == "add all loot" || name == "add gathering loot")
             return 0.0f;
         // In a vehicle the stock tactics decide, seats that do not let the bot itself fight included.
-        if (bot->duel || bot->GetVehicle() || TofuBots::Orders::Attacking(bot) || TofuBots::Fight::IsCommand(action) || JobOf(bot).ownFight)
+        if (bot->duel || bot->GetVehicle() || TofuBots::Orders::Attacking(bot) || TofuBots::Fight::IsCommand(action))
             return 1.0f;
         // The controller's own targets take the place of stock "grind" and "pvp".
         if (name == "attack anything" || name == "attack enemy player")
             return 0.0f;
         State const& state = watch->state;
+        if (FightsItself(state.task))
+            return 1.0f;
         if (state.behavior == Behavior::Combat)
             return state.stance == Stance::Reactive && TofuBots::Fight::PicksTarget(action) ? 0.0f : 1.0f;
         if (TofuBots::Fight::StartsFight(bot, botAI, action))
@@ -704,7 +800,12 @@ namespace
             std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
             Unit* enemy = watch ? ObjectAccessor::GetUnit(*bot, watch->enemyGuid) : nullptr;
             // Stock drops a polymorphed target at once, and a hit would break the spell.
-            return CanFight(bot, enemy) && !enemy->IsPolymorphed() && Attack(enemy);
+            if (!CanFight(bot, enemy) || enemy->IsPolymorphed())
+                return false;
+            // Gathering has stock's dismounting off (BotGathering.cpp).
+            if (bot->IsMounted() && TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Gathering)
+                TofuBots::Riding::GetOff(bot);
+            return Attack(enemy);
         }
     };
 
@@ -952,11 +1053,9 @@ namespace
             return;
 
         std::vector<HeardLine> lines;
-        std::vector<ObjectGuid> heard;
         {
             std::lock_guard<std::mutex> guard(watch.inbox.lock);
             lines.swap(watch.inbox.lines);
-            heard.swap(watch.inbox.attackers);
         }
 
         // Stock tactics run there (claude/todo/bot-behavior-model.md, Pinned).
@@ -968,7 +1067,6 @@ namespace
             watch.live = false;
             watch.known = false;
             watch.state = State();
-            watch.attackers.clear();
             return;
         }
         watch.paused = false;
@@ -1003,36 +1101,37 @@ namespace
             if (Obeyed const obeyed = Obey(state, command, facts); obeyed.change)
                 Changed(bot, watch, before, *obeyed.change, "");
             watch.searchMs = 0;
-            watch.hostileFound = watch.neutralFound = false;
+            watch.hostileFound = watch.neutralFound = watch.questFound = false;
         }
         state.anchor = AnchorOf(botAI);
 
         std::string detail;
         if (facts.alive)
         {
-            if (Unit* attacker = PruneAttackers(bot, watch, heard, now))
+            bool const inFight = state.behavior == Behavior::Combat;
+            if (Unit* enemy = EnemyOf(bot, bot, inFight, now))
             {
-                facts.provoked = true;
-                NoteEnemy(watch, attacker);
+                facts.provoked = facts.groupAttacked = true;
+                NoteEnemy(watch, enemy);
                 detail = watch.enemy;
             }
-            if (state.stance != Stance::Passive && state.stance != Stance::Reactive)
-                if (Found const found = AttackerOfGroup(bot, state.behavior == Behavior::Combat ? FIGHT_RANGE : STANCE_RANGE); found.enemy)
+            // Looked up on every stance, so the hooks know the group; Reactive and Passive do not answer it.
+            if (Found const found = FightOfGroup(bot, inFight, now); found.enemy)
+            {
+                facts.groupAttacked = true;
+                if (state.stance != Stance::Reactive && (!facts.provoked || state.stance == Stance::Pacifist))
                 {
-                    facts.groupAttacked = true;
-                    if (!facts.provoked || state.stance == Stance::Pacifist)
-                    {
-                        NoteEnemy(watch, found.enemy);
-                        detail = watch.enemy + " on " + found.victim->GetName();
-                    }
+                    NoteEnemy(watch, found.enemy);
+                    detail = watch.enemy + " and " + found.victim->GetName();
                 }
+            }
             // On its way back to the master, or too far from him: nothing holds it in a fight, and nothing starts one.
             bool const away = TofuBots::Fight::Recalling(bot) || (state.anchor == Anchor::Follow && botAI->GetMaster()->IsInMap(bot) && !bot->IsWithinDistInMap(botAI->GetMaster(), FOLLOW_LEASH));
             if (away)
                 facts.provoked = facts.groupAttacked = false;
-            bool const picks = !away && !JobOf(bot).ownFight && state.stance >= Stance::Aggressive && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized;
+            bool const picks = !away && PicksItself(state.stance) && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized;
             if (!picks)
-                watch.hostileFound = watch.neutralFound = false;
+                watch.hostileFound = watch.neutralFound = watch.questFound = false;
             else if (!watch.searchMs || getMSTimeDiff(watch.searchMs, now) >= SEARCH_MS)
             {
                 watch.searchMs = now;
@@ -1040,13 +1139,12 @@ namespace
             }
             facts.hostileInRange = watch.hostileFound;
             facts.neutralInRange = watch.neutralFound;
-            if (watch.hostileFound || watch.neutralFound)
+            facts.questInRange = watch.questFound;
+            if (watch.hostileFound || watch.neutralFound || watch.questFound)
                 detail = watch.enemy;
             facts.orderTargetUp = state.ordered && OrderTargetUp(bot, botAI, watch, now);
             facts.taskRunning = TaskHolds(bot, watch, now);
         }
-        else
-            watch.attackers.clear();
 
         Task const before = state.task;
         if (std::optional<Change> const change = Look(state, facts))
@@ -1069,11 +1167,13 @@ namespace
                 TofuBotReport::Say(bot, "Looting interrupted, attacked");
             TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Loot);
         }
-        if (bot->duel || JobOf(bot).ownFight)
+        if (FightsItself(state.task))
         {
-            RestIfLow(bot, botAI, watch, now);
+            RestInTask(bot, watch, now);
             return;
         }
+        if (bot->duel)
+            return;
         if (state.behavior == Behavior::Combat)
             Engage(bot, botAI, watch, facts, now);
         else
@@ -1083,24 +1183,6 @@ namespace
     }
 
     // ---------------------------------------------------------------- notes from other threads
-
-    void NoteAttacker(Unit* attacker, Unit* victim)
-    {
-        if (!attacker || !victim || attacker == victim)
-            return;
-        Player* bot = victim->ToPlayer();
-        if (!bot && victim->IsPet())
-            bot = victim->GetOwner() ? victim->GetOwner()->ToPlayer() : nullptr;
-        if (!bot || bot == attacker)
-            return;
-        std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
-        if (!watch)
-            return;
-        std::lock_guard<std::mutex> guard(watch->inbox.lock);
-        std::vector<ObjectGuid>& attackers = watch->inbox.attackers;
-        if (attackers.size() < MAX_NOTES && std::find(attackers.begin(), attackers.end(), attacker->GetGUID()) == attackers.end())
-            attackers.push_back(attacker->GetGUID());
-    }
 
     void NoteLine(Player* master, Player* bot, std::string const& text, bool whisper)
     {
@@ -1127,6 +1209,32 @@ bool TofuBots::Controller::Live(Player* bot)
         return false;
     std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
     return watch && watch->live;
+}
+
+bool TofuBots::Controller::PickedItself(Player* bot, Unit* target)
+{
+    std::shared_ptr<Watch> const watch = bot && target ? Find(bot->GetGUID()) : nullptr;
+    return watch && watch->live && watch->pick == target->GetGUID();
+}
+
+bool TofuBots::Controller::OnTask(Player* bot, Model::Task task)
+{
+    std::shared_ptr<Watch> const watch = bot ? Find(bot->GetGUID()) : nullptr;
+    return watch && watch->live && watch->state.task == task;
+}
+
+bool TofuBots::Controller::HasReputation(Unit* unit)
+{
+    FactionTemplateEntry const* factionTemplate = unit->GetFactionTemplateEntry();
+    FactionEntry const* faction = factionTemplate ? sFactionStore.LookupEntry(factionTemplate->faction) : nullptr;
+    return faction && faction->CanHaveReputation();
+}
+
+bool TofuBots::Controller::Viable(Player* bot, Unit* unit)
+{
+    if (!CanFight(bot, unit) || unit->IsCritter() || LeftAlone(unit))
+        return false;
+    return bot->IsHostileTo(unit) || unit->GetCharmerOrOwnerPlayerOrPlayerItself() || !HasReputation(unit);
 }
 
 void TofuBots::Controller::SetStance(Player* bot, PlayerbotAI* botAI, Model::Stance stance)
@@ -1179,6 +1287,7 @@ public:
         if (!registered)
         {
             registered = true;
+            TofuBots::QuestMobs::Load();
             RegisterIn<WarriorAiObjectContext>();
             RegisterIn<PaladinAiObjectContext>();
             RegisterIn<DruidAiObjectContext>();
@@ -1223,8 +1332,10 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
-        if (player && watching)
-            Drop(player->GetGUID());
+        if (!player || !watching)
+            return;
+        Drop(player->GetGUID());
+        DropMember(player->GetGUID());
     }
 
     // The lines are only noted, never blocked.
@@ -1249,25 +1360,48 @@ class TofuBotController_UnitScript : public UnitScript
 public:
     TofuBotController_UnitScript() : UnitScript("TofuBotController_UnitScript", true, { UNITHOOK_ON_DAMAGE, UNITHOOK_ON_AURA_APPLY }) {}
 
+    // After absorbs: a hit a shield took whole comes with no damage, as a miss does. A miss is no hit on the one attacked, but it is an attack.
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
-        if (watching && damage)
-            NoteAttacker(attacker, victim);
+        if (!watching || !attacker || !victim || attacker == victim)
+            return;
+        NoteEnemyOf(attacker, victim, true);
+        if (damage || victim->HasAuraType(SPELL_AURA_SCHOOL_ABSORB) || victim->HasAuraType(SPELL_AURA_MANA_SHIELD))
+            NoteEnemyOf(victim, attacker, true);
     }
 
-    // A stun, a root, or a harmful spell that would bring a mob down on its caster.
+    // Area spells, which have no target of their own.
     void OnAuraApply(Unit* unit, Aura* aura) override
     {
-        if (!watching || !unit || !aura || !unit->IsInWorld() || !(unit->IsPlayer() || unit->IsPet()))
+        if (!watching || !unit || !aura || !unit->IsInWorld() || aura->GetCasterGUID() == unit->GetGUID())
             return;
         SpellInfo const* info = aura->GetSpellInfo();
-        if (!info || info->IsPositive() || aura->GetCasterGUID() == unit->GetGUID())
+        if (!info || info->IsPositive())
             return;
-        if (!info->HasInitialAggro() && !info->HasAura(SPELL_AURA_MOD_STUN) && !info->HasAura(SPELL_AURA_MOD_ROOT))
+        NoteSpell(aura->GetCaster(), unit, info);
+    }
+
+    // A harmful spell: on a member any counts, from a member only one that causes aggro.
+    static void NoteSpell(Unit* caster, Unit* target, SpellInfo const* info)
+    {
+        if (!caster || !target || caster == target || !caster->IsInWorld() || caster->IsFriendlyTo(target))
             return;
-        Unit* caster = aura->GetCaster();
-        if (caster && caster->IsInWorld() && !caster->IsFriendlyTo(unit))
-            NoteAttacker(caster, unit);
+        NoteEnemyOf(target, caster, true);
+        if (info->HasInitialAggro())
+            NoteEnemyOf(caster, target, false);
+    }
+};
+
+class TofuBotController_SpellScript : public AllSpellScript
+{
+public:
+    TofuBotController_SpellScript() : AllSpellScript("TofuBotController_SpellScript", { ALLSPELLHOOK_ON_CAST }) {}
+
+    // Also a spell that is resisted or leaves no aura (a taunt, a dispel).
+    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* info, bool /*skipCheck*/) override
+    {
+        if (watching && spell && caster && info && !info->IsPositive())
+            TofuBotController_UnitScript::NoteSpell(caster, spell->m_targets.GetUnitTarget(), info);
     }
 };
 
@@ -1276,4 +1410,5 @@ void AddSC_tofubots_controller()
     new TofuBotController_WorldScript();
     new TofuBotController_PlayerScript();
     new TofuBotController_UnitScript();
+    new TofuBotController_SpellScript();
 }

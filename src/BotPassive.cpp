@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the Pacifist and Passive stances for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-19; reworked 2026-12-20.
  *
- * TofuBot's stance buttons pick one of four stances; Defensive (no strategy) and Aggressive (stock "grind") are stock. Stance, movement mode (Follow, Guard, Stay; BotStances.cpp), and the master's attack command are separate axes (Chris, 2026-12-20). This file adds:
+ * TofuBot's stance buttons pick one of seven stances (BotModel.h); what starts a fight on each is the controller's (BotController.cpp). Stance, movement mode (Follow, Guard, Stay; BotStances.cpp), and the master's attack command are separate axes (Chris, 2026-12-20). This file adds:
  *  - "pacifist" (new strategy, both engines): the bot never fights, not even when a mob hits it or its master. Assist, grind, pulls, every attack, and every spell on a unit it could attack are 0. It still heals, cures, buffs, eats, drinks, loots, mounts, and takes every command.
  *  - "passive" (the stock name, so random bots keep stock passive): for an own bot, it does nothing but take commands, follow or stay, and mount. On top of the pacifist rules every spell cast (heals, cures, and buffs included) and eating and drinking are 0.
  * Pacifist also stops spells that harm or hit enemies around the bot (any spell that is not positive, such as Thunder Clap, Consecration, Frost Nova, or Fan of Knives, and the attacking totems and traps).
@@ -80,7 +80,7 @@ namespace
     // The master's attack commands (stock action names; BotOrders.cpp notes the order).
     std::set<std::string> const ATTACK_COMMANDS = { "attack my target", "pull my target", "attack rti target", "pull rti target" };
     // Actions that pick a target or start a fight on the bot's own: 0 on Pacifist and Passive.
-    std::set<std::string> const PICKS_TARGETS = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "attack least hp target", "pet attack", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "tofu gathering pull", "tofu gathering engage", "tofu gathering taunt" };
+    std::set<std::string> const PICKS_TARGETS = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "attack least hp target", "pet attack", "tofu dailies opener", "tofu death grip", "tofu dark command", "tofu gathering pull", "tofu gathering engage", "tofu gathering help", "tofu gathering taunt" };
     // Walking to the current target: 0 on Pacifist and Passive.
     std::set<std::string> const ENGAGES = { "reach melee", "reach spell", "reach pull" };
     // Master's commands that always run.

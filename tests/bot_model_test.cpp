@@ -28,7 +28,7 @@ namespace
         std::cout << "WRONG: " << what << "\n";
     }
 
-    std::vector<Stance> const STANCES = { Stance::Passive, Stance::Pacifist, Stance::Reactive, Stance::Defensive, Stance::Aggressive, Stance::Furious };
+    std::vector<Stance> const STANCES = { Stance::Passive, Stance::Pacifist, Stance::Reactive, Stance::Defensive, Stance::Aggressive, Stance::Belligerent, Stance::Driven };
 
     char const* KindName(Kind kind)
     {
@@ -76,7 +76,7 @@ namespace
         for (Stance const stance : STANCES)
             for (Behavior const behavior : { Behavior::Default, Behavior::Specialized, Behavior::Combat, Behavior::Dead })
                 for (int ordered = 0; ordered < (behavior == Behavior::Combat ? 2 : 1); ++ordered)
-                    for (int bits = 0; bits < 512; ++bits)
+                    for (int bits = 0; bits < 1024; ++bits)
                     {
                         Facts facts;
                         facts.alive = bits & 1;
@@ -88,6 +88,7 @@ namespace
                         facts.neutralInRange = bits & 64;
                         facts.orderTargetUp = bits & 128;
                         facts.taskRunning = bits & 256;
+                        facts.questInRange = bits & 512;
                         State state = In(behavior, stance, ordered);
                         std::optional<Change> const change = Look(state, facts);
                         std::string const where = std::string(Name(behavior)) + " on " + Name(stance) + ", facts " + std::to_string(bits);
@@ -103,7 +104,7 @@ namespace
                             Expect(facts.mayFight, where + ": no fight from a seat that cannot");
                             Expect(stance != Stance::Passive, where + ": Passive starts nothing");
                             Expect(stance != Stance::Pacifist || facts.healer, where + ": only a healer on Pacifist");
-                            Expect(stance != Stance::Reactive || facts.provoked, where + ": Reactive only when hit itself");
+                            Expect(stance != Stance::Reactive || facts.provoked, where + ": Reactive only in a fight of its own");
                             if (behavior == Behavior::Specialized)
                                 Expect(facts.provoked || facts.groupAttacked, where + ": only an attack ends a task");
                         }
@@ -174,18 +175,22 @@ namespace
             Expect((state.behavior == Behavior::Combat) == (stance >= Stance::Defensive), std::string("what is left is up to ") + Name(stance));
         }
 
-        // Reactive ignores the group's fight; Defensive joins it; Aggressive and Furious also start.
+        // Reactive ignores the group's fight; Defensive joins it; Aggressive, Belligerent, and Driven also start, each on its own targets.
         Facts group;
         group.groupAttacked = true;
         Facts hostile;
         hostile.hostileInRange = true;
         Facts neutral;
         neutral.neutralInRange = true;
+        Facts quest;
+        quest.questInRange = true;
         for (Stance const stance : STANCES)
         {
             Expect(StanceAnswers(stance, group).has_value() == (stance >= Stance::Defensive), std::string("the group is attacked, ") + Name(stance));
-            Expect(StanceAnswers(stance, hostile).has_value() == (stance >= Stance::Aggressive), std::string("a hostile mob, ") + Name(stance));
-            Expect(StanceAnswers(stance, neutral).has_value() == (stance == Stance::Furious), std::string("a neutral mob, ") + Name(stance));
+            Expect(StanceAnswers(stance, hostile).has_value() == (stance == Stance::Aggressive || stance == Stance::Belligerent), std::string("a hostile mob, ") + Name(stance));
+            Expect(StanceAnswers(stance, neutral).has_value() == (stance == Stance::Belligerent), std::string("a neutral mob, ") + Name(stance));
+            Expect(StanceAnswers(stance, quest).has_value() == (stance == Stance::Driven), std::string("a quest mob, ") + Name(stance));
+            Expect(StanceNamed(Tidy(Name(stance))) == stance, std::string("set stance finds ") + Name(stance));
         }
 
         // Quiet stances end a fight, ordered or not; the others do not.
@@ -206,6 +211,23 @@ namespace
         change = Obey(state, Line("qitem"), fishing).change;
         Expect(change && change->endedTask == "Fishing" && state.task == Task::QuestItem, "a quest item ends a task");
 
+        // Round Up fights by itself: no attack ends it, a quiet stance, Follow, an attack order, and death do.
+        Facts round;
+        round.taskRunning = round.provoked = round.groupAttacked = true;
+        state = State();
+        Expect(Obey(state, Line("round up"), quiet).change.has_value() && state.task == Task::RoundUp && !Look(state, round), "a round-up goes on through its fight");
+        Obey(state, Line("set stance aggressive"), round);
+        Expect(state.task == Task::RoundUp, "a stance that fights leaves a round-up alone");
+        change = Obey(state, Line("set stance pacifist"), round).change;
+        Expect(change && change->to == Behavior::Default && change->interrupted && change->cause == Cause::QuietStance, "Pacifist ends a round-up");
+        for (char const* line : { "follow", "attack", "fish", "stop" })
+        {
+            state = State();
+            Obey(state, Line("round up"), quiet);
+            change = Obey(state, Line(line), round).change;
+            Expect(change && change->endedTask == "Rounding up" && change->interrupted && state.task != Task::RoundUp, std::string(line) + " ends a round-up");
+        }
+
         // One bot is picked: the others go on.
         state = In(Behavior::Specialized, Stance::Defensive);
         Expect(!Obey(state, Line("mark"), fishing).change && state.behavior == Behavior::Specialized, "mark disturbs nobody");
@@ -214,7 +236,7 @@ namespace
         Facts seat;
         seat.mayFight = false;
         seat.groupAttacked = seat.provoked = true;
-        state = In(Behavior::Default, Stance::Furious);
+        state = In(Behavior::Default, Stance::Belligerent);
         Expect(Obey(state, Line("attack"), seat).refusal == Refusal::CannotFight && state.behavior == Behavior::Default, "attack is refused in such a seat");
         Expect(!Look(state, seat), "and the stance starts nothing");
         Expect(Obey(state, Line("vcast 1"), seat).change.has_value() && state.behavior == Behavior::Specialized, "a vehicle spell is a task");

@@ -53,6 +53,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotController.h"
+#include "BotGathering.h"
 #include "BotDruidForms.h"
 #include "BotRest.h"
 #include "BotMountPick.h"
@@ -255,7 +256,7 @@ namespace
     // These strategies decide themselves when the bot mounts.
     bool MountsOnItsOwn(PlayerbotAI* botAI)
     {
-        return botAI->HasStrategy("gathering defensive", BOT_STATE_NON_COMBAT) || botAI->HasStrategy("gathering aggressive", BOT_STATE_NON_COMBAT);
+        return botAI->HasStrategy(TofuBots::Gathering::JOB, BOT_STATE_NON_COMBAT) || botAI->HasStrategy(TofuBots::Gathering::ROUND_UP, BOT_STATE_NON_COMBAT);
     }
 
     // Flat while either is off the ground, so a bot over its master, or one whose master dives, counts as near.

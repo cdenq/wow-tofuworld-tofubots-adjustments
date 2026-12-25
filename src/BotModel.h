@@ -23,15 +23,16 @@ namespace TofuBots::Model
         Dead,
     };
 
-    // From quietest to most violent: a later stance answers everything an earlier one answers, except that Pacifist only heals.
+    // What the world may start (Chris, 2026-12-24). The same on every job, against creatures, players, and random bots alike. From Defensive on, each answers everything Defensive answers; from Aggressive on, each also picks targets of its own (PicksItself).
     enum class Stance
     {
         Passive,    // nothing starts a fight
         Pacifist,   // a healer heals a fighting group; no attacks
-        Reactive,   // an enemy hurt, stunned, rooted, or cursed the bot itself or its pet
-        Defensive,  // an enemy attacks the bot or a group member near it
+        Reactive,   // the bot itself or its pet attacks, or is hit or cast on
+        Defensive,  // the same for the bot or a group member near it
         Aggressive, // also a hostile target in range
-        Furious,    // also a neutral or unfriendly one
+        Belligerent, // also a neutral or unfriendly one
+        Driven,     // also a creature needed for an unfinished quest, hostile or not
     };
 
     enum class Anchor
@@ -64,6 +65,7 @@ namespace TofuBots::Model
         QuestItem,  // qitem
         Mark,
         Tag,
+        RoundUp,    // round up: pulls a pack and fights it, over and over; fights by itself
         Reviving,   // revive party
         Errand,     // sell and restock, deposit guild bank
         Resting,    // eat, drink, and the automatic Rest Up
@@ -78,10 +80,11 @@ namespace TofuBots::Model
         bool alive = true;
         bool mayFight = true;         // false in a vehicle seat that does not let its rider fight
         bool healer = false;
-        bool provoked = false;        // an enemy that hurt, stunned, rooted, or cursed the bot itself or its pet is still there
-        bool groupAttacked = false;   // an enemy attacks the bot, or a group member or his pet, within the stance range (in a fight: the wider fight range)
-        bool hostileInRange = false;  // only looked up on Aggressive and Furious
-        bool neutralInRange = false;  // only looked up on Furious
+        bool provoked = false;        // an enemy the bot itself or its pet attacked, or was hit or cast on by, is still there
+        bool groupAttacked = false;   // the same for the bot or a group member within the stance range (in a fight: the wider fight range, and an enemy that only has one of them as a threat counts too)
+        bool hostileInRange = false;  // only looked up on Aggressive and Belligerent
+        bool neutralInRange = false;  // only looked up on Belligerent
+        bool questInRange = false;    // only looked up on Driven
         bool orderTargetUp = false;   // the target of the attack order can still be fought
         bool taskRunning = false;     // the current task holds the bot, or has not had time to begin
     };
@@ -104,6 +107,7 @@ namespace TofuBots::Model
         GroupAttacked,  // Pacifist healer, Defensive, and up
         SawHostile,
         SawNeutral,
+        SawQuest,       // Driven
         FightOver,
         OrderDone,      // the ordered target is dead or gone
         CannotFight,    // took a seat that does not let it fight
@@ -123,6 +127,12 @@ namespace TofuBots::Model
         bool interrupted = false; // it was cut short, not done
     };
 
+    // Stances that start fights with targets of their own.
+    inline bool PicksItself(Stance stance) { return stance >= Stance::Aggressive; }
+
+    // Tasks that are a fight of their own: no attack ends them, and the controller picks no targets meanwhile.
+    inline bool FightsItself(Task task) { return task == Task::RoundUp; }
+
     // Why the world may start (or keep up) a fight on this stance, if it may.
     inline std::optional<Cause> StanceAnswers(Stance stance, Facts const& facts)
     {
@@ -138,17 +148,20 @@ namespace TofuBots::Model
                 return facts.provoked ? std::optional<Cause>(Cause::Attacked) : std::nullopt;
             case Stance::Defensive:
             case Stance::Aggressive:
-            case Stance::Furious:
+            case Stance::Belligerent:
+            case Stance::Driven:
                 break;
         }
         if (facts.provoked)
             return Cause::Attacked;
         if (facts.groupAttacked)
             return Cause::GroupAttacked;
-        if (stance >= Stance::Aggressive && facts.hostileInRange)
+        if ((stance == Stance::Aggressive || stance == Stance::Belligerent) && facts.hostileInRange)
             return Cause::SawHostile;
-        if (stance == Stance::Furious && facts.neutralInRange)
+        if (stance == Stance::Belligerent && facts.neutralInRange)
             return Cause::SawNeutral;
+        if (stance == Stance::Driven && facts.questInRange)
+            return Cause::SawQuest;
         return std::nullopt;
     }
 
@@ -186,7 +199,7 @@ namespace TofuBots::Model
                 return answer ? std::nullopt : std::optional<Change>(MoveTo(state, Behavior::Default, Cause::FightOver, false));
             case Behavior::Specialized:
                 // Only an attack ends a task; a mob that is merely there does not.
-                if (answer && *answer != Cause::SawHostile && *answer != Cause::SawNeutral)
+                if (answer && (*answer == Cause::Attacked || *answer == Cause::GroupAttacked) && !FightsItself(state.task))
                     return MoveTo(state, Behavior::Combat, *answer, true);
                 return facts.taskRunning ? std::nullopt : std::optional<Change>(MoveTo(state, Behavior::Default, Cause::TaskEnded, false));
             case Behavior::Default:
@@ -255,7 +268,7 @@ namespace TofuBots::Model
             case Kind::SetStance:
                 if (command.stance)
                     state.stance = *command.stance;
-                if (command.stance && *command.stance <= Stance::Pacifist && state.behavior == Behavior::Combat)
+                if (command.stance && *command.stance <= Stance::Pacifist && (state.behavior == Behavior::Combat || FightsItself(state.task)))
                     return { toDefault(Cause::QuietStance), Refusal::None };
                 return {};
             case Kind::SetAnchor:
@@ -323,7 +336,8 @@ namespace TofuBots::Model
             case Stance::Reactive: return "Reactive";
             case Stance::Defensive: return "Defensive";
             case Stance::Aggressive: return "Aggressive";
-            case Stance::Furious: return "Furious";
+            case Stance::Belligerent: return "Belligerent";
+            case Stance::Driven: return "Driven";
         }
         return "?";
     }
@@ -345,10 +359,11 @@ namespace TofuBots::Model
         {
             case Cause::Died: return "died";
             case Cause::Revived: return "is alive again";
-            case Cause::Attacked: return "was attacked";
-            case Cause::GroupAttacked: return "the group was attacked";
+            case Cause::Attacked: return "is in a fight";
+            case Cause::GroupAttacked: return "the group is in a fight";
             case Cause::SawHostile: return "saw a hostile target";
             case Cause::SawNeutral: return "saw a neutral target";
+            case Cause::SawQuest: return "saw a quest mob";
             case Cause::FightOver: return "nothing left to fight";
             case Cause::OrderDone: return "the ordered target is dead or gone";
             case Cause::CannotFight: return "its seat does not let it fight";

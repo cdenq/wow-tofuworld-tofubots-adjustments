@@ -102,7 +102,7 @@ namespace
     // The bot's own movement mode and riding, off while a job holds it.
     std::set<std::string> const OWN_MOVES = { "follow", "stay", "tofu hold ground return", "tofu follow reach stop", "tofu follow fly", "tofu follow glide", "tofu gathering mount", "check mount state" };
     // Actions that start or join a fight, walk the bot off, or sit it down, none of them a chat command: off while a job holds it out of combat.
-    std::set<std::string> const OWN_ERRANDS = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "attack least hp target", "pet attack", "tofu dailies engage", "tofu dailies opener", "tofu death grip", "tofu dark command", "tofu gathering pull", "tofu gathering engage", "tofu gathering help", "tofu gathering taunt", "reach melee", "reach spell", "reach pull", "reach party member to heal", "reach party member to resurrect", "loot", "move to loot", "open loot", "eat", "drink" };
+    std::set<std::string> const OWN_ERRANDS = { "dps assist", "dps aoe", "tank assist", "attack anything", "attack enemy player", "attack least hp target", "pet attack", "tofu dailies opener", "tofu death grip", "tofu dark command", "tofu gathering pull", "tofu gathering engage", "tofu gathering help", "tofu gathering taunt", "reach melee", "reach spell", "reach pull", "reach party member to heal", "reach party member to resurrect", "loot", "move to loot", "open loot", "eat", "drink" };
 
     constexpr uint32 WORK_CHECK_MS = 200;
     constexpr uint32 FOOT_CHECK_MS = 1000;                          // while a job runs: off its mount, and none put on it

@@ -9,6 +9,7 @@
 
 class Player;
 class PlayerbotAI;
+class Unit;
 
 namespace TofuBots::Controller
 {
@@ -22,6 +23,18 @@ namespace TofuBots::Controller
 
     // Sets the stance, as its button does. Bot's thread.
     void SetStance(Player* bot, PlayerbotAI* botAI, Model::Stance stance);
+
+    // The stance made the bot pick this target itself (Aggressive, Belligerent, Driven): nobody was fighting it. Bot's thread.
+    bool PickedItself(Player* bot, Unit* target);
+
+    // The model has the bot on this task. Bot's thread.
+    bool OnTask(Player* bot, Model::Task task);
+
+    // A target for Belligerent: attackable, no idle critter, training dummy, or polymorphed creature, and no creature of a faction players have a reputation with unless it is hostile. Bot's thread.
+    bool Viable(Player* bot, Unit* unit);
+
+    // Belongs to a faction players have a reputation with: town guards, vendors, and the other faction's people, at any standing.
+    bool HasReputation(Unit* unit);
 
     // For the "stop" command: ends the tasks that are no job in BotTools.h. False when there was none. Bot's thread.
     bool StopOtherTasks(Player* bot, PlayerbotAI* botAI);

@@ -1,10 +1,10 @@
 /*
- * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree for Frost and Unholy, and "dailies assist" (the stock spec strategies plus grind-mode quest pulls) for everyone else.
+ * mod-tofubots-adjustments, dailies (Tofu Worldview): daily-quest strategies for a player's bots of every class: a death knight variant per talent tree for Frost and Unholy, and "dailies assist" (the stock spec strategies plus an opener and class rules) for everyone else. What starts a fight is the bot's stance, the same as on every job (BotController.cpp); quest mobs are the stance Driven.
  *
- * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; every other bot (healer specs and Blood death knights included) keeps its stock spec strategies (assist, attack, heal the group at the stock thresholds, mount and dismount with its master as stock and bot mount do) and gets "dailies assist" in both engines: in grind mode (the stock "grind" non-combat strategy, set by the master) out of combat it attacks the nearest quest target, and in combat it opens on a quest target out of melee range with a class ranged opener once; it also takes off and lands with its master (strategy "tofu follow fly", which every bot has, BotRiding.cpp). The toggle is exclusive with gathering, stored per character (BotToggles.h, table tofubots_bot_toggles), and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
+ * Toggle: the master whispers "dailies" to his bot. What the bot then runs depends on its class and the talent tree with the most points (AiFactory::GetPlayerSpecTab, the same pick that gives stock bots their spec strategies): a death knight with a variant for its tree ("dailies frost", "dailies unholy") runs it in place of its stock spec strategies, plus "dailies nc" out of combat; every other bot (healer specs and Blood death knights included) keeps its stock spec strategies (assist, attack, heal the group at the stock thresholds, mount and dismount with its master as stock and bot mount do) and gets "dailies assist" in both engines: it opens once, with a class ranged opener, on a target out of melee range that its stance picked itself; it also takes off and lands with its master (strategy "tofu follow fly", which every bot has, BotRiding.cpp). The toggle is exclusive with gathering, stored per character (BotToggles.h, table tofubots_bot_toggles), and re-applied every 2 seconds, because playerbots resets a bot's strategies to its talent defaults on login, talent changes, and group changes.
  *
  * Big boss: an elite, rare elite, boss, or rare of at least BigBossLevel with more than BigBossMinHealth maximum health; a big boss also counts as elite for every elite rule.
- * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter on cooldown in combat; no Bone Shield (stock "nc" keeps trying it); a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); in grind mode (the stock "grind" non-combat strategy, set by the master) Death Grip, Dark Command, or Icy Touch on a quest target out of melee range.
+ * Every variant (TofuDailiesBaseStrategy): unholy presence always; Mind Freeze on interruptible casts; at DefensiveHealthPct or below Anti-Magic Shell under magic pressure, else Icebound Fortitude; at DeathPactHealthPct or below Raise Dead (when no ghoul is up) and Death Pact; Horn of Winter on cooldown in combat; no Bone Shield (stock "nc" keeps trying it); a rune spell that cannot be cast for lack of its rune casts Blood Tap first when that covers the shortfall (combat only); Death Grip, Dark Command, or Icy Touch on a target out of melee range that its stance picked itself.
  * dailies frost: big boss Army of the Dead first, then (once it is on cooldown) trinkets, the bot's own racial (Blood Fury or Berserking, whichever it knows), Unbreakable Armor, then the boss rules; elite pack (an elite target with 3+ elites within 8 yards of it, the target included) Death and Decay, then Howling Blast; boss (elite, BigBossLevel or below) Rune Strike, Icy Touch and Plague Strike when a disease is missing or has 3 s or less left (with Glyph of Disease and both up, Pestilence refreshes them instead), Pestilence in place of Blood Strike while 2+ adds in combat are next to the boss and one lacks the diseases or has one about to expire (radius from the spell, Glyph of Pestilence included), Blood Strike, Death Strike, Frost Strike; aoe (no elite target, 3+ enemies within 8 yards of it) Howling Blast, then Death and Decay, then the single-target rules; single target Plague Strike, Blood Strike, Icy Touch, Frost Strike in melee range, and Death Coil or Icy Touch while running in.
  * dailies frost also casts Deathchill right before Howling Blast (only there).
  * dailies unholy: the frost rules with Anti-Magic Zone in place of Unbreakable Armor (cast once in melee range of a big boss after Army of the Dead, with Empower Rune Weapon first when no Unholy or Death rune is ready), Death Coil in place of Frost Strike, and no Deathchill or Howling Blast; aoe picks the enemy with the most health in the pack (the group kills the others first), puts Icy Touch and Plague Strike on it without changing the bot's target, spreads them with Pestilence, then Death and Decay, then the single-target rules on the group's target.
@@ -14,7 +14,7 @@
  * dailies assist class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (playerbots tanks and Unholy dailies death knights); rogues never stealth.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
- * No playerbots file is edited. The death knight strategies, triggers, and actions are registered into the death knight registry, and the toggle and "dailies assist" (with the quest target, engage, and opener triggers and actions) into all ten class registries, on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
+ * No playerbots file is edited. The death knight strategies, triggers, and actions are registered into the death knight registry, and the toggle and "dailies assist" (with the opener trigger and action) into all ten class registries, on the first world tick, as bot spells and bot questing do, and "+tofu dailies toggle" is appended to CombatStrategies and NonCombatStrategies every tick.
  */
 
 #include "Config.h"
@@ -69,6 +69,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotRiding.h"
+#include "BotController.h"
 #include "BotJobs.h"
 #include "BotToggles.h"
 #include "TofuBotReport.h"
@@ -105,7 +106,6 @@ namespace
     std::string const T_DEATH_PACT = "tofu dailies death pact";
     std::string const T_DEFENSIVE = "tofu dailies defensive";
     std::string const T_GRIND_PULL = "tofu dailies grind pull";
-    std::string const T_QUEST_TARGET = "tofu dailies quest target";
     std::string const T_OPENER = "tofu dailies opener";
     std::string const T_RUNNING = "tofu dailies running in";
     std::string const T_SINGLE = "tofu dailies single";
@@ -152,7 +152,6 @@ namespace
     std::string const A_DEATH_PACT = "tofu death pact";
     std::string const A_AMS = "tofu anti magic shell";
     std::string const A_IBF = "tofu icebound fortitude";
-    std::string const A_ENGAGE = "tofu dailies engage";
     std::string const A_OPENER = "tofu dailies opener";
     std::string const A_BLOOD_TAP_PREFIX = "tofu blood tap:";
     std::string const A_AMZ = "tofu anti magic zone";
@@ -195,7 +194,6 @@ namespace
         }
     }
 
-    constexpr uint32 QUEST_TARGET_INTERVAL_MS = 1000;
     constexpr uint32 INTERRUPT_LOCK_MS = 1500;
     constexpr uint32 PULL_LOCK_MS = 3000;
     constexpr float AOE_RANGE = 8.0f;
@@ -219,7 +217,6 @@ namespace
         bool enable = false;
         uint32 bigBossLevel = 78;
         uint32 bigBossMinHealth = 300000;
-        float questTargetRange = 40.0f;
         float defensiveHealthPct = 50.0f;
         float deathPactHealthPct = 20.0f;
     };
@@ -232,7 +229,6 @@ namespace
         s.enable = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Dailies.Enable", false);
         s.bigBossLevel = sConfigMgr->GetOption<uint32>("TofuBotsAdjustments.Dailies.BigBossLevel", 78);
         s.bigBossMinHealth = sConfigMgr->GetOption<uint32>("TofuBotsAdjustments.Dailies.BigBossMinHealth", 300000);
-        s.questTargetRange = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.QuestTargetRange", 40.0f);
         s.defensiveHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DefensiveHealthPct", 50.0f);
         s.deathPactHealthPct = sConfigMgr->GetOption<float>("TofuBotsAdjustments.Dailies.DeathPactHealthPct", 20.0f);
         settings = s;
@@ -371,81 +367,9 @@ namespace
         return bot->isMoving() || !bot->movespline->Finalized();
     }
 
-    bool GrindOn(PlayerbotAI* botAI)
-    {
-        return botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT);
-    }
-
     bool HasOwnDisease(PlayerbotAI* botAI, std::string const& disease, Unit* unit)
     {
         return botAI->GetAura(disease, unit, true) != nullptr;
-    }
-
-    // Kill credit still short of the required count, or quest loot for the bot, in any incomplete quest of the bot's log.
-    bool NeededForQuest(Player* bot, Unit* unit)
-    {
-        Creature* creature = unit ? unit->ToCreature() : nullptr;
-        if (!creature || !creature->GetCreatureTemplate())
-            return false;
-        CreatureTemplate const* tmpl = creature->GetCreatureTemplate();
-
-        for (auto const& entry : bot->getQuestStatusMap())
-        {
-            // A quest on the bot's quest shelf (mod-tofu-quest-shelf) keeps its status with no log slot and gets no credit.
-            if (entry.second.Status != QUEST_STATUS_INCOMPLETE || bot->FindQuestSlot(entry.first) >= MAX_QUEST_LOG_SIZE)
-                continue;
-            Quest const* quest = sObjectMgr->GetQuestTemplate(entry.first);
-            if (!quest)
-                continue;
-            for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
-            {
-                int32 const required = quest->RequiredNpcOrGo[i];
-                if (required <= 0 || entry.second.CreatureOrGOCount[i] >= quest->RequiredNpcOrGoCount[i])
-                    continue;
-                uint32 const needed = uint32(required);
-                if (needed == tmpl->Entry)
-                    return true;
-                for (uint8 k = 0; k < MAX_KILL_CREDIT; ++k)
-                    if (tmpl->KillCredit[k] && tmpl->KillCredit[k] == needed)
-                        return true;
-            }
-        }
-
-        return tmpl->lootid && LootTemplates_Creature.HaveQuestLootForPlayer(tmpl->lootid, bot);
-    }
-
-    // The nearest living, attackable, quest-related creature within QuestTargetRange of the master (of the bot when it has no master on its map), in the bot's line of sight and not tapped by someone outside its group. Elites count.
-    Unit* FindQuestTarget(Player* bot, PlayerbotAI* botAI)
-    {
-        WorldObject* center = bot;
-        if (Player* master = botAI->GetMaster())
-            if (master != bot && master->IsInWorld() && master->IsInMap(bot))
-                center = master;
-
-        std::list<Unit*> units;
-        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(center, bot, settings.questTargetRange);
-        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(center, units, check);
-        Cell::VisitObjects(center, searcher, settings.questTargetRange);
-
-        Unit* best = nullptr;
-        float bestDistance = 0.0f;
-        for (Unit* unit : units)
-        {
-            Creature* creature = unit->ToCreature();
-            if (!creature || !creature->IsAlive() || creature->IsInEvadeMode() || !bot->IsValidAttackTarget(creature))
-                continue;
-            if (creature->hasLootRecipient() && !creature->isTappedBy(bot))
-                continue;
-            if (!bot->IsWithinLOSInMap(creature) || !NeededForQuest(bot, creature))
-                continue;
-            float const distance = bot->GetDistance(creature);
-            if (!best || distance < bestDistance)
-            {
-                best = creature;
-                bestDistance = distance;
-            }
-        }
-        return best;
     }
 
     // An enemy casting a non-physical spell at the bot, or a non-physical damage-over-time effect on the bot from an enemy.
@@ -829,26 +753,17 @@ namespace
 
     bool GrindPull(PlayerbotAI* botAI, Player* bot)
     {
-        if (!GrindOn(botAI))
-            return false;
         Unit* target = CurrentTarget(botAI);
         if (!target || !target->IsAlive() || !target->ToCreature() || bot->IsWithinMeleeRange(target))
             return false;
         if (bot->GetDistance(target) > RUNNING_IN_MAX_RANGE || !bot->IsWithinLOSInMap(target))
             return false;
-        return NeededForQuest(bot, target);
-    }
-
-    bool QuestTargetWaiting(PlayerbotAI* botAI, Player* bot)
-    {
-        if (!GrindOn(botAI) || bot->IsInCombat() || CurrentTarget(botAI))
-            return false;
-        return FindQuestTarget(bot, botAI) != nullptr;
+        return TofuBots::Controller::PickedItself(bot, target);
     }
 
     // ---------------------------------------------------------------- dailies assist opener
 
-    // One ranged opener per quest target and bot, in grind mode: the first spell of the class list the bot knows, can cast on the target, and has it in range for. Taunts and grips honor the group pull lock.
+    // One ranged opener per target the bot's stance picked itself: the first spell of the class list the bot knows, can cast on the target, and has it in range for. Taunts and grips honor the group pull lock.
     struct OpenerSpell
     {
         char const* name;   // stock English name in lowercase; "shoot" means the bot's ranged weapon shot
@@ -912,17 +827,17 @@ namespace
         opened[bot->GetGUID().GetRawValue()] = target->GetGUID().GetRawValue();
     }
 
-    // The current target, when an opener applies to it: grind mode, a living quest-related creature out of melee range within RUNNING_IN_MAX_RANGE and in line of sight, not opened on yet by this bot.
+    // The current target, when an opener applies to it: a living creature the bot's stance picked itself, out of melee range within RUNNING_IN_MAX_RANGE and in line of sight, not opened on yet by this bot.
     Unit* OpenerTarget(PlayerbotAI* botAI, Player* bot)
     {
-        if (!GrindOn(botAI) || !bot->IsAlive() || bot->IsMounted() || bot->GetVehicle())
+        if (!bot->IsAlive() || bot->IsMounted() || bot->GetVehicle())
             return nullptr;
         Unit* target = CurrentTarget(botAI);
         if (!target || !target->IsAlive() || !target->ToCreature() || bot->IsWithinMeleeRange(target))
             return nullptr;
         if (bot->GetDistance(target) > RUNNING_IN_MAX_RANGE || !bot->IsWithinLOSInMap(target))
             return nullptr;
-        if (AlreadyOpened(bot, target) || !NeededForQuest(bot, target))
+        if (AlreadyOpened(bot, target) || !TofuBots::Controller::PickedItself(bot, target))
             return nullptr;
         return target;
     }
@@ -1488,10 +1403,7 @@ namespace
 
     // ---------------------------------------------------------------- multipliers
 
-    // Aggressive (stock "grind") on a dailies bot goes only for quest mobs (Chris, 2026-12-19): stock "attack anything" would also take any mob near the bot when no quest target is found, so it is 0 while dailies runs, and the dailies pull ("tofu dailies engage", quest mobs near the master) is what starts its fights.
-    std::string const STOCK_GRIND_ATTACK = "attack anything";
-
-    // Death knight variants, the offtank, and dailies nc: no Bone Shield (stock "nc" keeps trying it), and no stock grind attack.
+    // Death knight variants, the offtank, and dailies nc: no Bone Shield (stock "nc" keeps trying it).
     class TofuDeathKnightMultiplier : public Multiplier
     {
     public:
@@ -1502,11 +1414,11 @@ namespace
             if (!action)
                 return 1.0f;
             std::string const name = action->getName();
-            return name == "bone shield" || name == STOCK_GRIND_ATTACK ? 0.0f : 1.0f;
+            return name == "bone shield" ? 0.0f : 1.0f;
         }
     };
 
-    // dailies assist: warriors never Battle Shout (Commanding Shout instead), rogues never Stealth, and no stock grind attack (quest mobs only).
+    // dailies assist: warriors never Battle Shout (Commanding Shout instead), rogues never Stealth.
     class TofuAssistMultiplier : public Multiplier
     {
     public:
@@ -1517,8 +1429,6 @@ namespace
             if (!action || !bot)
                 return 1.0f;
             std::string const name = action->getName();
-            if (name == STOCK_GRIND_ATTACK)
-                return 0.0f;
             if (bot->getClass() == CLASS_WARRIOR && (name == "battle shout" || name == "battle shout taunt"))
                 return 0.0f;
             if (bot->getClass() == CLASS_ROGUE && name == "stealth")
@@ -1549,7 +1459,7 @@ namespace
         std::string forSpell;
     };
 
-    // dailies assist, grind mode: one ranged opener on a quest target out of melee range (OpenerTarget, PickOpener). The bot stops for a spell with a cast time; a cast that fails leaves the target open for the next try.
+    // dailies assist: one ranged opener on a target the bot's stance picked itself, out of melee range (OpenerTarget, PickOpener). The bot stops for a spell with a cast time; a cast that fails leaves the target open for the next try.
     class TofuDailiesOpenerAction : public Action
     {
     public:
@@ -1575,19 +1485,6 @@ namespace
             if (pull)
                 Lock(bot, target, LockKind::Pull, PULL_LOCK_MS);
             return true;
-        }
-    };
-
-    // Grind mode: attack the nearest quest-related target. Pulls from range are the combat strategy's.
-    class TofuDailiesEngageAction : public AttackAction
-    {
-    public:
-        TofuDailiesEngageAction(PlayerbotAI* botAI) : AttackAction(botAI, A_ENGAGE) {}
-
-        bool Execute(Event /*event*/) override
-        {
-            Unit* target = FindQuestTarget(bot, botAI);
-            return target && Attack(target);
         }
     };
 
@@ -1861,8 +1758,6 @@ namespace
         {
             triggers.push_back(new TriggerNode(T_PRESENCE, { NextAction("unholy presence", 22.0f) }));
             triggers.push_back(new TriggerNode(T_TANK_PRESENCE, { NextAction("frost presence", 22.0f) }));
-            // above stock grind's "attack anything" (4.0)
-            triggers.push_back(new TriggerNode(T_QUEST_TARGET, { NextAction(A_ENGAGE, 4.5f) }));
         }
 
         void InitMultipliers(std::vector<Multiplier*>& multipliers) override
@@ -1871,7 +1766,7 @@ namespace
         }
     };
 
-    // Every dailies bot without a death knight variant, in both engines, on top of its stock spec strategies: grind-mode quest target and opener, and take-off and landing with its master.
+    // Every dailies bot without a death knight variant, in both engines, on top of its stock spec strategies: the opener, and take-off and landing with its master.
     class TofuDailiesAssistStrategy : public Strategy
     {
     public:
@@ -1881,8 +1776,6 @@ namespace
 
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
-            // Out of combat (the trigger checks it): above stock grind's "attack anything" (4.0).
-            triggers.push_back(new TriggerNode(T_QUEST_TARGET, { NextAction(A_ENGAGE, 4.5f) }));
             // In combat: above stock reach melee and reach spell, as the death knight grind pull.
             triggers.push_back(new TriggerNode(T_OPENER, { NextAction(A_OPENER, ACTION_HIGH + 6.0f) }));
             // Take-off and landing: strategy "tofu follow fly", which every bot has (BotRiding.cpp).
@@ -1978,7 +1871,6 @@ namespace
     public:
         AssistTriggerContext()
         {
-            creators[T_QUEST_TARGET] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_QUEST_TARGET, QuestTargetWaiting, QUEST_TARGET_INTERVAL_MS); };
             creators[T_OPENER] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_OPENER, OpenerWanted); };
             creators[T_COMMANDING] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_COMMANDING, WarriorCommandingShout); };
             creators[T_SUNDER] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_SUNDER, WarriorBigBossSunder); };
@@ -1992,7 +1884,6 @@ namespace
     public:
         AssistActionContext()
         {
-            creators[A_ENGAGE] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesEngageAction(botAI); };
             creators[A_OPENER] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesOpenerAction(botAI); };
             creators[A_THORNS] = [](PlayerbotAI* botAI) -> Action* { return new TofuThornsOnTankAction(botAI); };
             creators[A_UNSTEALTH] = [](PlayerbotAI* botAI) -> Action* { return new TofuUnstealthAction(botAI); };
@@ -2147,7 +2038,7 @@ public:
         RegisterToggleIn<WarlockAiObjectContext>();
 
         TofuBots::Riding::RegisterFlight();
-        TofuBots::Jobs::Register(TofuBots::Jobs::Job::Dailies, { [](Player* bot) { return settings.enable && IsEligibleBot(bot); }, [](Player* bot, PlayerbotAI* botAI) { ApplyDailies(bot, botAI, false); }, FindQuestTarget, false });
+        TofuBots::Jobs::Register(TofuBots::Jobs::Job::Dailies, { [](Player* bot) { return settings.enable && IsEligibleBot(bot); }, [](Player* bot, PlayerbotAI* botAI) { ApplyDailies(bot, botAI, false); }, nullptr });
 
         DKAiObjectContext::sharedStrategyContexts.Add(new DailiesStrategyContext());
         DKAiObjectContext::sharedTriggerContexts.Add(new DailiesTriggerContext());

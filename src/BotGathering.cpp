@@ -1,24 +1,24 @@
 /*
- * mod-tofubots-adjustments, gathering (Tofu Worldview): two strategies for a player's paladin bots on gathering trips, turned on by the master's whisper "gathering defensive" or "gathering aggressive" ("gathering off" turns it off, "gathering" alone reports) and kept per character in acore_characters.tofubots_bot_toggles (toggles "gathering defensive" and "gathering aggressive"; at most one is on, and turning one on turns dailies off). The fight itself is the bot's stock spec strategy (ret "dps", prot "tank", holy "heal"), AoE included.
+ * mod-tofubots-adjustments, gathering (Tofu Worldview): the Gathering job of a player's paladin bots (BotJobs.h; whispers "job gathering", "gathering on", "gathering off"), and Round Up, a task any of his bots can be ordered on ("round up"; Chris, 2026-12-24).
  *
- * Both strategies:
- *   - Mount: out of combat and outdoors the bot mounts at once (instant cast, fastest flyer usable here, else ground; BotFollowCommon.h) and stays mounted while its master walks or dismounts. It never waits for loot.
- *   - Never loots (Chris skins the corpses): the multiplier zeroes the stock loot actions, and stock "check mount state" (which dismounts a bot whose master is on foot) at all times.
- *   - Auras: action "tofu gathering aura" keeps the aura of the moment up and the multiplier zeroes every stock paladin aura action. While mounted only an aura castable while mounted (SPELL_ATTR0_ALLOW_WHILE_MOUNTED) is cast; the bot never dismounts for an aura.
+ * Both:
+ *   - Mount: out of combat and outdoors the bot mounts at once (instant cast, fastest flyer usable here, else ground; BotFollowCommon.h) and stays mounted while its master walks or dismounts.
+ *   - Paladins: action "tofu gathering aura" keeps the aura of the moment up and the multiplier zeroes every stock paladin aura action. While mounted only an aura castable while mounted (SPELL_ATTR0_ALLOW_WHILE_MOUNTED) is cast; the bot never dismounts for an aura.
+ *   - Stock "check mount state" (which dismounts a bot whose master is on foot) and the stock loot actions are zeroed.
  *
- * "gathering defensive":
- *   - Stays mounted and follows, in combat too: while mounted the multiplier zeroes every attack, spell cast, and reach action.
- *   - Gets off only (a) when it is knocked off in a fight, or (b) when its master is in combat and not mounted (a mount aura, Flight Form, or Swift Flight Form count as mounted). Trigger "tofu gathering help" then removes the mount aura and attacks the mob attacking the master nearest to him, else a mob attacking a group member within 40 yards of the bot, else its own attacker.
+ * The Gathering job (strategy "tofu gathering"). Its stance decides what starts a fight, as on every job; the job only says how it joins one:
+ *   - Stays mounted and follows through the group's fights (Hooks::ridesOn): while mounted the multiplier zeroes every attack, spell cast, and reach action.
+ *   - Gets off only (a) when it is knocked off in a fight, (b) when its master is in combat and not mounted (a mount aura, Flight Form, or Swift Flight Form count as mounted), or (c) for a target its stance picked itself. For (b) trigger "tofu gathering help" removes the mount aura and attacks the mob attacking the master nearest to him, else a mob attacking a group member within 40 yards of the bot, else its own attacker.
  *   - Fights as a tank: Righteous Fury, stock "tank assist" (switches to a mob not attacking it), and "tofu gathering taunt" (Hand of Reckoning on a mob attacking another group member, else Righteous Defense on that member).
- *   - Crusader Aura, Devotion Aura while it fights on foot. Never eats or drinks (stock "eat" and "drink" zeroed).
+ *   - Crusader Aura, Devotion Aura while it fights on foot.
  *
- * "gathering aggressive" (pulls only while the bot has the stock "follow" movement strategy and not "passive"; otherwise it mounts and follows like defensive, without the help rules):
- *   - Out of combat with health and mana at or above StartPullHealthPct and StartPullManaPct and a candidate within SearchRange yards of the bot: it rides (mounted, Crusader Aura) to a tag point, gets off, and tags the mob.
- *   - Candidate: a living skinnable creature (skinning loot, Skinning as its loot skill; not herb, mine, or engineering), not elite (rank 1, 2, or 3), at most MaxLevelAbove levels above the bot, not in combat, not in evade, not tapped by another, not owned by a player, attackable, in line of sight; a mob that a tag failed to pull is skipped for 30 s.
- *   - Tags: the first of Exorcism, Hand of Reckoning, Avenger's Shield, Holy Shock, Judgement of Light, Judgement of Wisdom, Judgement of Justice that it knows, is off cooldown, has the mana for, and has not failed in the last 10 s (a judgement without a seal fails); when none is ready it runs in and starts auto attack. A tag counts once the mob is in combat with the bot; the bot then stops its auto attack and goes for the next.
+ * Round Up (strategy "tofu round up", in place of the job's while it runs): only on Follow and not on Passive or Pacifist. Round after round, following its master in between, until Stop, a movement command, another order, a quiet stance, or its death. An attack does not end it: the task is a fight of its own (BotModel.h, FightsItself).
+ *   - Out of combat with health and mana above StartPullHealthPct and StartPullManaPct and a candidate within SearchRange yards of the bot: it rides to a tag point, gets off, and tags the mob. Below them it rests (BotController.cpp, RestInTask).
+ *   - Candidate: a living creature the stance Belligerent would take (Controller::Viable) and that has no reputation, not elite (rank 1, 2, or 3), at most MaxLevelAbove levels above the bot, within MASTER_RANGE of the master, not in combat, not in evade, not tapped by another, not owned by a player, in line of sight, and not the one another bot is on its way to; a mob that a tag failed to pull is skipped for 30 s. The nearest goes first; on the Gathering job skinnable ones (skinning loot, Skinning as its loot skill; not herb, mine, or engineering) go before all others.
+ *   - Tags (TagSpells): the first spell of its class list that it knows, is off cooldown, has the power for, and has not failed in the last 10 s; when none is ready it runs in and starts auto attack. A tag counts once the mob is in combat with the bot; the bot then stops its auto attack and goes for the next.
  *   - Leash: the core makes a creature evade when it is more than CreatureLeashRadius (worldserver.conf) yards from its reset position (home, or the waypoint it left), except within its leash extension window (GetLeashTimer, 11 to 16 s, from when it engaged) or while taunted. The bot tags from a point within (leash - LeashMargin) yards of the reset position of the candidate and of every mob already on it, and keeps pulling only while that holds, so the pack never leaves any member's leash.
  *   - Pulling ends (phase Fighting until combat ends) when no candidate passes, when its health is at or below StopPullHealthPct, when MaxPull mobs are on it, when a mob on it evades, or when a mob on it is outside its leash with less than 2 s of extension left. While pulling, the multiplier zeroes its attacks (auto attack included), spells on other units, reach actions, and stock follow; once Fighting, "tofu gathering engage" attacks the nearest attacker and the spec strategy fights.
- *   - Crusader Aura until it is in combat (the first tag landed), Retribution Aura in combat. Stock eating and drinking stay (they need it on foot, so it does not mount below the start thresholds).
+ *   - Paladins: Crusader Aura until it is in combat (the first tag landed), Retribution Aura in combat.
  *
  * Stock playerbots facts this relies on (read at mod-playerbots tofu e71f7f9): Engine::DoNextAction applies every multiplier of every strategy in the engine to each action, after isUseful and before isPossible, and skips an action whose relevance becomes 0; ExternalEventHelper::HandleCommand tries the whole whisper as a trigger name, then splits at the last space into name and parameter ("gathering aggressive" fires trigger "gathering" with parameter "aggressive"); PlayerbotAI::CastSpell refuses a spell with a cast time while the bot moves; Spell::CheckCast (core 03fe795) refuses a player's spell while mounted unless it has SPELL_ATTR0_ALLOW_WHILE_MOUNTED; EatAction and DrinkAction are impossible while mounted.
  */
@@ -74,6 +74,8 @@
 #include "BotRiding.h"
 #include "BotController.h"
 #include "BotJobs.h"
+#include "BotRest.h"
+#include "BotTools.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
@@ -91,15 +93,18 @@ namespace
     using TofuBots::FollowCommon::MountNow;
     using TofuBots::FollowCommon::MountsToCast;
     using TofuBots::FollowCommon::NearestAttacker;
-    using TofuBots::Gathering::AGGRESSIVE;
-    using TofuBots::Gathering::DEFENSIVE;
+    using TofuBots::Gathering::JOB;
+    using TofuBots::Gathering::ROUND_UP;
+    using TofuBots::Model::Task;
 
     // ---------------------------------------------------------------- names
 
     std::string const COMMAND = "gathering";                      // whisper command (trigger name)
-    std::string const TOGGLE_STRATEGY = "tofu gathering toggle";  // every player-owned bot: the command
+    std::string const TOGGLE_STRATEGY = "tofu gathering toggle";  // every player-owned bot: the commands
     std::string const TOGGLE_ENTRY = "+" + TOGGLE_STRATEGY;
     std::string const ACT_COMMAND = "tofu gathering command";
+    std::string const ROUND_COMMAND = "round up";                 // chat command (trigger name)
+    std::string const ACT_ROUND_COMMAND = "tofu round up command";
 
     std::string const T_MOUNT = "tofu gathering mount";
     std::string const T_AURA = "tofu gathering aura";
@@ -115,14 +120,17 @@ namespace
     std::string const A_FURY = T_FURY;
     std::string const A_PULL = T_PULL;
     std::string const A_ENGAGE = T_ENGAGE;
-    std::string const MULTIPLIER_DEFENSIVE = "tofu gathering defensive";
-    std::string const MULTIPLIER_AGGRESSIVE = "tofu gathering aggressive";
+    std::string const MULTIPLIER_JOB = JOB;
+    std::string const MULTIPLIER_ROUND_UP = ROUND_UP;
 
     constexpr uint32 MOUNT_CHECK_INTERVAL_MS = 1000;
     constexpr uint32 CANDIDATE_CACHE_MS = 500;        // how long a candidate search result is reused (the pull trigger and action both ask every tick)
     constexpr uint32 PENDING_TAG_MS = 3000;           // a tag that has not put the mob in combat by then failed
     constexpr uint32 SKIP_CANDIDATE_MS = 30000;       // a mob a tag failed to pull is skipped this long
     constexpr uint32 FAILED_SPELL_MS = 10000;         // a tag spell whose cast failed is skipped this long
+    constexpr uint32 CLAIM_MS = 1500;                 // the mob another bot is on its way to is left to it this long after its last search
+    constexpr uint32 ORDER_START_MS = 5000;           // the controller hears the order a moment before or after the bot carries it out
+    constexpr float MASTER_RANGE = 80.0f;             // no mob farther than this from the master
     constexpr float HELP_RANGE = 40.0f;               // group members' attackers count within this of the bot
     constexpr float TAUNT_RANGE = 30.0f;
     constexpr float RANGE_SLACK = 2.0f;               // tag from this far inside a spell's range
@@ -131,12 +139,28 @@ namespace
     std::set<std::string> const PALADIN_AURAS = { "devotion aura", "retribution aura", "concentration aura", "crusader aura", "shadow resistance aura", "frost resistance aura", "fire resistance aura", "sanctity aura" };
     std::set<std::string> const LOOT_ACTIONS = { "loot", "move to loot", "open loot", "add all loot" };
     // Actions that choose a target or start a fight on their own, zeroed always.
-    std::set<std::string> const NEVER = { "dps assist", "dps aoe", "attack anything", "attack enemy player", "check mount state", "tofu dailies engage", "tofu death grip", "tofu dark command" };
+    std::set<std::string> const NEVER = { "dps assist", "dps aoe", "attack anything", "attack enemy player", "check mount state", "tofu death grip", "tofu dark command" };
     std::set<std::string> const REACH = { "reach melee", "reach spell", "reach party member to heal", "reach party member to resurrect" };
     std::set<std::string> const FOOD = { "eat", "drink" };
 
-    // In tag order: Exorcism first (it has a cast time), then the instants. Judgements need a seal; without one the cast fails and the spell is skipped for FAILED_SPELL_MS.
-    std::vector<std::string> const TAG_SPELLS = { "exorcism", "hand of reckoning", "avenger's shield", "holy shock", "judgement of light", "judgement of wisdom", "judgement of justice" };
+    // In tag order. Paladins: Exorcism first (it has a cast time), then the instants; judgements need a seal. A cast that fails (no seal, wrong form or stance, no rune) has the spell skipped for FAILED_SPELL_MS.
+    std::vector<std::string> const& TagSpells(uint8 playerClass)
+    {
+        static std::vector<std::string> const none;
+        static std::unordered_map<uint8, std::vector<std::string>> const spells = {
+            { CLASS_WARRIOR, { "heroic throw", "taunt" } },
+            { CLASS_PALADIN, { "exorcism", "hand of reckoning", "avenger's shield", "holy shock", "judgement of light", "judgement of wisdom", "judgement of justice" } },
+            { CLASS_HUNTER, { "arcane shot", "serpent sting", "concussive shot", "distracting shot" } },
+            { CLASS_PRIEST, { "shadow word: pain", "smite" } },
+            { CLASS_DEATH_KNIGHT, { "icy touch", "dark command", "death coil" } },
+            { CLASS_SHAMAN, { "earth shock", "flame shock", "lightning bolt" } },
+            { CLASS_MAGE, { "fire blast", "ice lance", "frostbolt" } },
+            { CLASS_WARLOCK, { "curse of agony", "corruption", "shadow bolt" } },
+            { CLASS_DRUID, { "faerie fire (feral)", "growl", "moonfire", "faerie fire" } },
+        };
+        auto const it = spells.find(playerClass);
+        return it == spells.end() ? none : it->second;
+    }
 
     // ---------------------------------------------------------------- settings
 
@@ -173,8 +197,8 @@ namespace
     enum class Mode
     {
         Off,
-        Defensive,
-        Aggressive
+        Job,     // the Gathering job
+        RoundUp  // the task, on any job
     };
 
     bool IsGatheringBot(Player* bot)
@@ -182,38 +206,34 @@ namespace
         return bot && bot->getClass() == CLASS_PALADIN && TofuBots::IsOwnBot(bot);
     }
 
+    bool RoundingUp(Player* bot);
+
     Mode ModeFor(Player* bot)
     {
-        if (TofuBots::Jobs::Of(bot) != TofuBots::Jobs::Job::Gathering)
-            return Mode::Off;
-        // The stance picks the half: Aggressive and Furious both keep the stock "grind" strategy on (BotController.cpp).
-        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        return botAI && botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT) ? Mode::Aggressive : Mode::Defensive;
+        if (RoundingUp(bot))
+            return Mode::RoundUp;
+        return TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Gathering ? Mode::Job : Mode::Off;
     }
 
-    // Adds a strategy to both engines when want, removes it from both otherwise. With dryRun nothing changes. Returns true when something does (or would).
-    bool ApplyBothEngines(PlayerbotAI* botAI, std::string const& name, bool want, bool dryRun)
+    // Adds a strategy to both engines when want, removes it from both otherwise. Only differences are written: each one rebuilds an engine.
+    void ApplyBothEngines(PlayerbotAI* botAI, std::string const& name, bool want)
     {
-        bool const changeCombat = botAI->HasStrategy(name, BOT_STATE_COMBAT) != want;
-        bool const changeNonCombat = botAI->HasStrategy(name, BOT_STATE_NON_COMBAT) != want;
-        if (dryRun || (!changeCombat && !changeNonCombat))
-            return changeCombat || changeNonCombat;
-
-        std::string const change = (want ? "+" : "-") + name;
-        if (changeCombat)
-            botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
-        if (changeNonCombat)
-            botAI->ChangeStrategy(change, BOT_STATE_NON_COMBAT);
-        return true;
+        for (BotState const engine : { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT })
+            if (botAI->HasStrategy(name, engine) != want)
+                botAI->ChangeStrategy((want ? "+" : "-") + name, engine);
     }
 
-    // Brings the bot's strategies in line with its toggles. With dryRun nothing changes. Returns true when something does (or would).
-    bool ApplyGathering(Player* bot, PlayerbotAI* botAI, bool dryRun)
+    void EndRoundUp(Player* bot);
+    bool RoundUpHolds(Player* bot, PlayerbotAI* botAI);
+
+    // Brings the bot's strategies in line with its job and task. A round-up the controller has moved on from ends here.
+    void ApplyGathering(Player* bot, PlayerbotAI* botAI)
     {
+        if (RoundingUp(bot) && !RoundUpHolds(bot, botAI))
+            EndRoundUp(bot);
         Mode const mode = ModeFor(bot);
-        bool changed = ApplyBothEngines(botAI, DEFENSIVE, mode == Mode::Defensive, dryRun);
-        changed = ApplyBothEngines(botAI, AGGRESSIVE, mode == Mode::Aggressive, dryRun) || changed;
-        return changed;
+        ApplyBothEngines(botAI, JOB, mode == Mode::Job);
+        ApplyBothEngines(botAI, ROUND_UP, mode == Mode::RoundUp);
     }
 
     // ---------------------------------------------------------------- per-bot pull state
@@ -227,6 +247,8 @@ namespace
 
     struct PullState
     {
+        bool ordered = false;                                // Round Up runs
+        uint32 orderedAt = 0;
         Phase phase = Phase::None;
         ObjectGuid pending;                                  // the last tag's target, until it is in combat with the bot
         uint32 pendingAt = 0;
@@ -238,6 +260,28 @@ namespace
 
     std::mutex stateLock;
     std::unordered_map<uint32, PullState> states;
+
+    bool RoundingUp(Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = states.find(bot->GetGUID().GetCounter());
+        return it != states.end() && it->second.ordered;
+    }
+
+    void BeginRoundUp(Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        PullState& state = states[bot->GetGUID().GetCounter()];
+        state = PullState();
+        state.ordered = true;
+        state.orderedAt = getMSTime();
+    }
+
+    void EndRoundUp(Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        states.erase(bot->GetGUID().GetCounter());
+    }
 
     // ---------------------------------------------------------------- helpers
 
@@ -306,6 +350,25 @@ namespace
         return creature->IsInCombatWith(bot) || creature->GetVictim() == bot;
     }
 
+    bool IsSkinnable(Creature* creature)
+    {
+        CreatureTemplate const* info = creature->GetCreatureTemplate();
+        return info->SkinLootId && info->GetRequiredLootSkill() == SKILL_SKINNING;
+    }
+
+    // Another bot is on its way to this mob, or has just tagged it. Under stateLock.
+    bool TakenByOther(Player* bot, Creature* creature, uint32 now)
+    {
+        for (auto const& [guid, state] : states)
+        {
+            if (guid == bot->GetGUID().GetCounter() || !state.ordered)
+                continue;
+            if (state.pending == creature->GetGUID() || (state.cachedCandidate == creature->GetGUID() && getMSTimeDiff(state.cachedAt, now) < CLAIM_MS))
+                return true;
+        }
+        return false;
+    }
+
     bool IsElite(Creature* creature)
     {
         uint32 const rank = creature->GetCreatureTemplate()->rank;
@@ -314,10 +377,13 @@ namespace
 
     bool IsCandidate(Player* bot, Creature* creature, PullState const& state, uint32 now)
     {
-        if (!creature->IsAlive() || creature->IsInEvadeMode() || creature->IsInCombat() || !bot->IsValidAttackTarget(creature))
+        if (!creature->IsAlive() || creature->IsInEvadeMode() || creature->IsInCombat() || IsElite(creature))
             return false;
-        CreatureTemplate const* info = creature->GetCreatureTemplate();
-        if (!info->SkinLootId || info->GetRequiredLootSkill() != SKILL_SKINNING || IsElite(creature))
+        if (!TofuBots::Controller::Viable(bot, creature) || TofuBots::Controller::HasReputation(creature) || TakenByOther(bot, creature, now))
+            return false;
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        Player* master = botAI ? botAI->GetMaster() : nullptr;
+        if (!master || !creature->IsWithinDistInMap(master, MASTER_RANGE))
             return false;
         if (creature->GetLevel() > bot->GetLevel() + settings.maxLevelAbove)
             return false;
@@ -335,10 +401,10 @@ namespace
         float range = 0.0f;
     };
 
-    // The first tag spell the bot can use now (known, off cooldown, enough mana, not failed recently); auto attack when none.
+    // The first tag spell the bot can use now (known, off cooldown, enough power, not failed recently); auto attack when none.
     Tag PickTag(Player* bot, PlayerbotAI* botAI, PullState const& state, uint32 now)
     {
-        for (std::string const& name : TAG_SPELLS)
+        for (std::string const& name : TagSpells(bot->getClass()))
         {
             auto failed = state.spellFailedAt.find(name);
             if (failed != state.spellFailedAt.end() && getMSTimeDiff(failed->second, now) < FAILED_SPELL_MS)
@@ -350,7 +416,7 @@ namespace
             if (!info)
                 continue;
             int32 const cost = info->CalcPowerCost(bot, info->GetSchoolMask());
-            if (cost > 0 && int32(bot->GetPower(POWER_MANA)) < cost)
+            if (cost > 0 && info->PowerType < MAX_POWERS && int32(bot->GetPower(Powers(info->PowerType))) < cost)
                 continue;
             return { name, info->GetMaxRange(false, bot) };
         }
@@ -411,7 +477,9 @@ namespace
         float const limit = LeashLimit();
         std::vector<Creature*> const pulled = PulledMobs(bot);
 
+        bool const skinner = TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Gathering;
         Creature* best = nullptr;
+        bool bestFirst = false;
         float bestDist = 0.0f;
         for (Unit* unit : units)
         {
@@ -419,21 +487,40 @@ namespace
             if (!creature || !IsCandidate(bot, creature, state, now))
                 continue;
             float const dist = bot->GetExactDist2d(creature);
-            if (best && dist >= bestDist)
+            bool const first = skinner && IsSkinnable(creature);
+            if (best && (first == bestFirst ? dist >= bestDist : bestFirst))
                 continue;
             Position const at = TagPoint(bot, creature, TagDistance(bot, creature, tag, limit));
             if (!InsideLeashes(at, pulled, creature, limit))
                 continue;
             best = creature;
+            bestFirst = first;
             bestDist = dist;
             point = at;
         }
         return best;
     }
 
-    bool FollowsMaster(PlayerbotAI* botAI)
+    bool IsQuiet(PlayerbotAI* botAI)
     {
-        return botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) && !botAI->HasStrategy("passive", BOT_STATE_COMBAT) && !botAI->HasStrategy("passive", BOT_STATE_NON_COMBAT);
+        for (BotState const engine : { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT })
+            if (botAI->HasStrategy("passive", engine) || botAI->HasStrategy("pacifist", engine))
+                return true;
+        return false;
+    }
+
+    bool FollowsMaster(PlayerbotAI* botAI) { return botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) && !IsQuiet(botAI); }
+
+    // The order still stands: the controller has the bot on it, or has not heard it yet.
+    bool RoundUpHolds(Player* bot, PlayerbotAI* botAI)
+    {
+        if (!bot->IsAlive() || !FollowsMaster(botAI))
+            return false;
+        if (TofuBots::Controller::OnTask(bot, Task::RoundUp))
+            return true;
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = states.find(bot->GetGUID().GetCounter());
+        return it != states.end() && getMSTimeDiff(it->second.orderedAt, getMSTime()) < ORDER_START_MS;
     }
 
     bool ReadyToPull(Player* bot)
@@ -464,8 +551,12 @@ namespace
     Creature* UpdatePull(Player* bot, PlayerbotAI* botAI, Tag& tag, Position& point)
     {
         uint32 const now = getMSTime();
+        bool const resting = TofuBots::Rest::Resting(bot);
         std::lock_guard<std::mutex> guard(stateLock);
-        PullState& state = states[bot->GetGUID().GetCounter()];
+        auto const itr = states.find(bot->GetGUID().GetCounter());
+        if (itr == states.end() || !itr->second.ordered)
+            return nullptr;
+        PullState& state = itr->second;
 
         // The pending tag: done when its mob is in combat with the bot, failed after PENDING_TAG_MS.
         bool pending = false;
@@ -489,7 +580,7 @@ namespace
         if (state.phase == Phase::Fighting)
             return nullptr;
 
-        if (!bot->IsAlive() || ModeFor(bot) != Mode::Aggressive || !FollowsMaster(botAI))
+        if (!bot->IsAlive() || resting || !FollowsMaster(botAI))
         {
             if (fighting)
                 state.phase = Phase::Fighting;
@@ -566,7 +657,10 @@ namespace
     void SetPending(Player* bot, ObjectGuid target)
     {
         std::lock_guard<std::mutex> guard(stateLock);
-        PullState& state = states[bot->GetGUID().GetCounter()];
+        auto const itr = states.find(bot->GetGUID().GetCounter());
+        if (itr == states.end())
+            return;
+        PullState& state = itr->second;
         state.pending = target;
         state.pendingAt = getMSTime();
         state.phase = Phase::Pulling;
@@ -575,16 +669,11 @@ namespace
     void SpellFailed(Player* bot, std::string const& spell)
     {
         std::lock_guard<std::mutex> guard(stateLock);
-        states[bot->GetGUID().GetCounter()].spellFailedAt[spell] = getMSTime();
+        if (auto const itr = states.find(bot->GetGUID().GetCounter()); itr != states.end())
+            itr->second.spellFailedAt[spell] = getMSTime();
     }
 
-    void ForgetState(Player* bot)
-    {
-        std::lock_guard<std::mutex> guard(stateLock);
-        states.erase(bot->GetGUID().GetCounter());
-    }
-
-    // ---------------------------------------------------------------- defensive helpers
+    // ---------------------------------------------------------------- the job's helpers
 
     // The mob to attack when helping: the master's nearest attacker, else a group member's attacker within HELP_RANGE of the bot, else the bot's own.
     Unit* HelpTarget(Player* bot, Player* master)
@@ -624,7 +713,7 @@ namespace
         return NearestAttacker(bot);
     }
 
-    // True when the defensive bot should be on foot fighting: knocked off in a fight, or its master on foot in one.
+    // True when a bot on the job should be on foot fighting: knocked off in a fight, or its master on foot in one.
     bool WantsToHelp(Player* bot, PlayerbotAI* botAI)
     {
         if (!bot->IsAlive() || bot->IsInFlight() || bot->GetVehicle())
@@ -676,9 +765,9 @@ namespace
     std::string WantedAura(Player* bot, Mode mode)
     {
         bool const onFoot = !bot->IsMounted();
-        if (mode == Mode::Defensive)
+        if (mode == Mode::Job)
             return (onFoot && bot->IsInCombat()) ? "devotion aura" : "crusader aura";
-        if (mode == Mode::Aggressive)
+        if (mode == Mode::RoundUp)
             return (onFoot && bot->IsInCombat()) ? "retribution aura" : "crusader aura";
         return "";
     }
@@ -719,11 +808,11 @@ namespace
         Mode const mode = ModeFor(bot);
         if (mode == Mode::Off || !bot->IsStandState() || HasHostileTarget(bot, botAI))
             return false;
-        // Defensive stays on foot while its master fights on foot.
-        if (mode == Mode::Defensive && WantsToHelp(bot, botAI))
+        // On the job it stays on foot while its master fights on foot.
+        if (mode == Mode::Job && WantsToHelp(bot, botAI))
             return false;
-        // Aggressive stays on foot while a tag is on the way, and below the start thresholds, where stock eating and drinking can run.
-        if (mode == Mode::Aggressive && (PhaseOf(bot) != Phase::None || !ReadyToPull(bot)))
+        // Rounding up it stays on foot while a tag is on the way, and below the start thresholds, where it rests.
+        if (mode == Mode::RoundUp && (PhaseOf(bot) != Phase::None || !ReadyToPull(bot) || TofuBots::Rest::Resting(bot)))
             return false;
         return !MountsToCast(bot, botAI).empty();
     }
@@ -736,7 +825,7 @@ namespace
 
     bool HelpActive(Player* bot, PlayerbotAI* botAI)
     {
-        if (ModeFor(bot) != Mode::Defensive || !WantsToHelp(bot, botAI))
+        if (ModeFor(bot) != Mode::Job || !WantsToHelp(bot, botAI))
             return false;
         if (!bot->IsMounted() && HasHostileTarget(bot, botAI))
             return false;
@@ -745,7 +834,7 @@ namespace
 
     bool TauntActive(Player* bot, PlayerbotAI* botAI)
     {
-        if (ModeFor(bot) != Mode::Defensive || bot->IsMounted() || !bot->IsInCombat() || bot->IsNonMeleeSpellCast(false))
+        if (ModeFor(bot) != Mode::Job || bot->IsMounted() || !bot->IsInCombat() || bot->IsNonMeleeSpellCast(false))
             return false;
         Player* victim = nullptr;
         if (!LooseMob(bot, victim))
@@ -755,7 +844,7 @@ namespace
 
     bool FuryActive(Player* bot, PlayerbotAI* botAI)
     {
-        if (ModeFor(bot) != Mode::Defensive || bot->IsMounted() || !bot->IsInCombat() || bot->IsNonMeleeSpellCast(false))
+        if (ModeFor(bot) != Mode::Job || bot->IsMounted() || !bot->IsInCombat() || bot->IsNonMeleeSpellCast(false))
             return false;
         return SpellReady(bot, botAI, "righteous fury") && !botAI->HasAura("righteous fury", bot);
     }
@@ -769,7 +858,7 @@ namespace
 
     bool EngageActive(Player* bot, PlayerbotAI* botAI)
     {
-        if (ModeFor(bot) != Mode::Aggressive || !bot->IsAlive() || bot->IsMounted() || !bot->IsInCombat())
+        if (ModeFor(bot) != Mode::RoundUp || !bot->IsAlive() || bot->IsMounted() || !bot->IsInCombat())
             return false;
         if (PhaseOf(bot) == Phase::Pulling || HasHostileTarget(bot, botAI))
             return false;
@@ -934,35 +1023,70 @@ namespace
             }
 
             std::string const param = event.getParam();
+            bool const on = TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Gathering;
             if (param.empty())
             {
-                Mode const mode = ModeFor(bot);
-                TofuBotReport::Say(bot, mode == Mode::Off ? "Gathering off" : "Gathering on", mode == Mode::Off ? std::string() : (mode == Mode::Aggressive ? AGGRESSIVE : DEFENSIVE));
+                TofuBotReport::Say(bot, on ? "Gathering on" : "Gathering off");
                 return true;
             }
-
             if (param == "off")
             {
-                if (TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Gathering)
+                if (on)
                     TofuBots::Jobs::Set(bot, botAI, TofuBots::Jobs::Job::Normal);
-                botAI->TellMaster("Gathering off.");
+                TofuBotReport::Say(bot, "Gathering off");
                 return true;
             }
-
-            if (param != "defensive" && param != "aggressive")
+            if (param != "on")
             {
-                botAI->TellMaster("Use: gathering defensive, gathering aggressive, or gathering off.");
+                botAI->TellMaster("Use: gathering on or gathering off. To pull mobs: round up.");
                 return true;
             }
-
-            // The job, and the stance that picks its half.
-            bool const dailiesWasOn = TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Dailies;
-            bool const aggressive = param == "aggressive";
-            std::string const& chosen = aggressive ? AGGRESSIVE : DEFENSIVE;
-            TofuBots::Controller::SetStance(bot, botAI, aggressive ? TofuBots::Model::Stance::Aggressive : TofuBots::Model::Stance::Defensive);
             TofuBots::Jobs::Set(bot, botAI, TofuBots::Jobs::Job::Gathering);
-            TofuBotReport::Say(bot, "Gathering on", chosen + (dailiesWasOn ? ", dailies off" : ""));
+            TofuBotReport::Say(bot, "Gathering on");
             return true;
+        }
+    };
+
+    class TofuRoundUpCommandAction : public Action
+    {
+    public:
+        TofuRoundUpCommandAction(PlayerbotAI* botAI) : Action(botAI, ACT_ROUND_COMMAND) {}
+
+        bool Execute(Event event) override
+        {
+            Player* master = botAI->GetMaster();
+            if (!master || master == bot || event.getOwner() != master || !TofuBots::IsClientPlayer(master) || !TofuBots::IsOwnBot(bot))
+                return false;
+            if (std::string const why = Refusal(); !why.empty())
+            {
+                TofuBotReport::Say(bot, "Cannot round up, " + why);
+                return true;
+            }
+            if (!RoundingUp(bot))
+            {
+                TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Count);
+                TofuBots::Controller::StopOtherTasks(bot, botAI);
+            }
+            BeginRoundUp(bot);
+            ApplyGathering(bot, botAI);
+            TofuBotReport::Say(bot, "Rounding up", TofuBots::Jobs::Of(bot) == TofuBots::Jobs::Job::Gathering ? "skinnable first" : "");
+            return true;
+        }
+
+    private:
+        std::string Refusal()
+        {
+            if (!TofuBots::Controller::Live(bot))
+                return "not possible here";
+            if (!bot->IsAlive())
+                return "dead";
+            if (bot->GetVehicle() || bot->IsInFlight())
+                return "on a vehicle or a flight path";
+            if (IsQuiet(botAI))
+                return "on Passive or Pacifist";
+            if (!FollowsMaster(botAI))
+                return "not on Follow";
+            return "";
         }
     };
 
@@ -985,16 +1109,17 @@ namespace
                 return 0.0f;
 
             bool const mounted = bot->IsMounted();
-            bool const fighting = bot->IsInCombat();
+            // Also on the way to a target its stance picked itself.
+            bool const fighting = bot->IsInCombat() || TofuBots::Controller::PickedItself(bot, CurrentTarget(botAI));
 
-            if (mode == Mode::Defensive && FOOD.count(name))
+            if (FOOD.count(name))
                 return 0.0f;
-            if (name == "tank assist" && (mode == Mode::Aggressive || mounted))
+            if (name == "tank assist" && (mode == Mode::RoundUp || mounted))
                 return 0.0f;
             if (mounted && REACH.count(name))
                 return 0.0f;
 
-            bool const pulling = mode == Mode::Aggressive && PhaseOf(bot) == Phase::Pulling;
+            bool const pulling = mode == Mode::RoundUp && PhaseOf(bot) == Phase::Pulling;
             if (pulling && (REACH.count(name) || name == "follow"))
                 return 0.0f;
 
@@ -1038,7 +1163,7 @@ namespace
 
         void InitMultipliers(std::vector<Multiplier*>& multipliers) override
         {
-            multipliers.push_back(new TofuGatheringMultiplier(botAI, mode == Mode::Aggressive ? MULTIPLIER_AGGRESSIVE : MULTIPLIER_DEFENSIVE, mode));
+            multipliers.push_back(new TofuGatheringMultiplier(botAI, mode == Mode::RoundUp ? MULTIPLIER_ROUND_UP : MULTIPLIER_JOB, mode));
         }
 
     private:
@@ -1046,10 +1171,10 @@ namespace
         Mode mode;
     };
 
-    class TofuGatheringDefensiveStrategy : public TofuGatheringStrategyBase
+    class TofuGatheringJobStrategy : public TofuGatheringStrategyBase
     {
     public:
-        TofuGatheringDefensiveStrategy(PlayerbotAI* botAI) : TofuGatheringStrategyBase(botAI, DEFENSIVE, Mode::Defensive) {}
+        TofuGatheringJobStrategy(PlayerbotAI* botAI) : TofuGatheringStrategyBase(botAI, JOB, Mode::Job) {}
 
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
@@ -1061,10 +1186,10 @@ namespace
         }
     };
 
-    class TofuGatheringAggressiveStrategy : public TofuGatheringStrategyBase
+    class TofuRoundUpStrategy : public TofuGatheringStrategyBase
     {
     public:
-        TofuGatheringAggressiveStrategy(PlayerbotAI* botAI) : TofuGatheringStrategyBase(botAI, AGGRESSIVE, Mode::Aggressive) {}
+        TofuRoundUpStrategy(PlayerbotAI* botAI) : TofuGatheringStrategyBase(botAI, ROUND_UP, Mode::RoundUp) {}
 
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
@@ -1075,7 +1200,7 @@ namespace
         }
     };
 
-    // On every player-owned bot of every class, in both engines: the whisper command.
+    // On every player-owned bot of every class, in both engines: the commands.
     class TofuGatheringToggleStrategy : public Strategy
     {
     public:
@@ -1086,6 +1211,7 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(COMMAND, { NextAction(ACT_COMMAND, ACTION_PASSTHROUGH) }));
+            triggers.push_back(new TriggerNode(ROUND_COMMAND, { NextAction(ACT_ROUND_COMMAND, ACTION_PASSTHROUGH) }));
         }
     };
 
@@ -1106,6 +1232,7 @@ namespace
         ToggleTriggerContext()
         {
             creators[COMMAND] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, COMMAND); };
+            creators[ROUND_COMMAND] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, ROUND_COMMAND); };
         }
     };
 
@@ -1115,6 +1242,7 @@ namespace
         ToggleActionContext()
         {
             creators[ACT_COMMAND] = [](PlayerbotAI* botAI) -> Action* { return new TofuGatheringCommandAction(botAI); };
+            creators[ACT_ROUND_COMMAND] = [](PlayerbotAI* botAI) -> Action* { return new TofuRoundUpCommandAction(botAI); };
         }
     };
 
@@ -1123,8 +1251,8 @@ namespace
     public:
         GatheringStrategyContext()
         {
-            creators[DEFENSIVE] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuGatheringDefensiveStrategy(botAI); };
-            creators[AGGRESSIVE] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuGatheringAggressiveStrategy(botAI); };
+            creators[JOB] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuGatheringJobStrategy(botAI); };
+            creators[ROUND_UP] = [](PlayerbotAI* botAI) -> Strategy* { return new TofuRoundUpStrategy(botAI); };
         }
     };
 
@@ -1173,6 +1301,9 @@ namespace
         Ctx::sharedStrategyContexts.Add(new ToggleStrategyContext());
         Ctx::sharedTriggerContexts.Add(new ToggleTriggerContext());
         Ctx::sharedActionContexts.Add(new ToggleActionContext());
+        Ctx::sharedStrategyContexts.Add(new GatheringStrategyContext());
+        Ctx::sharedTriggerContexts.Add(new GatheringTriggerContext());
+        Ctx::sharedActionContexts.Add(new GatheringActionContext());
     }
 }
 
@@ -1213,14 +1344,12 @@ public:
         RegisterToggleIn<ShamanAiObjectContext>();
         RegisterToggleIn<WarlockAiObjectContext>();
 
-        TofuBots::Jobs::Register(TofuBots::Jobs::Job::Gathering, { [](Player* bot) { return settings.enable && IsGatheringBot(bot); }, [](Player* bot, PlayerbotAI* botAI) { ApplyGathering(bot, botAI, false); }, nullptr, true });
-        PaladinAiObjectContext::sharedStrategyContexts.Add(new GatheringStrategyContext());
-        PaladinAiObjectContext::sharedTriggerContexts.Add(new GatheringTriggerContext());
-        PaladinAiObjectContext::sharedActionContexts.Add(new GatheringActionContext());
+        TofuBots::Jobs::Register(TofuBots::Jobs::Job::Gathering, { [](Player* bot) { return settings.enable && IsGatheringBot(bot); }, [](Player* bot, PlayerbotAI* botAI) { ApplyGathering(bot, botAI); }, [](Player* bot, PlayerbotAI* botAI) { return !WantsToHelp(bot, botAI); } });
+        TofuBots::Controller::RegisterTask(Task::RoundUp, RoundingUp, [](Player* bot, PlayerbotAI* botAI) { EndRoundUp(bot); ApplyGathering(bot, botAI); });
 
         AppendAll();
         appended = true;
-        LOG_INFO("module", "TofuBotsAdjustments: gathering enabled (paladins; search {} yards, leash margin {} yards, at most {} mobs, stop pulling at {}% health, start at {}% health and {}% mana).", settings.searchRange, settings.leashMargin, settings.maxPull, settings.stopPullHealthPct, settings.startPullHealthPct, settings.startPullManaPct);
+        LOG_INFO("module", "TofuBotsAdjustments: gathering (paladins) and round up (every class) enabled (search {} yards, leash margin {} yards, at most {} mobs, stop pulling at {}% health, start at {}% health and {}% mana).", settings.searchRange, settings.leashMargin, settings.maxPull, settings.stopPullHealthPct, settings.startPullHealthPct, settings.startPullManaPct);
     }
 
 private:
@@ -1239,7 +1368,8 @@ class TofuBotGathering_PlayerScript : public PlayerScript
 public:
     TofuBotGathering_PlayerScript() : PlayerScript("TofuBotGathering_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
 
-    void OnPlayerLogout(Player* player) override { ForgetState(player); }
+    void OnPlayerLogout(Player* player) override { if (player)
+            EndRoundUp(player); }
 };
 
 void AddSC_tofubots_gathering()

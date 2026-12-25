@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the job of a player's bot (claude/todo/bot-behavior-model.md in the project docs): what Default and Combat contain. One at a time, saved per character. A job lists only its differences from Normal, which is the stock behavior of class and spec.
+ * mod-tofubots-adjustments (Tofu Worldview): the job of a player's bot (claude/todo/bot-behavior-model.md in the project docs): what Default and Combat contain. One at a time, saved per character. A job lists only its differences from Normal, which is the stock behavior of class and spec. What starts a fight is the stance alone, the same on every job (Chris, 2026-12-24).
  */
 
 #ifndef TOFUBOTS_JOBS_H
@@ -30,10 +30,8 @@ namespace TofuBots::Jobs
         bool (*fits)(Player* bot) = nullptr;
         // Brings the bot's strategies in line: the job's differences while the bot has it, none of them otherwise. Writes only what differs. Bot's thread.
         void (*apply)(Player* bot, PlayerbotAI* botAI) = nullptr;
-        // What Aggressive and Furious go after on this job, instead of every hostile or neutral target. nullptr when there is none now. Bot's thread.
-        Unit* (*target)(Player* bot, PlayerbotAI* botAI) = nullptr;
-        // The job decides itself what it fights and when (Gathering's rounds of skinnable mobs): the controller starts and ends no fight for it.
-        bool ownFight = false;
+        // In a fight of the group the bot rides on instead of joining it now (Gathering). Targets the stance picks itself are attacked all the same. Bot's thread.
+        bool (*ridesOn)(Player* bot, PlayerbotAI* botAI) = nullptr;
     };
 
     // Called once per job on the first world tick.

@@ -284,8 +284,8 @@ TofuBotsAdjustments.QuestTally.WaitSeconds = 5
 # Dailies
 #
 # Daily-quest strategies for a player's own bots of every class (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The bot's master whispers "dailies" to toggle it; the toggle is kept per character and re-applied every 2 seconds after playerbots resets its strategies. Dailies and gathering are exclusive: turning one on turns the other off.
-# By class and the talent tree with the most points: a death knight with a variant for its tree runs it ("dailies frost", "dailies unholy"); every other bot (healer specs and Blood death knights included) keeps its stock class and spec strategies (it assists, attacks, heals the group at the stock thresholds, and mounts and dismounts with you as usual) and gets "dailies assist": in grind mode (the stock "grind" strategy you set) it attacks the nearest quest target out of combat and opens once on a quest target out of melee range with a ranged class spell (Heroic Throw or its ranged weapon, Avenger's Shield, Exorcism, Shadow Word: Pain, Flame Shock, Frostbolt, Shadow Bolt, Faerie Fire (Feral) or Moonfire, Arcane Shot, Death Grip, and the like), and it takes off and lands with you. Class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (Unholy dailies death knights count); rogues never stealth.
-# Every death knight variant: Unholy Presence always, Mind Freeze, Anti-Magic Shell or Icebound Fortitude at DefensiveHealthPct, Raise Dead and Death Pact at DeathPactHealthPct, Horn of Winter on cooldown in combat, no Bone Shield, Blood Tap only when a rune spell lacks its rune, Deathchill only before Howling Blast, and in grind mode (the stock "grind" strategy you set) Death Grip, Dark Command, or Icy Touch on quest targets out of melee range.
+# By class and the talent tree with the most points: a death knight with a variant for its tree runs it ("dailies frost", "dailies unholy"); every other bot (healer specs and Blood death knights included) keeps its stock class and spec strategies (it assists, attacks, heals the group at the stock thresholds, and mounts and dismounts with you as usual) and gets "dailies assist": it opens once with a ranged class spell on a target out of melee range that its stance picked itself (Heroic Throw or its ranged weapon, Avenger's Shield, Exorcism, Shadow Word: Pain, Flame Shock, Frostbolt, Shadow Bolt, Faerie Fire (Feral) or Moonfire, Arcane Shot, Death Grip, and the like), and it takes off and lands with you. Class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (Unholy dailies death knights count); rogues never stealth.
+# Every death knight variant: Unholy Presence always, Mind Freeze, Anti-Magic Shell or Icebound Fortitude at DefensiveHealthPct, Raise Dead and Death Pact at DeathPactHealthPct, Horn of Winter on cooldown in combat, no Bone Shield, Blood Tap only when a rune spell lacks its rune, Deathchill only before Howling Blast, and Death Grip, Dark Command, or Icy Touch on a target out of melee range that its stance picked itself. What a bot attacks is up to its stance (Driven for quest mobs).
 # Modes by the current target: big boss (an elite, rare elite, boss, or rare of at least BigBossLevel with more than BigBossMinHealth maximum health: Army of the Dead first, then trinkets, the racial the bot knows, and Unbreakable Armor or, in melee range, Anti-Magic Zone), boss (any other elite), aoe (3 or more enemies within 8 yards of a non-elite target: Frost Howling Blast, then Death and Decay), elite pack (3 or more elites: Frost Death and Decay, then Howling Blast), single target. "dailies unholy" spreads diseases with Pestilence in aoe and, while its master is dead, one Unholy dailies bot of the group tanks in Frost Presence (Stoneform at the takeover, diseases kept up and spread, Death Strike first).
 # Dailies bots of one group do not stack Mind Freeze, Death Grip, or Dark Command on the same target.
 # The strategies are registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. The other keys reload with .reload config.
@@ -314,13 +314,6 @@ TofuBotsAdjustments.Dailies.BigBossLevel = 78
 TofuBotsAdjustments.Dailies.BigBossMinHealth = 300000
 
 #
-#    TofuBotsAdjustments.Dailies.QuestTargetRange
-#        Description: Yards from the master (from the bot when it has no master nearby) within which grind mode looks for quest targets.
-#        Default:     40
-
-TofuBotsAdjustments.Dailies.QuestTargetRange = 40
-
-#
 #    TofuBotsAdjustments.Dailies.DefensiveHealthPct
 #        Description: Health percent at or below which the bot uses Anti-Magic Shell (magic damage) or Icebound Fortitude.
 #        Default:     50
@@ -338,16 +331,15 @@ TofuBotsAdjustments.Dailies.DeathPactHealthPct = 20
 ################################################################################
 # Gathering
 #
-# Strategies for a player's own paladin bots on gathering trips (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots). The master whispers "gathering defensive", "gathering aggressive", or "gathering off" ("gathering" alone reports); the choice is kept per character and re-applied every 2 seconds after playerbots resets its strategies. Gathering and dailies are exclusive: turning one on turns the other off.
-# Both: the bot mounts at once out of combat (instant, a flyer where it can fly), stays mounted when you dismount, never loots (you skin), keeps Crusader Aura up while riding, and fights with its stock spec strategy.
-# "gathering defensive": stays mounted and follows, in combat too. It gets off only when it is knocked off in a fight, or when you are in combat and not mounted (a mount, Flight Form, or Swift Flight Form count as mounted); then it takes the mobs off you and your group like a tank (Righteous Fury, tank assist, Hand of Reckoning, Righteous Defense) in Devotion Aura. It never eats or drinks.
-# "gathering aggressive": while it has the stock "follow" strategy (and not "passive"), it looks for skinnable non-elite mobs within SearchRange yards of itself, rides to the first, and tags as many as it can (Exorcism first, then Hand of Reckoning, Avenger's Shield, Holy Shock, a Judgement, else one melee swing) without taking any of them past its leash (the core's CreatureLeashRadius in worldserver.conf, minus LeashMargin); then it fights them all together in Retribution Aura. Otherwise it mounts and follows.
+# The Gathering job for a player's own paladin bots (altbots, class bots, and autonomous alts while grouped with their player; never random bots or selfbots): "gathering on", "gathering off", or TofuBot's Strategy Editor. And Round Up, an order for any of those bots, whatever their class: "round up".
+# Gathering: the bot mounts at once out of combat (instant, a flyer where it can fly), stays mounted when you dismount, and rides on through the group's fights. It gets off when it is knocked off in a fight, when you are in combat and not mounted (a mount, Flight Form, or Swift Flight Form count as mounted), or for a target its stance picked itself; then it fights like a tank (Righteous Fury, tank assist, Hand of Reckoning, Righteous Defense) in Devotion Aura.
+# Round Up: on Follow, not on Passive or Pacifist, the bot looks for non-elite mobs within SearchRange yards of itself and 80 yards of you, rides to the nearest (skinnable ones first on the Gathering job), and tags as many as it can without taking any of them past its leash (the core's CreatureLeashRadius in worldserver.conf, minus LeashMargin); then it fights them all together. It rests when it is low and goes on until Stop, a movement command, another order, or its death.
 # The strategies are registered at the first world tick when Enable is 1 at server start; turning it on later needs a restart. The other keys reload with .reload config.
 ################################################################################
 
 #
 #    TofuBotsAdjustments.Gathering.Enable
-#        Description: Gathering strategies and the "gathering" whisper command.
+#        Description: The Gathering job, Round Up, and their commands.
 #        Default:     0 - (Disabled)
 #                     1 - (Enabled)
 
@@ -355,7 +347,7 @@ TofuBotsAdjustments.Gathering.Enable = 0
 
 #
 #    TofuBotsAdjustments.Gathering.SearchRange
-#        Description: Yards around the bot within which "gathering aggressive" looks for skinnable mobs.
+#        Description: Yards around the bot within which Round Up looks for mobs.
 #        Default:     40
 
 TofuBotsAdjustments.Gathering.SearchRange = 40
@@ -369,35 +361,35 @@ TofuBotsAdjustments.Gathering.LeashMargin = 5
 
 #
 #    TofuBotsAdjustments.Gathering.MaxPull
-#        Description: Most mobs "gathering aggressive" pulls before it fights.
+#        Description: Most mobs Round Up pulls before it fights.
 #        Default:     6
 
 TofuBotsAdjustments.Gathering.MaxPull = 6
 
 #
 #    TofuBotsAdjustments.Gathering.StopPullHealthPct
-#        Description: Health percent at or below which "gathering aggressive" stops pulling and fights.
+#        Description: Health percent at or below which Round Up stops pulling and fights.
 #        Default:     55
 
 TofuBotsAdjustments.Gathering.StopPullHealthPct = 55
 
 #
 #    TofuBotsAdjustments.Gathering.StartPullHealthPct
-#        Description: Health percent the bot needs before it starts a pull: more than this (at it or below, the automatic Rest Up sits it down).
+#        Description: Health percent the bot needs before it starts a pull: more than this (at it or below, it rests first).
 #        Default:     50
 
 TofuBotsAdjustments.Gathering.StartPullHealthPct = 50
 
 #
 #    TofuBotsAdjustments.Gathering.StartPullManaPct
-#        Description: Mana percent the bot needs before it starts a pull: more than this (at it or below, the automatic Rest Up sits it down).
+#        Description: Mana percent the bot needs before it starts a pull: more than this (at it or below, it rests first).
 #        Default:     50
 
 TofuBotsAdjustments.Gathering.StartPullManaPct = 50
 
 #
 #    TofuBotsAdjustments.Gathering.MaxLevelAbove
-#        Description: Most levels above the bot a mob may be for "gathering aggressive" to pull it.
+#        Description: Most levels above the bot a mob may be for Round Up to pull it.
 #        Default:     2
 
 TofuBotsAdjustments.Gathering.MaxLevelAbove = 2
