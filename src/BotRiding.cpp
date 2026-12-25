@@ -55,6 +55,7 @@
 #include "BotController.h"
 #include "BotGathering.h"
 #include "BotDruidForms.h"
+#include "BotOrderedCast.h"
 #include "BotRest.h"
 #include "BotMountPick.h"
 #include "BotCommandTable.h"
@@ -365,7 +366,7 @@ namespace
     // Whether the bot may take a mount or form now (the rules of stock CheckMountStateAction::isUseful, loot in reach, and errands). A bot on Stay mounts only with a fixed setting.
     bool MayMount(Player* bot, PlayerbotAI* botAI, Mount mount)
     {
-        if ((mount == Mount::Auto && Stays(botAI)) || !botAI->HasStrategy("mount", BOT_STATE_NON_COMBAT) || !bot->IsOutdoors() || bot->IsNonMeleeSpellCast(false))
+        if ((mount == Mount::Auto && Stays(botAI)) || !botAI->HasStrategy("mount", BOT_STATE_NON_COMBAT) || !bot->IsOutdoors() || bot->IsNonMeleeSpellCast(false) || TofuBots::OrderedCast::Holds(bot))
             return false;
         if (bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel)
             return false;

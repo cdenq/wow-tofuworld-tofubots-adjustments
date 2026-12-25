@@ -7,6 +7,8 @@
 
 #include "BotModel.h"
 
+#include "Define.h"
+
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -38,6 +40,13 @@ namespace TofuBots::Controller
 
     // For the "stop" command: ends the tasks that are no job in BotTools.h. False when there was none. Bot's thread.
     bool StopOtherTasks(Player* bot, PlayerbotAI* botAI);
+
+    // Ends every job and every other task, each with its line: for the resets. Bot's thread, or the world thread between map updates.
+    // beforeMs: a quest item or spell ordered after it goes on.
+    void StopEverything(Player* bot, PlayerbotAI* botAI, uint32 beforeMs);
+
+    // No later command has called off the quest item or spell order the bot is about to carry out: it reads its lines only when its own cast is over. Bot's thread.
+    bool OrderStands(Player* bot);
 }
 
 #endif

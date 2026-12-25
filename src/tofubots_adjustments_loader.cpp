@@ -43,6 +43,7 @@ void AddSC_tofubots_inventory();
 void AddSC_tofubots_loot();
 void AddSC_tofubots_editor();
 void AddSC_tofubots_spellbook();
+void AddSC_tofubots_ordered_cast();
 
 void Addmod_tofubots_adjustmentsScripts()
 {
@@ -87,4 +88,5 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_loot();
     AddSC_tofubots_editor();
     AddSC_tofubots_spellbook();
+    AddSC_tofubots_ordered_cast();
 }

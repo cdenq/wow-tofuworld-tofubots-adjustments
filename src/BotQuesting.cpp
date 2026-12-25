@@ -4,7 +4,7 @@
  * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
  *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit. A mount that needs a lance (Argent Tournament and Trial of the Champion mounts: the core refuses them without aura 62853 Lance Equipped) makes the bot equip a lance from its bags as soon as it gets the command; when it does not end up on the mount, or once it leaves it, it puts its own weapons back on.
  *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispered to a bot is answered with its vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ..." (TofuBot's window reads that line); in party or raid chat all bots that hear it share one report, a block per kind of vehicle and seat (BotRideReport.cpp).
- *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, and uses the quest item on it; with no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
+ *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, gets off its mount, and uses the quest item on it. The order lasts until the cast is over: nothing the bot does by itself breaks it, Follow included (BotOrderedCast.h), a cast that something else broke is tried again up to three times, a fight waits for it, and a command of the master ends it. With no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          quest sync (BotQuestTally.cpp): the bot gets every quest of the master's log it lacks and can take, with his progress and quest items, and one report in the Playerbots channel says what each bot got, what it still lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level), and the quests a bot has that he does not. Bots that hear the same line share one run and one report.
  *   qhard [all]    quest wipe (BotQuestTally.cpp): the bot abandons every quest in its log and on its quest shelf and gets nothing back; "qhard all" does it for every own bot of his in his group. One report in the Playerbots channel.
  *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. A targeted flight master works too: the bot learns its flight path. Each bot says what it did; the tally posts how many of his bots got it done.
@@ -33,6 +33,7 @@
 #include "QuestDef.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
@@ -70,6 +71,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotController.h"
+#include "BotOrderedCast.h"
 #include "BotQuestTally.h"
 #include "BotRideReport.h"
 #include "BotRiding.h"
@@ -112,7 +114,7 @@ namespace
     std::string const ACT_QNPC = "tofu qnpc";
     std::string const ACT_QHARD = "tofu qhard";
     std::string const QNPC_JOB = "tofu qnpc job";
-    std::string const JOB = "tofu quest job";
+    std::string const JOB = TofuBots::OrderedCast::QUEST_JOB_ACTION;
     std::string const VEHICLE_FOLLOW = "tofu vehicle follow";
     std::string const VEHICLE_MIRROR = "tofu vehicle mirror";
     std::string const VEHICLE_ANNOUNCE = "tofu vehicle announce";
@@ -127,6 +129,7 @@ namespace
     constexpr uint32 SEAT_GRACE_MS = 3 * IN_MILLISECONDS; // a click that summons the mount seats the bot a moment later
 
     constexpr uint32 JOB_TIMEOUT_MS = 30 * IN_MILLISECONDS;
+    constexpr uint32 RETRY_MS = 700; // qitem: between two tries
     constexpr float RIDE_DISTANCE = 3.0f;
     constexpr float RIDE_SEARCH_RANGE = 40.0f;
     constexpr float NO_TARGET_DISTANCE = 4.0f;
@@ -173,6 +176,10 @@ namespace
         ObjectGuid item;
         uint32 spellId = 0;
         uint32 startMs = 0;
+        bool casting = false;       // QuestItem: the item is in use now (BotOrderedCast.h)
+        uint8 tries = 0;            // QuestItem: how often it was used
+        uint32 retryMs = 0;         // QuestItem: the last try was refused or broken then
+        std::string text;           // QuestItem: "[item] on <target>", for the report
         bool needsLance = false;    // Ride: the target refuses riders without SPELL_LANCE_EQUIPPED
     };
 
@@ -293,6 +300,17 @@ namespace
     {
         std::lock_guard<std::mutex> guard(stateLock);
         return jobs.count(guid) != 0;
+    }
+
+    // A command of the master ends a quest item order given before it, the cast included.
+    bool CallOffQuestItem(Player* bot, uint32 beforeMs)
+    {
+        std::optional<Job> const job = GetJob(bot->GetGUID());
+        if (!job || job->type != JobType::QuestItem || !TofuBots::OrderedCast::GivenBefore(job->startMs, beforeMs))
+            return false;
+        DropJob(bot->GetGUID());
+        TofuBots::OrderedCast::Break(bot, TofuBots::OrderedCast::Owner::QuestItem);
+        return true;
     }
 
     void SetLanceSwap(ObjectGuid guid, LanceSwap const& swap)
@@ -1426,6 +1444,7 @@ namespace
                 if (!equipped)
                     return false;
             }
+            TofuBots::OrderedCast::CallOff(bot, job.startMs); // an older order
             SetJob(bot->GetGUID(), job);
             return true;
         }
@@ -1485,6 +1504,8 @@ namespace
                 return false;
             if (Trim(event.getParam()) == "?")
                 return ListQuestItems();
+            if (!TofuBots::Controller::OrderStands(bot))
+                return true;
             if (bot->GetVehicle())
             {
                 botAI->TellMaster("I cannot use items in a vehicle.");
@@ -1584,6 +1605,7 @@ namespace
             else
                 job.dest = master->GetPosition();
 
+            TofuBots::OrderedCast::CallOff(bot, job.startMs); // an older order
             // Assist: take the target, without attacking it.
             if (unitTarget)
                 bot->SetSelection(unitTarget->GetGUID());
@@ -1901,13 +1923,18 @@ namespace
             if (!IsPlayersBot(bot, botAI) || !bot->IsAlive())
             {
                 DropJob(bot->GetGUID());
+                TofuBots::OrderedCast::End(bot->GetGUID(), TofuBots::OrderedCast::Owner::QuestItem);
                 return false;
             }
+            // An item in use is never timed out or left for something else: the job ends when the cast is over.
+            if (job->casting)
+                return WatchCast(*job);
             if (getMSTimeDiff(job->startMs, getMSTime()) > JOB_TIMEOUT_MS)
             {
                 DropJob(bot->GetGUID());
+                TofuBots::OrderedCast::End(bot->GetGUID(), TofuBots::OrderedCast::Owner::QuestItem);
                 if (job->type != JobType::Ride || !TofuBots::RideReport::Failed(bot, "Could not get there in time"))
-                    botAI->TellMaster("I could not get there in time; gave up.");
+                    botAI->TellMaster(job->tries ? "I could not use " + job->text + ": the cast was broken." : "I could not get there in time; gave up.");
                 return false;
             }
             if (bot->IsNonMeleeSpellCast(false))
@@ -1919,8 +1946,40 @@ namespace
         bool Fail(std::string const& text)
         {
             DropJob(bot->GetGUID());
+            TofuBots::OrderedCast::End(bot->GetGUID(), TofuBots::OrderedCast::Owner::QuestItem);
             botAI->TellMaster(text);
             return false;
+        }
+
+        // The item is in use: done, going on, or broken and to be tried again.
+        bool WatchCast(Job job)
+        {
+            using namespace TofuBots::OrderedCast;
+            Progress const progress = Look(bot, Owner::QuestItem);
+            // The core may hold a use back for a moment (Player::SpellQueue) and start it by itself.
+            if (progress == Progress::Running || (progress == Progress::Broken && !bot->SpellQueue.empty()))
+                return true;
+            if (progress == Progress::Broken && job.tries < MAX_TRIES)
+            {
+                job.casting = false;
+                job.retryMs = getMSTime();
+                SetJob(bot->GetGUID(), job);
+                Wait(bot, Owner::QuestItem, job.spellId, job.item);
+                return true;
+            }
+            End(bot->GetGUID(), Owner::QuestItem);
+            if (progress == Progress::Done)
+            {
+                DropJob(bot->GetGUID());
+                botAI->TellMaster("Used " + job.text + ".");
+                return true;
+            }
+            if (progress == Progress::None)
+            {
+                DropJob(bot->GetGUID());
+                return false;
+            }
+            return Fail("I could not use " + job.text + ": it was refused or broken " + std::to_string(MAX_TRIES) + " times.");
         }
 
         // A ride that failed: the ride report has the result, or the bot says the text itself.
@@ -2014,7 +2073,23 @@ namespace
                 }
             }
 
-            bot->StopMoving();
+            // No follow or walk may move it once it casts.
+            if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+                return true;
+            bool const taxi = bot->IsInFlight(); // some quest items are for a flight path
+            bool const falls = !taxi && bot->Unit::IsFalling();
+            if (!falls && !taxi)
+                TofuBots::OrderedCast::Halt(bot, botAI);
+            // The core refuses most items on a mount. It uses the item once it stands on the ground.
+            bool const flies = bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING);
+            if (!taxi && (bot->IsMounted() || flies) && !info->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED))
+            {
+                TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
+                return true;
+            }
+            // With little of the global cooldown left the core would queue the item for later, which looks like a refusal here.
+            if (falls || bot->GetSpellHistory()->HasGlobalCooldown(info) || (job.retryMs && getMSTimeDiff(job.retryMs, getMSTime()) < RETRY_MS))
+                return true;
             SpellCastTargets targets;
             std::string targetText;
             if (unit)
@@ -2035,10 +2110,15 @@ namespace
                 targets.SetDst(*job.dest);
                 targetText = "the ground";
             }
-            DropJob(bot->GetGUID());
+            // The job goes on until the cast is over, so the controller does not have the bot follow in the middle of it (Chris, 2026-12-24).
+            Job cast = job;
+            cast.casting = true;
+            ++cast.tries;
+            cast.text = targetText.empty() ? itemText : itemText + " on " + targetText;
+            SetJob(bot->GetGUID(), cast);
+            TofuBots::OrderedCast::Begin(bot, TofuBots::OrderedCast::Owner::QuestItem, job.spellId, job.item);
             UseItemWithTargets(bot, item, job.spellId, targets);
-            botAI->TellMaster(targetText.empty() ? "Using " + itemText + "." : "Using " + itemText + " on " + targetText + ".");
-            return true;
+            return WatchCast(cast);
         }
     };
 
@@ -2345,6 +2425,7 @@ public:
         RegisterIn<WarlockAiObjectContext>();
         AppendAll();
         appended = true;
+        TofuBots::OrderedCast::RegisterCallOff(TofuBots::OrderedCast::Owner::QuestItem, CallOffQuestItem);
         TofuBots::Controller::RegisterTask(TofuBots::Model::Task::QuestGiver, [](Player* bot) { return HasGiverJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* botAI)
         {
             DropGiverJob(bot->GetGUID());
@@ -2360,7 +2441,11 @@ public:
         {
             std::optional<Job> const job = GetJob(bot->GetGUID());
             return job && job->type == JobType::QuestItem;
-        }, [](Player* bot, PlayerbotAI* /*botAI*/) { DropJob(bot->GetGUID()); });
+        }, [](Player* bot, PlayerbotAI* /*botAI*/)
+        {
+            DropJob(bot->GetGUID());
+            TofuBots::OrderedCast::Break(bot, TofuBots::OrderedCast::Owner::QuestItem);
+        });
         LOG_INFO("module", "TofuBotsAdjustments: bot questing enabled (ride with lances, vcast, qitem, qsync quest sync, qhard quest wipe, qnpc, vehicle follow, vehicle spell mirror, vehicle spell list).");
     }
 

@@ -61,6 +61,7 @@
 
 #include "BotController.h"
 #include "BotFight.h"
+#include "BotOrderedCast.h"
 #include "BotOrders.h"
 #include "BotRiding.h"
 #include "TofuBotReport.h"
@@ -792,13 +793,24 @@ namespace
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
         if (!IsToolsBot(bot, botAI) || botAI->GetMaster() != master)
             return;
-        if (bot->GetVictim() || bot->IsNonMeleeSpellCast(false) || botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
+        bool const cast = TofuBots::OrderedCast::CallOff(bot, getMSTime());
+        if (cast || bot->GetVictim() || bot->IsNonMeleeSpellCast(false) || botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
         {
             std::lock_guard<std::mutex> guard(workLock);
             unstuck.insert(bot->GetGUID());
         }
         TofuBots::Fight::StopFighting(bot, botAI);
         botAI->Reset(true);
+    }
+
+    // "stop action" ends a quest item or spell on order, on the world thread as the line is heard: the bot reads the line only after its cast.
+    void StopOrderedCast(Player* master, Player* bot)
+    {
+        PlayerbotAI* botAI = bot && bot != master && bot->IsInWorld() ? GET_PLAYERBOT_AI(bot) : nullptr;
+        if (!botAI || !IsToolsBot(bot, botAI) || botAI->GetMaster() != master || !TofuBots::OrderedCast::CallOff(bot, getMSTime()))
+            return;
+        std::lock_guard<std::mutex> guard(workLock);
+        unstuck.insert(bot->GetGUID());
     }
 
     bool TakeUnstuck(ObjectGuid guid)
@@ -971,11 +983,26 @@ namespace
                 botAI->TellMaster("Has every gathering tool it needs.");
                 return true;
             }
+            if (bot->IsInCombat())
+            {
+                TofuBotReport::Say(bot, "Cannot buy tools, in combat");
+                return true;
+            }
             TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::ToolTrip);
             StartJob(bot, 0, missing);
             return true;
         }
     };
+
+    // Re-Buff is no job and no task the controller watches.
+    bool EndRebuff(Player* bot, PlayerbotAI* botAI)
+    {
+        if (!botAI->forceRebuff.IsPending())
+            return false;
+        botAI->forceRebuff.End();
+        TofuBotReport::Say(bot, "Stopped re-buffing");
+        return true;
+    }
 
     class TofuStopProfessionAction : public Action
     {
@@ -1005,8 +1032,9 @@ namespace
             bool const rested = TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Rest); // a silent one says nothing
             bool const jobs = StopJobs(bot, botAI, false); // not even the sell trip that "stop fishing" ends with
             bool const others = TofuBots::Controller::StopOtherTasks(bot, botAI);
+            bool const buffs = EndRebuff(bot, botAI);
             bool const unstuck = TakeUnstuck(bot->GetGUID());
-            if (!jobs && !others)
+            if (!jobs && !others && !buffs)
                 TofuBotReport::Say(bot, rested ? "Stopped resting" : unstuck ? "Stopped" : "Nothing to stop");
             return true;
         }
@@ -1023,6 +1051,17 @@ namespace
             if (!IsToolsBot(bot, botAI) || event.getOwner() != botAI->GetMaster())
                 return false;
             bool stopped = StopJobs(bot, botAI, true, TofuBots::Tools::Job::Count, kind);
+            if (kind == StopKind::Action)
+            {
+                if (TakeUnstuck(bot->GetGUID()))
+                {
+                    if (!stopped)
+                        TofuBotReport::Say(bot, "Stopped casting");
+                    stopped = true;
+                }
+                if (EndRebuff(bot, botAI))
+                    stopped = true;
+            }
             // A craft, enchant, or gathering cast of its own; training's casts are left alone.
             if (kind == StopKind::Action && !stopped && !bot->IsInCombat() && !AnyRunning(bot) && bot->IsNonMeleeSpellCast(false))
             {
@@ -1599,6 +1638,8 @@ public:
             CallAway(player, receiver);
         if (player && receiver && msg == CMD_STOP_ALL)
             Unstick(player, receiver);
+        if (player && receiver && msg == CMD_STOP_ACTION)
+            StopOrderedCast(player, receiver);
         return true;
     }
 
@@ -1610,6 +1651,9 @@ public:
         if (player && group && msg == CMD_STOP_ALL)
             for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
                 Unstick(player, itr->GetSource());
+        if (player && group && msg == CMD_STOP_ACTION)
+            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                StopOrderedCast(player, itr->GetSource());
         return true;
     }
 };

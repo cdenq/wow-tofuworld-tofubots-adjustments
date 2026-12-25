@@ -51,6 +51,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotFight.h"
+#include "BotOrderedCast.h"
 #include "BotOrders.h"
 #include "TofuBotsCommon.h"
 
@@ -216,10 +217,10 @@ namespace
         return info && !info->IsPositive();
     }
 
-    // A cast or channel in progress that hits an enemy: aimed at a unit the bot may attack, or not positive while the bot is in combat (Fishing and crafting out of combat are left alone).
+    // A cast or channel in progress that hits an enemy: aimed at a unit the bot may attack, or not positive while the bot is in combat (Fishing and crafting out of combat are left alone). Never one that its master ordered ("qitem", "selfcast").
     bool HostileCast(Player* bot, Spell* spell)
     {
-        if (!spell || !spell->m_spellInfo)
+        if (!spell || !spell->m_spellInfo || TofuBots::OrderedCast::Is(bot, spell))
             return false;
         Unit* target = spell->m_targets.GetUnitTarget();
         if (target && target != bot && bot->IsValidAttackTarget(target))

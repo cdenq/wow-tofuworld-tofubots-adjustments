@@ -6,14 +6,13 @@
  *
  * What is listed is what the client shows in its spellbook: the bot's active spells of its active spec, the highest rank only, without recipes (SPELL_ATTR0_IS_TRADESKILL), hidden spells (SPELL_ATTR0_DO_NOT_DISPLAY), languages, mounts, and companions.
  *
- * "selfcast <spell ID>" (whisper): the bot casts a castable spell, on itself or on the ground at its feet, as a normal cast with every stock check. It breaks off its own cast for it, gets off its mount, stops for a spell with a cast time, leaves a druid or Ghost Wolf form the spell does not allow, and waits up to WAIT_MS for the global cooldown. One line says that it was cast, or why not.
+ * "selfcast <spell ID>" (whisper): the bot casts a castable spell, on itself or on the ground at its feet, as a normal cast with every stock check. It breaks off its own cast for it, gets off its mount, stops for a spell with a cast time, leaves a druid or Ghost Wolf form the spell does not allow, and waits up to WAIT_MS for the global cooldown. Until the cast is over nothing the bot does by itself breaks it (BotOrderedCast.h); one that something else broke is tried again, up to three times in all, and a command of the master ends it. One line says that it was cast, or why not.
  */
 
 #include "Chat.h"
 #include "CommandScript.h"
 #include "DBCStores.h"
 #include "Log.h"
-#include "MotionMaster.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SpellHistory.h"
@@ -46,6 +45,8 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotAutoBehaviors.h"
+#include "BotController.h"
+#include "BotOrderedCast.h"
 #include "BotRiding.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuBotReport.h"
@@ -202,11 +203,14 @@ namespace
     struct Pending
     {
         uint32 spell = 0;
-        uint32 sinceMs = 0;
+        uint32 orderMs = 0;
+        uint32 sinceMs = 0; // this try began
+        uint8 tries = 0;    // casts that began
+        bool casting = false;
     };
 
     std::mutex pendingLock;
-    std::unordered_map<ObjectGuid, Pending> pendings; // casts that wait for the global cooldown
+    std::unordered_map<ObjectGuid, Pending> pendings; // by bot: ordered casts that are not over
 
     std::optional<Pending> GetPending(ObjectGuid guid)
     {
@@ -261,16 +265,59 @@ namespace
     void Fail(Player* bot, SpellInfo const* info, std::string const& why)
     {
         SetPending(bot->GetGUID(), std::nullopt);
+        TofuBots::OrderedCast::End(bot->GetGUID(), TofuBots::OrderedCast::Owner::SelfCast);
         TofuBotReport::Say(bot, "Could not cast " + ChatHelper::FormatSpell(info), why);
     }
 
+    // It tries again in a moment, and does nothing else until then.
+    void KeepTrying(Player* bot, Pending const& pending)
+    {
+        SetPending(bot->GetGUID(), pending);
+        TofuBots::OrderedCast::Wait(bot, TofuBots::OrderedCast::Owner::SelfCast, pending.spell);
+    }
+
+    // The spell is on its way: done, going on, or broken and to be tried again.
+    void WatchCast(Player* bot, Pending pending, SpellInfo const* info)
+    {
+        using namespace TofuBots::OrderedCast;
+        Progress const progress = Look(bot, Owner::SelfCast);
+        if (progress == Progress::Running)
+            return SetPending(bot->GetGUID(), pending);
+        if (progress == Progress::Broken)
+        {
+            if (pending.tries >= MAX_TRIES)
+                return Fail(bot, info, "the cast was broken " + std::to_string(MAX_TRIES) + " times");
+            pending.casting = false;
+            pending.sinceMs = getMSTime();
+            return KeepTrying(bot, pending);
+        }
+        End(bot->GetGUID(), Owner::SelfCast);
+        SetPending(bot->GetGUID(), std::nullopt);
+        if (progress == Progress::Done)
+            TofuBotReport::Say(bot, "Cast " + ChatHelper::FormatSpell(info));
+    }
+
+    // A command of the master ends an order given before it, the cast included.
+    bool CallOffSelfCast(Player* bot, uint32 beforeMs)
+    {
+        std::optional<Pending> const pending = GetPending(bot->GetGUID());
+        if (!pending || !TofuBots::OrderedCast::GivenBefore(pending->orderMs, beforeMs))
+            return false;
+        SetPending(bot->GetGUID(), std::nullopt);
+        TofuBots::OrderedCast::Break(bot, TofuBots::OrderedCast::Owner::SelfCast);
+        return true;
+    }
+
     // One try; keeps or drops the pending cast.
-    void Try(Player* bot, Pending const& pending)
+    void Try(Player* bot, PlayerbotAI* botAI, Pending const& pending)
     {
         SpellInfo const* info = sSpellMgr->GetSpellInfo(pending.spell);
+        if (info && pending.casting)
+            return WatchCast(bot, pending, info);
         if (!info || !bot->HasActiveSpell(pending.spell))
         {
             SetPending(bot->GetGUID(), std::nullopt);
+            TofuBots::OrderedCast::End(bot->GetGUID(), TofuBots::OrderedCast::Owner::SelfCast);
             TofuBotReport::Say(bot, "Does not know that spell");
             return;
         }
@@ -285,18 +332,15 @@ namespace
             return Fail(bot, info, "on cooldown for " + std::to_string(Seconds(bot->GetSpellHistory()->GetRemainingCooldown(info))) + " s");
         bool const late = getMSTimeDiff(pending.sinceMs, getMSTime()) >= WAIT_MS;
         if (!late && bot->GetSpellHistory()->HasGlobalCooldown(info))
-            return SetPending(bot->GetGUID(), pending);
+            return KeepTrying(bot, pending);
 
         bot->InterruptNonMeleeSpells(false);
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
         if (bot->IsMounted() && !info->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED))
             TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
-        if (bot->isMoving() && (info->CalcCastTime() > 0 || info->IsChanneled()))
-        {
-            bot->GetMotionMaster()->Clear();
-            bot->StopMoving();
-        }
+        if ((info->CalcCastTime() > 0 || info->IsChanneled()) && !bot->Unit::IsFalling() && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+            TofuBots::OrderedCast::Halt(bot, botAI);
 
         auto cast = [&]() -> SpellCastResult
         {
@@ -304,6 +348,8 @@ namespace
                 return bot->CastSpell(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), info->Id, false);
             return bot->CastSpell(bot, info, false);
         };
+        // Noted first: an instant spell is over when the call returns.
+        TofuBots::OrderedCast::Begin(bot, TofuBots::OrderedCast::Owner::SelfCast, info->Id);
         SpellCastResult result = cast();
         if (result == SPELL_FAILED_NOT_SHAPESHIFT && (bot->getClass() == CLASS_DRUID || bot->getClass() == CLASS_SHAMAN))
         {
@@ -312,12 +358,13 @@ namespace
         }
         if (result == SPELL_CAST_OK)
         {
-            SetPending(bot->GetGUID(), std::nullopt);
-            TofuBotReport::Say(bot, "Cast " + ChatHelper::FormatSpell(info));
-            return;
+            Pending cast = pending;
+            cast.casting = true;
+            ++cast.tries;
+            return WatchCast(bot, cast, info);
         }
         if (!late && (result == SPELL_FAILED_NOT_READY || result == SPELL_FAILED_SPELL_IN_PROGRESS || result == SPELL_FAILED_MOVING || result == SPELL_FAILED_NOT_STANDING || result == SPELL_FAILED_NOT_MOUNTED))
-            return SetPending(bot->GetGUID(), pending);
+            return KeepTrying(bot, pending);
         Fail(bot, info, WhyNot(result));
     }
 
@@ -330,12 +377,15 @@ namespace
         {
             if (!IsSpellbookBot(bot, botAI) || event.getOwner() != botAI->GetMaster())
                 return false;
+            if (!TofuBots::Controller::OrderStands(bot))
+                return true;
             std::string const param = event.getParam();
             Pending pending;
             if (std::from_chars(param.data(), param.data() + param.size(), pending.spell).ec != std::errc())
                 return false;
-            pending.sinceMs = getMSTime();
-            Try(bot, pending);
+            pending.orderMs = pending.sinceMs = getMSTime();
+            TofuBots::OrderedCast::CallOff(bot, pending.orderMs); // an older order
+            Try(bot, botAI, pending);
             return true;
         }
     };
@@ -358,7 +408,7 @@ namespace
             std::optional<Pending> const pending = GetPending(bot->GetGUID());
             if (!pending)
                 return false;
-            Try(bot, *pending);
+            Try(bot, botAI, *pending);
             return true;
         }
     };
@@ -469,6 +519,7 @@ public:
         if (!registered)
         {
             registered = true;
+            TofuBots::OrderedCast::RegisterCallOff(TofuBots::OrderedCast::Owner::SelfCast, CallOffSelfCast);
             RegisterIn<WarriorAiObjectContext>();
             RegisterIn<PaladinAiObjectContext>();
             RegisterIn<DruidAiObjectContext>();

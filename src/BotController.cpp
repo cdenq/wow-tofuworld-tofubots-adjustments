@@ -59,6 +59,7 @@
 #include "PriestAiObjectContext.h"
 #include "RogueAiObjectContext.h"
 #include "ShamanAiObjectContext.h"
+#include "UseItemAction.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
@@ -67,6 +68,7 @@
 #include "BotFight.h"
 #include "BotJobs.h"
 #include "BotLoot.h"
+#include "BotOrderedCast.h"
 #include "BotOrders.h"
 #include "BotQuestMobs.h"
 #include "BotRest.h"
@@ -168,6 +170,7 @@ namespace
         std::string text;
         ObjectGuid target; // what the master had targeted
         bool whisper = false;
+        uint32 ms = 0; // heard at
     };
 
     struct Inbox
@@ -205,6 +208,7 @@ namespace
         uint32 restMs = 0;                     // live: the last automatic rest began
         uint32 differsMs = 0;
         bool differsTold = false;
+        bool calledOff = false;                // the last command that decides about a quest item or spell on order was not that order itself
         bool paused = false;                   // in a battleground or arena
     };
 
@@ -538,8 +542,10 @@ namespace
 
     bool TaskHolds(Player* bot, Watch& watch, uint32 now)
     {
-        if (watch.state.task == Task::Moment || watch.state.task == Task::None)
+        if (watch.state.task == Task::None)
             return false;
+        if (watch.state.task == Task::Moment)
+            return TofuBots::OrderedCast::Holds(bot); // "selfcast" with a cast time
         if (Runs(bot, watch.state.task))
         {
             watch.taskSeen = true;
@@ -628,10 +634,10 @@ namespace
     // A task the model ended and the bot still runs, such as one it was told to leave by a movement command.
     void EndLeftovers(Player* bot, PlayerbotAI* botAI, Watch& watch, uint32 now)
     {
-        if (watch.state.behavior != Behavior::Default || getMSTimeDiff(watch.leftoverMs, now) < LEFTOVER_MS)
+        if ((watch.state.behavior != Behavior::Default && watch.state.behavior != Behavior::Specialized) || getMSTimeDiff(watch.leftoverMs, now) < LEFTOVER_MS)
             return;
         for (size_t i = 1; i < watch.leftover.size(); ++i)
-            if (watch.leftover[i] && taskHooks[i].stop)
+            if (watch.leftover[i] && taskHooks[i].stop && static_cast<Task>(i) != watch.state.task)
             {
                 taskHooks[i].stop(bot, botAI);
                 watch.leftover[i] = false;
@@ -698,15 +704,21 @@ namespace
         TofuBots::Rest::StartSilently(bot);
     }
 
+    // Low, and nothing keeps it from the automatic Rest Up. Until it has rested, no stance picks a target.
+    bool WantsRest(Player* bot, PlayerbotAI* botAI, State const& state)
+    {
+        if (state.stance == Stance::Passive || !TofuBots::Rest::Low(bot) || !TofuBots::Rest::MayRest(bot) || bot->duel)
+            return false;
+        if (TofuBots::Fight::Recalling(bot) || TofuBots::Tools::Working(bot) || TofuBots::Rest::FailedLately(bot) || !TofuBots::AutoBehaviors::RestsByItself(bot))
+            return false;
+        return state.anchor != Anchor::Follow || bot->IsWithinDistInMap(botAI->GetMaster(), STANCE_RANGE);
+    }
+
     // The automatic behavior Rest Up: the same order, given silently.
     void RestIfLow(Player* bot, PlayerbotAI* botAI, Watch& watch, uint32 now)
     {
         State& state = watch.state;
-        if (state.behavior != Behavior::Default || state.stance == Stance::Passive || !TofuBots::Rest::Low(bot) || !TofuBots::Rest::MayRest(bot) || bot->duel)
-            return;
-        if (TofuBots::Fight::Recalling(bot) || TofuBots::Tools::Working(bot) || TofuBots::Rest::FailedLately(bot) || !TofuBots::AutoBehaviors::RestsByItself(bot))
-            return;
-        if (state.anchor == Anchor::Follow && !bot->IsWithinDistInMap(botAI->GetMaster(), STANCE_RANGE))
+        if (state.behavior != Behavior::Default || !WantsRest(bot, botAI, state))
             return;
         if (watch.restMs && getMSTimeDiff(watch.restMs, now) < REST_AGAIN_MS)
             return;
@@ -761,6 +773,11 @@ namespace
         if (name == "loot" || name == "move to loot" || name == "open loot" || name == "add all loot" || name == "add gathering loot")
             return 0.0f;
         // In a vehicle the stock tactics decide, seats that do not let the bot itself fight included.
+        // A cast on order is finished first: no step, spell, item, or attack of the bot's own breaks it.
+        bool const typed = name == "use" || name == "open items" || name == "go"; // stock chat commands the table does not know
+        if (TofuBots::OrderedCast::Holds(bot) && !typed && name != TofuBots::OrderedCast::QUEST_JOB_ACTION && !TofuBots::Fight::IsCommand(action))
+            if (dynamic_cast<MovementAction*>(action) || dynamic_cast<CastSpellAction*>(action) || dynamic_cast<UseItemAction*>(action))
+                return 0.0f;
         if (bot->duel || bot->GetVehicle() || TofuBots::Orders::Attacking(bot) || TofuBots::Fight::IsCommand(action))
             return 1.0f;
         // The controller's own targets take the place of stock "grind" and "pvp".
@@ -872,6 +889,19 @@ namespace
         Say(bot, text);
     }
 
+    // Passive or Pacifist asked for by a bot that is on it already and fights on an attack order: Tick sees no new stance, so the fight is called off here.
+    void CallOffFight(Player* bot, Watch& watch, Stance asked, Facts const& facts, std::string const& detail)
+    {
+        State& state = watch.state;
+        if (asked > Stance::Pacifist || state.stance != asked || state.behavior != Behavior::Combat)
+            return;
+        Command command;
+        command.kind = Kind::SetStance;
+        command.stance = asked;
+        if (Obeyed const obeyed = Obey(state, command, facts); obeyed.change)
+            Changed(bot, watch, Task::None, *obeyed.change, detail);
+    }
+
     void Hear(Player* bot, PlayerbotAI* botAI, Watch& watch, HeardLine const& line, Facts const& facts, uint32 now)
     {
         std::string text = line.text;
@@ -899,12 +929,15 @@ namespace
                 bool const named = Tidy(text).rfind("set stance", 0) == 0;
                 if (watch.live && named)
                 {
+                    CallOffFight(bot, watch, *command->stance, facts, detail);
                     TofuBots::Controller::SetStance(bot, botAI, *command->stance);
                     TofuBotReport::Say(bot, Name(*command->stance));
                     return;
                 }
                 watch.logStance = named ? command->stance : std::nullopt;
                 watch.want = PressedStance(Tidy(text), watch.want);
+                if (watch.live)
+                    CallOffFight(bot, watch, watch.want, facts, detail);
                 command->stance.reset(); // Tick takes it from the bot's strategies, or from logStance: the buttons send two lines, and the bot acts on them a moment later
                 break;
             }
@@ -961,6 +994,17 @@ namespace
                 return;
             case Refusal::None:
                 break;
+        }
+        if (watch.live)
+        {
+            // An order given before this line, and never the one that this line gives.
+            if (command->kind == Kind::SetAnchor || command->kind == Kind::End || command->kind == Kind::Attack || command->kind == Kind::TaskOrder || command->kind == Kind::OneAction)
+            {
+                TofuBots::OrderedCast::CallOff(bot, line.ms);
+                watch.calledOff = command->kind != Kind::OneAction;
+            }
+            if (Tidy(text) == "reset" || Tidy(text) == "reset botai")
+                TofuBots::Controller::StopEverything(bot, botAI, line.ms);
         }
         if (!obeyed.change)
         {
@@ -1043,10 +1087,17 @@ namespace
         Say(bot, "DIFFERS: " + differs + " [" + SettingsText(watch.state) + "]");
     }
 
+    bool HasLines(Watch& watch)
+    {
+        std::lock_guard<std::mutex> guard(watch.inbox.lock);
+        return !watch.inbox.lines.empty();
+    }
+
     void Tick(Player* bot, PlayerbotAI* botAI, Watch& watch)
     {
         uint32 const now = getMSTime();
-        if (watch.checkMs && getMSTimeDiff(watch.checkMs, now) < CHECK_MS)
+        // A command is read at once, before the engine carries it out (this runs first in the bot's update): it may end a cast on order, and the gate would drop it.
+        if (watch.checkMs && getMSTimeDiff(watch.checkMs, now) < CHECK_MS && !HasLines(watch))
             return;
         watch.checkMs = now;
         if (bot->IsBeingTeleported() || !botAI->GetMaster()->IsInWorld())
@@ -1129,7 +1180,7 @@ namespace
             bool const away = TofuBots::Fight::Recalling(bot) || (state.anchor == Anchor::Follow && botAI->GetMaster()->IsInMap(bot) && !bot->IsWithinDistInMap(botAI->GetMaster(), FOLLOW_LEASH));
             if (away)
                 facts.provoked = facts.groupAttacked = false;
-            bool const picks = !away && PicksItself(state.stance) && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized;
+            bool const picks = !away && PicksItself(state.stance) && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized && !(watch.live && WantsRest(bot, botAI, state));
             if (!picks)
                 watch.hostileFound = watch.neutralFound = watch.questFound = false;
             else if (!watch.searchMs || getMSTimeDiff(watch.searchMs, now) >= SEARCH_MS)
@@ -1172,7 +1223,11 @@ namespace
             RestInTask(bot, watch, now);
             return;
         }
-        if (bot->duel)
+        // A meal of its own does not outlast its master's leaving: it follows him.
+        if (TofuBots::Rest::Silent(bot) && state.anchor == Anchor::Follow && !(botAI->GetMaster()->IsInMap(bot) && bot->IsWithinDistInMap(botAI->GetMaster(), STANCE_RANGE)))
+            TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Rest);
+        // A cast on order is finished first, then the bot fights, eats, or loots.
+        if (bot->duel || TofuBots::OrderedCast::Holds(bot))
             return;
         if (state.behavior == Behavior::Combat)
             Engage(bot, botAI, watch, facts, now);
@@ -1194,7 +1249,7 @@ namespace
             return;
         std::lock_guard<std::mutex> guard(watch->inbox.lock);
         if (watch->inbox.lines.size() < MAX_NOTES)
-            watch->inbox.lines.push_back({ text, master->GetTarget(), whisper });
+            watch->inbox.lines.push_back({ text, master->GetTarget(), whisper, getMSTime() });
     }
 }
 
@@ -1264,6 +1319,20 @@ bool TofuBots::Controller::StopOtherTasks(Player* bot, PlayerbotAI* botAI)
         TofuBotReport::Say(bot, "Stopped " + name);
     }
     return any;
+}
+
+void TofuBots::Controller::StopEverything(Player* bot, PlayerbotAI* botAI, uint32 beforeMs)
+{
+    TofuBots::OrderedCast::CallOff(bot, beforeMs);
+    TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Count);
+    StopOtherTasks(bot, botAI);
+    botAI->forceRebuff.End();
+}
+
+bool TofuBots::Controller::OrderStands(Player* bot)
+{
+    std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
+    return !watch || !watch->live || !watch->calledOff;
 }
 
 class TofuBotController_WorldScript : public WorldScript
