@@ -50,8 +50,24 @@ namespace
     std::string const STRATEGY_NAME = "tofu harvest";
     std::string const STRATEGY_ENTRY = "+" + STRATEGY_NAME;
 
-    std::string const CMD_HARVEST = "harvest";
-    std::string const ACT_HARVEST = "tofu harvest";
+    // One order for everything the bot has the skill for, and one for each kind (Chris, 2026-12-25).
+    struct Order
+    {
+        char const* command;
+        char const* action;
+        uint32 skill;        // 0: all three
+        char const* started; // "Picking herbs (4)."
+        char const* nothing;
+        char const* cannot;
+        char const* done;
+    };
+
+    constexpr Order ORDERS[] = {
+        { "harvest", "tofu harvest", 0, "Gathering", "Nothing to gather nearby", "", "Done gathering" },
+        { "harvest herbs", "tofu harvest herbs", SKILL_HERBALISM, "Picking herbs", "No herbs nearby that it can pick", "Has no Herbalism", "Done picking herbs" },
+        { "harvest ore", "tofu harvest ore", SKILL_MINING, "Mining", "No ore nearby that it can mine", "Has no Mining", "Done mining" },
+        { "harvest skins", "tofu harvest skins", SKILL_SKINNING, "Skinning", "Nothing nearby that it can skin", "Has no Skinning", "Done skinning" },
+    };
     std::string const JOB = "tofu harvest job";
 
     constexpr uint32 JOB_BASE_MS = 30 * IN_MILLISECONDS;
@@ -82,6 +98,7 @@ namespace
         uint32 timeoutMs = 0;
         uint32 idleSinceMs = 0;
         uint32 targets = 0;
+        std::size_t order = 0; // in ORDERS
     };
 
     std::mutex jobLock;
@@ -144,7 +161,7 @@ namespace
     class TofuHarvestAction : public Action
     {
     public:
-        TofuHarvestAction(PlayerbotAI* botAI) : Action(botAI, ACT_HARVEST) {}
+        TofuHarvestAction(PlayerbotAI* botAI, std::size_t order) : Action(botAI, ORDERS[order].action), _order(order) {}
 
         bool Execute(Event event) override
         {
@@ -157,6 +174,13 @@ namespace
                 return true;
             }
 
+            Order const& order = ORDERS[_order];
+            if (order.skill && !bot->HasSkill(order.skill))
+            {
+                TofuBotReport::Say(bot, order.cannot);
+                return true;
+            }
+
             LootObjectStack* available = AI_VALUE(LootObjectStack*, "available loot");
             uint32 targets = 0;
             auto consider = [&](ObjectGuid guid)
@@ -165,7 +189,7 @@ namespace
                 if (!object || bot->GetExactDist(object) > settings.range)
                     return;
                 LootObject loot(bot, guid);
-                if (loot.IsEmpty() || !IsGatheringSkill(loot.skillId) || !loot.IsLootPossible(bot))
+                if (loot.IsEmpty() || !IsGatheringSkill(loot.skillId) || (order.skill && loot.skillId != order.skill) || !loot.IsLootPossible(bot))
                     return;
                 available->Add(guid); // false when stock has it on its list already
                 ++targets;
@@ -177,7 +201,7 @@ namespace
 
             if (!targets)
             {
-                botAI->TellMaster("Nothing to gather nearby.");
+                TofuBotReport::Say(bot, order.nothing);
                 return true;
             }
             TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Harvest);
@@ -185,10 +209,14 @@ namespace
             job.startMs = getMSTime();
             job.timeoutMs = JOB_BASE_MS + targets * JOB_PER_TARGET_MS;
             job.targets = targets;
+            job.order = _order;
             SetJob(bot->GetGUID(), job);
-            TofuBotReport::Say(bot, "Gathering", std::to_string(targets) + (targets == 1 ? " node or corpse" : " nodes and corpses"));
+            TofuBotReport::Say(bot, order.started, std::to_string(targets));
             return true;
         }
+
+    private:
+        std::size_t _order;
     };
 
     // Runs the stock loot actions in their stock order until nothing is left to gather.
@@ -209,6 +237,7 @@ namespace
             }
 
             bool acted = false;
+            uint32 const skill = ORDERS[job.order].skill;
             LootObjectStack* available = AI_VALUE(LootObjectStack*, "available loot");
             if (bot->IsNonMeleeSpellCast(false) || bot->GetLootGUID() || available->IsLootPending())
                 acted = true; // gathering cast or loot window under way
@@ -230,7 +259,11 @@ namespace
                 if (!acted)
                     if (LootObject next = available->GetLoot(settings.range); !next.IsEmpty())
                     {
-                        context->GetValue<LootObject>("loot target")->Set(next);
+                        // An order for one kind leaves the rest of the stock list alone.
+                        if (skill && next.skillId != skill)
+                            available->Remove(next.guid);
+                        else
+                            context->GetValue<LootObject>("loot target")->Set(next);
                         acted = true;
                     }
             }
@@ -242,7 +275,7 @@ namespace
             else if (getMSTimeDiff(job.idleSinceMs, getMSTime()) > IDLE_END_MS)
             {
                 DropJob(bot->GetGUID());
-                botAI->TellMaster("Done gathering.");
+                TofuBotReport::Say(bot, ORDERS[job.order].done);
                 return true;
             }
             SetJob(bot->GetGUID(), job);
@@ -259,7 +292,8 @@ namespace
 
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
-            triggers.push_back(new TriggerNode(CMD_HARVEST, { NextAction(ACT_HARVEST, ACTION_PASSTHROUGH) }));
+            for (Order const& order : ORDERS)
+                triggers.push_back(new TriggerNode(order.command, { NextAction(order.action, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(JOB, { NextAction(JOB, ACTION_MOVE + 9.0f) }));
         }
     };
@@ -278,8 +312,18 @@ namespace
     public:
         TofuHarvestTriggerContext()
         {
-            creators[CMD_HARVEST] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_HARVEST); };
+            Add<0>();
+            Add<1>();
+            Add<2>();
+            Add<3>();
             creators[JOB] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuHarvestJobTrigger(botAI); };
+        }
+
+    private:
+        template <std::size_t I>
+        void Add()
+        {
+            creators[ORDERS[I].command] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, ORDERS[I].command); };
         }
     };
 
@@ -288,8 +332,18 @@ namespace
     public:
         TofuHarvestActionContext()
         {
-            creators[ACT_HARVEST] = [](PlayerbotAI* botAI) -> Action* { return new TofuHarvestAction(botAI); };
+            Add<0>();
+            Add<1>();
+            Add<2>();
+            Add<3>();
             creators[JOB] = [](PlayerbotAI* botAI) -> Action* { return new TofuHarvestJobAction(botAI); };
+        }
+
+    private:
+        template <std::size_t I>
+        void Add()
+        {
+            creators[ORDERS[I].action] = [](PlayerbotAI* botAI) -> Action* { return new TofuHarvestAction(botAI, I); };
         }
     };
 

@@ -265,7 +265,7 @@ Whisper or party chat `train <profession>` from the bot's master (own bots only)
 
 ### Harvest (`src/BotHarvest.cpp`, keys `TofuBotsAdjustments.Harvest.*`)
 
-Whisper or party chat `harvest` (TofuBot's Gather) from the bot's master (own bots only). The bot gathers every herb, ore node, and skinnable corpse within `Range` yards that it has the skill and the tool for (stock playerbots' loot rules), nearest first, with stock playerbots' loot actions, says `Gathering (<n> nodes and corpses).` or `Nothing to gather nearby.`, and `Done gathering.` at the end.
+Whisper or party chat `harvest`, `harvest herbs`, `harvest ore`, or `harvest skins` (TofuBot's Gather, Pick, Mine, and Skin) from the bot's master (own bots only). The bot gathers every herb, ore node, and skinnable corpse, or only the one kind, within `Range` yards that it has the skill and the tool for (stock playerbots' loot rules), nearest first, with stock playerbots' loot actions, says `Gathering (<n>).` or `Nothing to gather nearby.`, and `Done gathering.` at the end (`Mining (<n>).`, `No ore nearby that it can mine.`, and `Done mining.`, and so on).
 
 ### Skills (`src/BotSkills.cpp`, no keys)
 
