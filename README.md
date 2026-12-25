@@ -128,6 +128,12 @@ What a player's own bots do by themselves can be turned off per bot: the guild b
 - `Disenchanted (12).`, `Nothing to disenchant in guild bank tabs 1 and 2.`, `Left what is above its skill.`, `Has no Enchanting.`, `Stopped disenchanting (guild bank tabs 1 and 2 take nothing more: full, or its rank may not deposit there).` It is one of the jobs below; when it is ended early, what the bot still holds goes back. Every take from the bank counts toward the bot's daily withdrawals.
 - `src/BotSpots.h`, `src/BotSpots.cpp`: where the guild vaults and mailboxes stand.
 
+### Mail (`src/BotMail.cpp`, no keys)
+
+- `check mail`: works from anywhere and takes nothing. One report for all bots: `Mail to pick up: 5 letters: Cents (4), Sense (1).`, `Cash on delivery: 2 letters, 35g: Cents (1, 30g), Sense (1, 5g).`, `Nothing to pick up: Dietroll.` Letters with only text do not count.
+- `collect mail`: the bot walks to the nearest mailbox and takes every item and all gold, but never pays cash on delivery. `Collected mail (6 items, 12g).` What does not fit stays there.
+- Letters are kept. Only a mailbox with 100 letters or more, which takes no mail from players soon after, loses its oldest letters without item, gold, or cash on delivery until it is below 100.
+
 ### Invite lists (`src/BotInvite.cpp`, no keys)
 
 - The server side of TofuBot's Invite Altbots and Invite ClassBot windows: `.tofuinvite list | state | add <name> | remove <name> | class <a|h> <class ID> <t|h|m|r>`, sent by the addon and answered with hidden addon whispers (prefix `TofuInvite`).
@@ -501,6 +507,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotRevive.cpp`: `revive party`; `src/BotLoot.h`, `src/BotLoot.cpp`: Loot Nearby.
 - `src/BotAutoBehaviors.h`, `src/BotAutoBehaviors.cpp`: the automatic behaviors and `.tofuauto`; `src/BotErrands.cpp`: `sell and restock` and `deposit guild bank`.
 - `src/BotGuildWork.cpp`: work on what lies in the guild bank; `src/BotSpots.h`, `src/BotSpots.cpp`: guild vaults and mailboxes.
+- `src/BotMail.cpp`: `check mail` and `collect mail`.
 - `src/BotInventory.cpp`: `.tofubag` and the sell marks; `src/BotContainers.h`, `src/BotContainers.cpp`: opening containers and using items.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.

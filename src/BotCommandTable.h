@@ -79,6 +79,7 @@ namespace TofuBots::Model
         { "trainer learn", Rest::Any, Kind::TaskOrder, "Learn from Trainer", Task::Moment, "Learning from the trainer" },
         { "sell and restock", Rest::Nothing, Kind::TaskOrder, "Sell and Restock", Task::Errand, "Selling and restocking" },
         { "deposit guild bank", Rest::Nothing, Kind::TaskOrder, "Deposit to Guild Bank", Task::Errand, "Depositing at the guild bank" },
+        { "collect mail", Rest::Nothing, Kind::TaskOrder, "Collect Mail", Task::Mail, "Collecting mail" },
         { "add all loot", Rest::Nothing, Kind::TaskOrder, "Loot Nearby", Task::Looting, "Looting" },
 
         // Orders: preparing.
@@ -118,6 +119,7 @@ namespace TofuBots::Model
         { "vcast ?", Rest::Nothing, Kind::Control, "Repeat Vehicle Spells" },
         { "c", Rest::Any, Kind::Control, "Manage Inventory" },
         { "skills", Rest::Nothing, Kind::Control, "Check Skills" },
+        { "check mail", Rest::Nothing, Kind::Control, "Check Mailbox" },
         { "sync hearthstone", Rest::Nothing, Kind::Control, "Sync Hearthstone" },
         { "role", Rest::Nothing, Kind::Control, "Show Role" },
         { "role all", Rest::Nothing, Kind::Control, "Group Roles" },

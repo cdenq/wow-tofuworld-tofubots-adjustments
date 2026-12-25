@@ -47,6 +47,7 @@ void AddSC_tofubots_spellbook();
 void AddSC_tofubots_ordered_cast();
 void AddSC_tofubots_spots();
 void AddSC_tofubots_guild_work();
+void AddSC_tofubots_mail();
 void AddSC_tofubots_shadowmeld();
 
 void Addmod_tofubots_adjustmentsScripts()
@@ -96,5 +97,6 @@ void Addmod_tofubots_adjustmentsScripts()
     AddSC_tofubots_ordered_cast();
     AddSC_tofubots_spots();
     AddSC_tofubots_guild_work();
+    AddSC_tofubots_mail();
     AddSC_tofubots_shadowmeld();
 }

@@ -71,6 +71,7 @@ namespace TofuBots::Model
         Resting,    // eat, drink, and the automatic Rest Up
         Looting,    // add all loot, and the automatic Loot Nearby
         GuildWork,  // disenchant, prospect, mill, combine, pick locks, open containers
+        Mail,       // collect mail
         Moment,     // done in one go or too short to follow: leave vehicle, a vehicle spell, rebuff
         Count,
     };

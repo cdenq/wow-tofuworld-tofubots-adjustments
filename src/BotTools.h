@@ -27,6 +27,7 @@ namespace TofuBots::Tools
         Rest,   // Rest Up (BotRest.cpp), the same
         Loot,   // Loot Nearby (BotLoot.cpp), the same
         GuildWork, // disenchant, prospect, mill, combine, pick locks, open containers (BotGuildWork.cpp)
+        Mail,   // collect mail (BotMail.cpp), as an errand
         Count
     };
 
