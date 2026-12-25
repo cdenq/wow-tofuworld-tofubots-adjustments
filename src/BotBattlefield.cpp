@@ -6,11 +6,14 @@
  * Every CHECK_INTERVAL_MS, on the world thread (WorldScript::OnUpdate; BattlefieldMgr::Update runs on the same thread), while the Wintergrasp battle is on: each invited player that is a player's own bot (TofuBots::IsOwnBot) whose master is a client player already in the war gets Battlefield::PlayerAcceptInviteToWar, the same call the Accept button makes. The core's own checks stay: who is invited at all (level, free slots on the side, not on a flight path), and the invite's expiry. The bot then joins the first battlefield raid of its side with room (Battlefield::AddOrSetPlayerToCorrectBfGroup); its own party is kept as the original group, as for a player.
  *
  * Pull (PullBots): a player who joins from outside the zone (the Dalaran battlemaster queue) is teleported in by BattlefieldWG::OnPlayerJoinWar, but his bots are never invited, because the core invites only characters in the zone or in the queue. Once per join, the first check that finds a client player in the war set takes the own bots from his normal party (his original group while he is in the battlefield raid), invites each with Battlefield::InvitePlayerToWar, the call the Dalaran battlemaster gossip makes, and accepts at once with PlayerAcceptInviteToWar. OnPlayerJoinWar then teleports each bot to its side's start point (the fortress or the faction camp), where its master landed. Skipped, and not tried again until the master leaves and rejoins the war: bots dead, on a taxi, in an instance (dungeon, raid, battleground, arena), below Wintergrasp.PlayerMinLvl, already invited or in the war, or when their side is full.
+ *
+ * Join on request (TofuBattlefield::JoinWintergrasp, TofuBattlefieldJoin.h): the Journal's Join and Group Join. Both use the same invite and accept as the pull. A player who joined alone is remembered (soloJoins), so that PullBots leaves its bots where they are; the mark goes when it leaves the battle, the invite, or the queue. A bot that is in the zone by itself when the core invites it still follows its master in (AcceptBotInvites), because the core would teleport it out of the zone otherwise.
  */
 
 #include "Battlefield.h"
 #include "BattlefieldMgr.h"
 #include "Config.h"
+#include "Group.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -18,16 +21,21 @@
 #include "Playerbots.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
+#include "TofuBattlefieldJoin.h"
 #include "TofuBotsCommon.h"
 #include "World.h"
 #include "WorldConfig.h"
 
+#include <array>
+#include <iterator>
 #include <unordered_set>
 #include <vector>
 
 namespace
 {
     constexpr uint32 CHECK_INTERVAL_MS = 1000;
+    // The core opens the queue this long before a battle (BattlefieldWG::SetupBattlefield, StartGroupingTimer; npc_wg_queue has the same 15 minutes).
+    constexpr uint32 QUEUE_OPENS_MS = 15 * MINUTE * IN_MILLISECONDS;
 
     struct Settings
     {
@@ -40,6 +48,9 @@ namespace
 
     // Client players already handled by the pull since they joined the war. A player who leaves the war set is dropped, so a rejoin pulls again.
     std::unordered_set<ObjectGuid> pulledMasters;
+
+    // Players who asked to join without their bots (JoinWintergrasp), from the request until they leave the battle, the invite, or the queue.
+    std::unordered_set<ObjectGuid> soloJoins;
 
     void LoadSettings()
     {
@@ -200,11 +211,134 @@ namespace
         {
             // Bots in the war set are marked too, so they are never treated as a master later.
             pulledMasters.insert(guid);
+            if (soloJoins.find(guid) != soloJoins.end())
+                continue;
             Player* master = ObjectAccessor::FindConnectedPlayer(guid);
             if (!master || !master->IsInWorld() || !TofuBots::IsClientPlayer(master))
                 continue;
             PullBotsOf(bf, master);
         }
+    }
+
+    // Forgets who joined alone once they are in neither the battle, the invites, nor the queue.
+    void PruneSoloJoins(Battlefield* bf)
+    {
+        for (auto itr = soloJoins.begin(); itr != soloJoins.end();)
+        {
+            bool found = false;
+            for (uint8 team = 0; team < PVP_TEAMS_COUNT && !found; ++team)
+                found = bf->GetPlayersInWarSet(TeamId(team)).count(*itr) || bf->GetInvitedPlayersMap(TeamId(team)).count(*itr) || bf->GetPlayersQueueSet(TeamId(team)).count(*itr);
+            itr = found ? std::next(itr) : soloJoins.erase(itr);
+        }
+    }
+
+    // Why a player can't be taken to the battle now, as a word of JoinWintergrasp, or nullptr when it can.
+    char const* JoinRefusal(Player* player)
+    {
+        if (!player->IsInWorld() || player->IsBeingTeleported())
+            return "busy";
+        if (player->IsGameMaster())
+            return "gm";
+        if (player->GetLevel() < sWorld->getIntConfig(CONFIG_WINTERGRASP_PLR_MIN_LVL))
+            return "level";
+        if (!player->IsAlive())
+            return "dead";
+        if (player->IsInFlight())
+            return "flight";
+        if (player->GetMap()->Instanceable())
+            return "instance";
+        if (player->IsInCombat())
+            return "combat";
+        return nullptr;
+    }
+
+    uint32 RoomInWar(Battlefield* bf, TeamId team)
+    {
+        uint32 const taken = bf->GetPlayersInWarCount(team);
+        return taken < bf->GetMaxPlayersPerTeam() ? bf->GetMaxPlayersPerTeam() - taken : 0;
+    }
+}
+
+namespace TofuBattlefield
+{
+    char const* JoinWintergrasp(Player* player, bool withGroup)
+    {
+        Battlefield* bf = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
+        if (!player || !bf || !bf->IsEnabled())
+            return "off";
+        bool const war = bf->IsWarTime();
+        if (!war && bf->GetTimer() > QUEUE_OPENS_MS)
+            return "early";
+
+        ObjectGuid const guid = player->GetGUID();
+        TeamId const side = player->GetTeamId();
+        if (war ? bf->GetPlayersInWarSet(side).count(guid) : bf->GetPlayersQueueSet(side).count(guid))
+            return "already";
+        if (char const* refusal = JoinRefusal(player))
+            return refusal;
+
+        Group* group = player->GetGroup();
+        if (group && (group->isBGGroup() || group->isBFGroup()))
+            return "busy";
+
+        // The other real players of the group, and how many of the group each side must have room for. Members already in the battle or invited have their place.
+        std::vector<Player*> friends;
+        std::array<uint32, PVP_TEAMS_COUNT> coming{};
+        coming[side] = 1;
+        if (withGroup)
+        {
+            if (!group)
+                return "alone";
+            if (group->GetLeaderGUID() != guid)
+                return "leader";
+            for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            {
+                Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+                if (!member || member == player || InWarOrInvited(bf, member))
+                    continue;
+                ++coming[member->GetTeamId()];
+                if (TofuBots::IsClientPlayer(member) && !JoinRefusal(member))
+                    friends.push_back(member);
+            }
+        }
+        if (war)
+        {
+            // The presser's own open invite already holds its place.
+            if (InWarOrInvited(bf, player))
+                --coming[side];
+            for (uint8 team = 0; team < PVP_TEAMS_COUNT; ++team)
+                if (coming[team] > RoomInWar(bf, TeamId(team)))
+                    return "full";
+        }
+        else
+            for (uint8 team = 0; team < PVP_TEAMS_COUNT; ++team)
+                if (coming[team] + bf->GetPlayersQueueSet(TeamId(team)).size() > bf->GetMaxPlayersPerTeam())
+                    return "full";
+
+        if (withGroup)
+            soloJoins.erase(guid);
+        else
+            soloJoins.insert(guid);
+
+        if (war)
+        {
+            // The invite's pop-up closes again at once: the client hides it when it enters the battle.
+            bf->InvitePlayerToWar(player);
+            bf->PlayerAcceptInviteToWar(player);
+            if (!bf->GetPlayersInWarSet(player->GetTeamId()).count(guid))
+            {
+                soloJoins.erase(guid);
+                return "failed";
+            }
+            for (Player* member : friends)
+                bf->InvitePlayerToWar(member);
+            return "ok";
+        }
+
+        bf->PlayerAcceptInviteToQueue(player);
+        for (Player* member : friends)
+            bf->InvitePlayerToQueue(member);
+        return "queued";
     }
 }
 
@@ -229,10 +363,13 @@ public:
         if (timer < CHECK_INTERVAL_MS)
             return;
         timer = 0;
+
+        Battlefield* bf = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
+        if (bf && !soloJoins.empty())
+            PruneSoloJoins(bf);
         if (!settings.enable)
             return;
 
-        Battlefield* bf = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
         if (!bf || !bf->IsEnabled() || !bf->IsWarTime())
         {
             pulledMasters.clear();
