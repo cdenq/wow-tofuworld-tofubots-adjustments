@@ -63,6 +63,13 @@ namespace TofuBots::Model
         { "fish", Rest::Nothing, Kind::TaskOrder, "Fish", Task::Fishing, "Fishing" },
         { "fish train", Rest::Nothing, Kind::TaskOrder, "Train Fishing", Task::Fishing, "Training Fishing" },
         { "harvest", Rest::Nothing, Kind::TaskOrder, "Gather", Task::Gathering, "Gathering" },
+        { "disenchant", Rest::Nothing, Kind::TaskOrder, "Disenchant", Task::GuildWork, "Disenchanting" },
+        { "prospect", Rest::Nothing, Kind::TaskOrder, "Prospect", Task::GuildWork, "Prospecting" },
+        { "mill", Rest::Nothing, Kind::TaskOrder, "Mill", Task::GuildWork, "Milling" },
+        { "combine leather", Rest::Nothing, Kind::TaskOrder, "Combine Leather", Task::GuildWork, "Combining leather" },
+        { "combine motes", Rest::Nothing, Kind::TaskOrder, "Combine Motes", Task::GuildWork, "Combining motes" },
+        { "pick locks", Rest::Nothing, Kind::TaskOrder, "Pick Locks", Task::GuildWork, "Picking locks" },
+        { "open containers", Rest::Nothing, Kind::TaskOrder, "Open Containers", Task::GuildWork, "Opening containers" },
         { "buy tools", Rest::Nothing, Kind::TaskOrder, "Purchase Gathering Tools", Task::Tools, "Getting tools" },
         { "train riding", Rest::Nothing, Kind::TaskOrder, "Train Riding", Task::RideShop, "Training riding" },
         { "buy mount", Rest::Nothing, Kind::TaskOrder, "Buy Mount", Task::RideShop, "Buying a mount" },
@@ -125,7 +132,6 @@ namespace TofuBots::Model
         { "cooldowns", Rest::Nothing, Kind::Control, "Check Cooldowns" },
         { "craftlist", Rest::Nothing, Kind::Control, "Craft (window)" },
         { "enchantlist", Rest::Nothing, Kind::Control, "Enchant (window)" },
-        { "process", Rest::Nothing, Kind::Control, "Group Process (window)" },
     };
 
     // Lower case, no spaces at the ends.

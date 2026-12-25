@@ -14,6 +14,32 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+namespace
+{
+    void TakeItems(Player* bot, Loot* loot)
+    {
+        uint32 slots = uint32(loot->items.size());
+        QuestItemMap const& questItems = loot->GetPlayerQuestItems();
+        auto questItr = questItems.find(bot->GetGUID());
+        if (questItr != questItems.end())
+            slots += uint32(questItr->second->size());
+        for (uint32 slot = 0; slot < slots && slot <= 0xFF; ++slot)
+        {
+            QuestItem* questItem = nullptr;
+            QuestItem* ffaItem = nullptr;
+            QuestItem* condItem = nullptr;
+            LootItem* lootItem = loot->LootItemInSlot(slot, bot, &questItem, &ffaItem, &condItem);
+            if (!lootItem)
+                continue;
+            bool const looted = questItem ? questItem->is_looted : (ffaItem ? ffaItem->is_looted : (condItem ? condItem->is_looted : lootItem->is_looted));
+            if (looted || !lootItem->AllowedForPlayer(bot, loot->sourceWorldObjectGUID))
+                continue;
+            InventoryResult msg = EQUIP_ERR_OK;
+            bot->StoreLootItem(uint8(slot), loot, msg);
+        }
+    }
+}
+
 namespace TofuBots::Containers
 {
     bool CanOpen(Item* item)
@@ -56,25 +82,7 @@ namespace TofuBots::Containers
         if (Item* open = bot->GetItemByGuid(itemGuid))
         {
             Loot* loot = &open->loot;
-            uint32 slots = uint32(loot->items.size());
-            QuestItemMap const& questItems = loot->GetPlayerQuestItems();
-            auto questItr = questItems.find(bot->GetGUID());
-            if (questItr != questItems.end())
-                slots += uint32(questItr->second->size());
-            for (uint32 slot = 0; slot < slots && slot <= 0xFF; ++slot)
-            {
-                QuestItem* questItem = nullptr;
-                QuestItem* ffaItem = nullptr;
-                QuestItem* condItem = nullptr;
-                LootItem* lootItem = loot->LootItemInSlot(slot, bot, &questItem, &ffaItem, &condItem);
-                if (!lootItem)
-                    continue;
-                bool const looted = questItem ? questItem->is_looted : (ffaItem ? ffaItem->is_looted : (condItem ? condItem->is_looted : lootItem->is_looted));
-                if (looted || !lootItem->AllowedForPlayer(bot, loot->sourceWorldObjectGUID))
-                    continue;
-                InventoryResult msg = EQUIP_ERR_OK;
-                bot->StoreLootItem(uint8(slot), loot, msg);
-            }
+            TakeItems(bot, loot);
             if (loot->gold > 0)
             {
                 bot->ModifyMoney(loot->gold);
@@ -94,6 +102,17 @@ namespace TofuBots::Containers
         }
         bot->GetSession()->DoLootRelease(itemGuid);
         return true;
+    }
+
+    void TakeOpenLoot(Player* bot)
+    {
+        ObjectGuid const lootGuid = bot->GetLootGUID();
+        if (lootGuid.IsEmpty())
+            return;
+        if (lootGuid.IsItem())
+            if (Item* item = bot->GetItemByGuid(lootGuid))
+                TakeItems(bot, &item->loot);
+        bot->GetSession()->DoLootRelease(lootGuid);
     }
 
     bool Use(Player* bot, Item* item)

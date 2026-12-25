@@ -61,6 +61,7 @@
 
 #include "BotToggles.h"
 #include "BotTools.h"
+#include "BotContainers.h"
 #include "BotRiding.h"
 #include "MoveSpline.h"
 #include "TofuBotReport.h"
@@ -2128,39 +2129,6 @@ namespace
                 bot->StopMoving();
         }
 
-        // A loot window left open on an item in its bags (prospecting, milling, disenchanting put their results there): take everything it may, then release it, as fish train opens junk boxes. Stock "store loot" skips items its loot strategy does not want, and an open window blocks the next cast.
-        void TakeOpenLoot()
-        {
-            ObjectGuid const lootGuid = bot->GetLootGUID();
-            if (lootGuid.IsEmpty())
-                return;
-            if (lootGuid.IsItem())
-                if (Item* item = bot->GetItemByGuid(lootGuid))
-                {
-                    Loot* loot = &item->loot;
-                    uint32 slots = uint32(loot->items.size());
-                    QuestItemMap const& questItems = loot->GetPlayerQuestItems();
-                    auto questItr = questItems.find(bot->GetGUID());
-                    if (questItr != questItems.end())
-                        slots += uint32(questItr->second->size());
-                    for (uint32 slot = 0; slot < slots && slot <= 0xFF; ++slot)
-                    {
-                        QuestItem* questItem = nullptr;
-                        QuestItem* ffaItem = nullptr;
-                        QuestItem* condItem = nullptr;
-                        LootItem* lootItem = loot->LootItemInSlot(slot, bot, &questItem, &ffaItem, &condItem);
-                        if (!lootItem)
-                            continue;
-                        bool const looted = questItem ? questItem->is_looted : (ffaItem ? ffaItem->is_looted : (condItem ? condItem->is_looted : lootItem->is_looted));
-                        if (looted || !lootItem->AllowedForPlayer(bot, loot->sourceWorldObjectGUID))
-                            continue;
-                        InventoryResult msg = EQUIP_ERR_OK;
-                        bot->StoreLootItem(uint8(slot), loot, msg);
-                    }
-                }
-            bot->GetSession()->DoLootRelease(lootGuid);
-        }
-
         bool HasThingsToGive(TrainJob const& job) const
         {
             return !job.withdrawn.empty() || !job.crafted.empty() || job.goldWithdrawn;
@@ -2501,7 +2469,7 @@ namespace
                 }
                 case StepKind::Process:
                 {
-                    TakeOpenLoot();
+                    TofuBots::Containers::TakeOpenLoot(bot);
                     if (job.stepCasts >= step.times)
                         return Next(job);
                     if (getMSTimeDiff(job.lastCastEndMs, getMSTime()) < IDLE_CAST_MS + job.castFails * CAST_RETRY_MS)
@@ -2565,7 +2533,7 @@ namespace
                 if (!WalkTo(station->x, station->y, station->z, ARRIVE_DISTANCE))
                     return true;
             }
-            TakeOpenLoot();
+            TofuBots::Containers::TakeOpenLoot(bot);
             if (getMSTimeDiff(job.lastCastEndMs, getMSTime()) < IDLE_CAST_MS + job.castFails * CAST_RETRY_MS)
                 return true;
             ReadyToCast();

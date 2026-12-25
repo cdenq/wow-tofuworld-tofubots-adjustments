@@ -115,6 +115,13 @@ What a player's own bots do by themselves can be turned off per bot: the guild b
 - `deposit guild bank`: the bot walks to the nearest guild vault and deposits its items and gold. `Deposited in the guild bank (12 items and 30g).`
 - What is sold, bought, and deposited follows mod-autonomous-altbots' rules. Both are profession-style jobs (Profession tools and jobs, below) and search within `Tools.SearchRange` yards on the bot's map.
 
+### Guild bank work (`src/BotGuildWork.cpp`, no keys)
+
+- One order each, for one bot or all of them: `disenchant` (green, blue, and epic weapons and armor), `prospect` and `mill` (in fives), `combine leather` (leather scraps into whole leather, never into heavier leather), `combine motes` (motes, crystallized elements, lesser essences, and small dream shards), `pick locks`, and `open containers` (clams, crates, and unlocked boxes; never the Landro and Coinwhistle boxes).
+- The bot walks to the nearest guild vault, takes a share out of the tabs in `Professions.GuildBankTabs`, works on it, puts the results back, and repeats until nothing is left that its skill allows. A share is what falls to each bot doing the same work, ten casts at most; gear, lockboxes, and containers go one at a time, and two bots never take the same item. Loot that binds on pickup stays with the bot.
+- `Disenchanted (12).`, `Nothing to disenchant in guild bank tabs 1 and 2.`, `Left what is above its skill.`, `Has no Enchanting.`, `Stopped disenchanting (guild bank tabs 1 and 2 take nothing more: full, or its rank may not deposit there).` It is one of the jobs below; when it is ended early, what the bot still holds goes back. Every take from the bank counts toward the bot's daily withdrawals.
+- `src/BotSpots.h`, `src/BotSpots.cpp`: where the guild vaults and mailboxes stand.
+
 ### Invite lists (`src/BotInvite.cpp`, no keys)
 
 - The server side of TofuBot's Invite Altbots and Invite ClassBot windows: `.tofuinvite list | state | add <name> | remove <name> | class <a|h> <class ID> <t|h|m|r>`, sent by the addon and answered with hidden addon whispers (prefix `TofuInvite`).
@@ -485,6 +492,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotOrders.h`, `src/BotOrders.cpp`: attack, summon, release, and `reclaim`.
 - `src/BotRevive.cpp`: `revive party`; `src/BotLoot.h`, `src/BotLoot.cpp`: Loot Nearby.
 - `src/BotAutoBehaviors.h`, `src/BotAutoBehaviors.cpp`: the automatic behaviors and `.tofuauto`; `src/BotErrands.cpp`: `sell and restock` and `deposit guild bank`.
+- `src/BotGuildWork.cpp`: work on what lies in the guild bank; `src/BotSpots.h`, `src/BotSpots.cpp`: guild vaults and mailboxes.
 - `src/BotInventory.cpp`: `.tofubag` and the sell marks; `src/BotContainers.h`, `src/BotContainers.cpp`: opening containers and using items.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.

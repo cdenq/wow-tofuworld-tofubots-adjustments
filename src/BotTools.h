@@ -26,6 +26,7 @@ namespace TofuBots::Tools
         Errand, // sell and restock, deposit guild bank (BotErrands.cpp), the same
         Rest,   // Rest Up (BotRest.cpp), the same
         Loot,   // Loot Nearby (BotLoot.cpp), the same
+        GuildWork, // disenchant, prospect, mill, combine, pick locks, open containers (BotGuildWork.cpp)
         Count
     };
 
