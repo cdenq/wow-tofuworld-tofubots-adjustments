@@ -5,7 +5,7 @@
  *  - Attack ("attack", "pull", "pull rti", and "do attack rti target", each also with an "@role" prefix; stock actions, replaced by ones that note the order when the master gave it; raid strategies start some of them too, which is no order and does nothing on Pacifist and Passive): on Pacifist and Passive the stance rests while the order runs, so the bot fights, heals, and cures as its class does (Attacking() is what BotPassive.cpp asks), and it goes back to the stance silently. The order ends when the target is dead or gone, when the bot is more than ATTACK_LEASH yards from its master or on another map, when the bot dies, and on the master's Follow, Pacifist, or Passive command. If the bot loses the target before that (out of sight, after a summon), it attacks it again every ORDER_CHECK_MS.
  *  - Summon ("summon", stock action replaced): always teleports the bot to its master, in combat too (the bot stays in combat and goes on fighting), and dead or as a ghost without reviving it. What it was doing goes on where it lands: a fight, a job, an errand, a corpse run; on Stay and Guard the new place is its spot (Chris, 2026-12-24). A bot that steers a vehicle brings it along, unless a player sits in it, it is a player's mount, it is rooted, or he is on another map: then the bot leaves it. A bot in a seat that does not steer (a passenger, a gunner on a scripted flight, a fixed turret) is not touched and says so. It never repairs (Chris, 2026-12-23): "sell and restock" does. Only an entry the core refuses (another copy of the instance included), a battleground the bot is not in, or a master on a flight path stops it, and the bot says why. (The core itself revives a ghost that is teleported into the instance its corpse lies in, as it does at the portal.)
  *  - Ghosts: a dead own bot does nothing by itself: no release, no run to its corpse, no revival there, no graveyard teleport (stock "auto release", "find corpse", "revive from corpse", and "repop" are off; in a battleground all stock). Resurrections cast on it, a soulstone, and Reincarnation still work. It releases on "release" and when its master releases. As a ghost it follows its master when its movement mode is Follow (playerbots fork: FollowAction::CanDeadFollow). "release" on a living bot does nothing (stock switched it to stay).
- *  - "reclaim" (TofuBot's Revive at Body): a dead bot releases if it has not, runs to its corpse, and revives there with the core's own reclaim check, as a player clicking the button would. It runs on every movement mode, since there is no other way to the corpse. When the core still makes it wait it says how long. A bot that has not moved on for STUCK_MS gives up. One report per command: "Revived at their bodies: x/y bots: a, b." and one line per reason. A movement command (IsMoveCommand) ends the run.
+ *  - "reclaim" (TofuBot's Revive at Corpse): one look, as a player clicking the button would, with the core's own reclaim check: a ghost at its body revives when its timer is done, else it says how long the timer still runs and the order is over; nothing revives it later (Chris, 2026-12-25). A ghost farther away runs to its body first, on every movement mode, but only while its master is alive; with a dead master it goes on following him. It never releases: that is "release". A ghost that has not moved on for STUCK_MS gives up. One report per command: "Revived at their bodies: x/y bots: a, b." and one line per reason; when no dead bot has released: "Nobody can revive at a corpse yet, press Release Spirit first: a, b." A movement command (IsMoveCommand) ends the run.
  * The actions and the strategy "dead" are added to the ten class registries on the first world tick, which replaces the stock creators. Random bots and selfbots keep stock.
  */
 
@@ -72,6 +72,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace
@@ -84,11 +85,11 @@ namespace
     std::string const A_ATTACK_AGAIN = "tofu order attack";
     std::string const RECLAIM_JOB = "tofu reclaim job"; // trigger and action
     std::string const CMD_RECLAIM = "reclaim";
+    std::string const NOT_RELEASED = "Spirit not released"; // a result of "reclaim"
 
     constexpr float ATTACK_LEASH = 100.0f;           // yards from the master (Chris, 2026-12-22)
     constexpr uint32 ORDER_CHECK_MS = 500;
     constexpr uint32 TARGET_GONE_MS = 3 * IN_MILLISECONDS;
-    constexpr float RECLAIM_DISTANCE = CORPSE_RECLAIM_RADIUS - 5.0f;
     constexpr float PROGRESS_YARDS = 3.0f;
     constexpr uint32 STUCK_MS = 20 * IN_MILLISECONDS;
     constexpr uint32 RECLAIM_LIMIT_MS = 10 * MINUTE * IN_MILLISECONDS;
@@ -506,11 +507,12 @@ namespace
         std::string name;
         State state = State::Pending;
         std::string result;
+        std::string detail;
         // the run, touched on the bot's own thread only (under the lock)
         uint32 startMs = 0;
         uint32 progressMs = 0;
         Position lastPosition;
-        bool waitTold = false;
+        bool running = false; // has set out for its body
     };
 
     struct Round
@@ -538,13 +540,21 @@ namespace
         return FindRun(bot) != nullptr;
     }
 
-    void EndRun(ObjectGuid bot, State state, std::string const& result = "")
+    bool HasStartedRunning(ObjectGuid bot)
+    {
+        std::lock_guard<std::mutex> guard(reclaimLock);
+        Entry const* entry = FindRun(bot);
+        return entry && entry->running;
+    }
+
+    void EndRun(ObjectGuid bot, State state, std::string const& result = "", std::string const& detail = "")
     {
         std::lock_guard<std::mutex> guard(reclaimLock);
         if (Entry* entry = FindRun(bot))
         {
             entry->state = state;
             entry->result = result;
+            entry->detail = detail;
         }
     }
 
@@ -610,9 +620,18 @@ namespace
             Player* master = ObjectAccessor::FindPlayer(masterGuid);
             if (!master)
                 continue;
+            if (!round.entries.empty() && std::all_of(round.entries.begin(), round.entries.end(), [](Entry const& entry) { return entry.result == NOT_RELEASED; }))
+            {
+                std::vector<std::pair<std::string, std::string>> names;
+                for (Entry const& entry : round.entries)
+                    names.emplace_back(entry.name, "");
+                for (std::string const& line : TofuBotReport::ResultLines("Nobody can revive at a corpse yet, press Release Spirit first", names, 0))
+                    TofuBots::Channel::MasterLine(master, line);
+                continue;
+            }
             std::vector<TofuBotReport::BotResult> results;
             for (Entry const& entry : round.entries)
-                results.push_back({ entry.name, entry.result, "", true });
+                results.push_back({ entry.name, entry.result, entry.detail, true });
             for (std::string const& line : TofuBotReport::Format("Revived", "at their bodies", results))
                 TofuBots::Channel::MasterLine(master, line);
         }
@@ -631,7 +650,7 @@ namespace
     public:
         TofuReclaimJobAction(PlayerbotAI* botAI) : MovementAction(botAI, RECLAIM_JOB) {}
 
-        // True while the run goes on, so follow (below it) cannot call the bot back between two steps.
+        // True while the ghost runs to its body, so follow (below it) cannot call the bot back between two steps. At the body it looks once: it revives or says why not, and the order is over either way (Chris, 2026-12-25).
         bool Execute(Event /*event*/) override
         {
             ObjectGuid const guid = bot->GetGUID();
@@ -640,13 +659,12 @@ namespace
                 EndRun(guid, State::Failed, "No longer yours");
                 return false;
             }
+            if (bot->IsBeingTeleported())
+                return true; // on its way to the graveyard, or summoned
             if (!bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
             {
-                bot->DurabilityRepairAll(false, 1.0f, false); // as the stock release does
-                WorldPacket release(CMSG_REPOP_REQUEST);
-                release << uint8(0);
-                bot->GetSession()->HandleRepopRequestOpcode(release);
-                return true;
+                EndRun(guid, State::Failed, NOT_RELEASED);
+                return false;
             }
             Corpse* corpse = bot->GetCorpse();
             if (!corpse)
@@ -655,28 +673,20 @@ namespace
                 EndRun(guid, State::Failed, elsewhere ? "Body is on another map, summon it there first" : "No body to return to");
                 return false;
             }
-            float const distance = bot->GetExactDist(corpse);
-            uint32 const now = getMSTime();
-            if (distance <= RECLAIM_DISTANCE)
+            // The core's own test (WorldSession::HandleReclaimCorpseOpcode).
+            if (corpse->IsInMap(bot) && corpse->IsWithinDist(bot, CORPSE_RECLAIM_RADIUS, true))
             {
-                bot->GetMotionMaster()->Clear();
-                bot->StopMoving();
+                if (HasStartedRunning(guid))
+                {
+                    bot->GetMotionMaster()->Clear();
+                    bot->StopMoving();
+                }
                 time_t const allowed = time_t(corpse->GetGhostTime() + bot->GetCorpseReclaimDelay(corpse->GetType() == CORPSE_RESURRECTABLE_PVP));
                 time_t const today = GameTime::GetGameTime().count();
                 if (allowed > today)
                 {
-                    bool tell = false;
-                    {
-                        std::lock_guard<std::mutex> guard(reclaimLock);
-                        if (Entry* entry = FindRun(guid))
-                        {
-                            tell = !entry->waitTold;
-                            entry->waitTold = true;
-                        }
-                    }
-                    if (tell)
-                        TofuBotReport::Say(bot, "At its body, must wait to revive", std::to_string(allowed - today) + " s");
-                    return true;
+                    EndRun(guid, State::Failed, "Timer not done", std::to_string(allowed - today) + " s");
+                    return false;
                 }
                 WorldPacket reclaim(CMSG_RECLAIM_CORPSE);
                 reclaim << guid;
@@ -688,14 +698,23 @@ namespace
                 return true;
             }
 
+            // A ghost runs to its body only while its master lives; with a dead master it stays with him (Chris, 2026-12-25).
+            if (!botAI->GetMaster()->IsAlive())
+            {
+                EndRun(guid, State::Failed, "Too far from its body", std::to_string(static_cast<uint32>(bot->GetExactDist(corpse))) + " yd");
+                return false;
+            }
+
+            uint32 const now = getMSTime();
             bool stuck = false;
             {
                 std::lock_guard<std::mutex> guard(reclaimLock);
                 Entry* entry = FindRun(guid);
                 if (!entry)
                     return false;
-                if (bot->GetExactDist(&entry->lastPosition) > PROGRESS_YARDS)
+                if (!entry->running || bot->GetExactDist(&entry->lastPosition) > PROGRESS_YARDS)
                 {
+                    entry->running = true;
                     entry->lastPosition = bot->GetPosition();
                     entry->progressMs = now;
                 }
