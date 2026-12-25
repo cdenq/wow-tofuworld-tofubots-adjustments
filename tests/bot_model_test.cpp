@@ -228,6 +228,27 @@ namespace
             Expect(change && change->endedTask == "Rounding up" && change->interrupted && state.task != Task::RoundUp, std::string(line) + " ends a round-up");
         }
 
+        // A run for a flag: no attack ends it, Follow, an attack order, and death do.
+        Facts flag;
+        flag.taskRunning = flag.taskInFight = flag.provoked = flag.groupAttacked = true;
+        for (Behavior const from : { Behavior::Default, Behavior::Combat })
+        {
+            state = In(from, Stance::Defensive);
+            Expect(Obey(state, Line("add all loot"), flag).change.has_value() && state.task == Task::Looting && !Look(state, flag), "a run for a flag goes on under attack");
+        }
+        for (char const* line : { "follow", "attack", "stop" })
+        {
+            state = In(Behavior::Default, Stance::Defensive);
+            Obey(state, Line("add all loot"), flag);
+            change = Obey(state, Line(line), flag).change;
+            Expect(change && change->interrupted && state.task != Task::Looting, std::string(line) + " ends a run for a flag");
+        }
+        flag.taskInFight = false;
+        state = In(Behavior::Default, Stance::Defensive);
+        Obey(state, Line("add all loot"), flag);
+        change = Look(state, flag);
+        Expect(change && change->to == Behavior::Combat && change->endedTask == "Looting", "an attack ends ordinary looting");
+
         // One bot is picked: the others go on.
         state = In(Behavior::Specialized, Stance::Defensive);
         Expect(!Obey(state, Line("mark"), fishing).change && state.behavior == Behavior::Specialized, "mark disturbs nobody");

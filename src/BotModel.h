@@ -89,6 +89,7 @@ namespace TofuBots::Model
         bool questInRange = false;    // only looked up on Driven
         bool orderTargetUp = false;   // the target of the attack order can still be fought
         bool taskRunning = false;     // the current task holds the bot, or has not had time to begin
+        bool taskInFight = false;     // it goes on although the bot is attacked: a run for a battleground flag
     };
 
     struct State
@@ -201,7 +202,7 @@ namespace TofuBots::Model
                 return answer ? std::nullopt : std::optional<Change>(MoveTo(state, Behavior::Default, Cause::FightOver, false));
             case Behavior::Specialized:
                 // Only an attack ends a task; a mob that is merely there does not.
-                if (answer && (*answer == Cause::Attacked || *answer == Cause::GroupAttacked) && !FightsItself(state.task))
+                if (answer && (*answer == Cause::Attacked || *answer == Cause::GroupAttacked) && !FightsItself(state.task) && !facts.taskInFight)
                     return MoveTo(state, Behavior::Combat, *answer, true);
                 return facts.taskRunning ? std::nullopt : std::optional<Change>(MoveTo(state, Behavior::Default, Cause::TaskEnded, false));
             case Behavior::Default:

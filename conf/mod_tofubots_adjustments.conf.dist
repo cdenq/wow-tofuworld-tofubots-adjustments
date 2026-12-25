@@ -709,7 +709,7 @@ TofuBotsAdjustments.Flights.Log = 0
 ################################################################################
 # Bot controller
 #
-# One behavior model for a player's own bots: a bot is in Default, Specialized (one task), Combat, or Dead, and its stance and its master's commands decide what changes that. At 2 the bots follow it: nothing starts a fight that the stance does not allow, a fight ends a task, and a bot eats and drinks only on the Rest Up order or its automatic switch. Random bots and selfbots are never watched, and it rests in battlegrounds and arenas. In the log only, "set stance <passive|pacifist|reactive|defensive|aggressive|furious>" tries a stance.
+# One behavior model for a player's own bots: a bot is in Default, Specialized (one task), Combat, or Dead, and its stance and its master's commands decide what changes that. At 2 the bots follow it: nothing starts a fight that the stance does not allow, a fight ends a task, and a bot eats and drinks only on the Rest Up order or its automatic switch. Random bots and selfbots are never watched, and it rests in battlegrounds and arenas (Warsong Gulch: the last key below). In the log only, "set stance <passive|pacifist|reactive|defensive|aggressive|furious>" tries a stance.
 ################################################################################
 
 #
@@ -724,6 +724,14 @@ TofuBotsAdjustments.Flights.Log = 0
 TofuBotsAdjustments.Controller.AltBots = 0
 TofuBotsAdjustments.Controller.ClassBots = 0
 TofuBotsAdjustments.Controller.AutonomousAlts = 0
+
+#
+#    TofuBotsAdjustments.Controller.WarsongGulch
+#        Description: The controller goes on in Warsong Gulch, for bots whose player is in the same match: they start on Follow and obey stances, movement, and orders, leave the flags alone, and Loot Nearby sends them for a flag within 40 yards. Read again on .reload config.
+#        Default:     0 - (Off, they use the playerbots tactics for the flags)
+#                     1 - (On)
+
+TofuBotsAdjustments.Controller.WarsongGulch = 0
 
 
 ################################################################################

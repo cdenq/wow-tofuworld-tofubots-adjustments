@@ -17,6 +17,12 @@ namespace TofuBots::Loot
     // The task was begun by the automatic behavior, so nothing is said about it. Any thread.
     bool Silent(Player* bot);
 
+    // On its way to a battleground flag by order: no fight ends that. Any thread.
+    bool RunsForFlag(Player* bot);
+
+    // A Loot Nearby order given now would send the bot to a flag. Bot's thread.
+    bool FlagNear(Player* bot, PlayerbotAI* botAI);
+
     // Begins the task without a word when a corpse or a quest object it needs is near. False when there is nothing. Looks at most every LOOK_MS. Bot's thread.
     bool StartSilently(Player* bot, PlayerbotAI* botAI);
 

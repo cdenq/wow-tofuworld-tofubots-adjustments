@@ -17,6 +17,9 @@ namespace TofuBots::Orders
 
     // The bot is on the master's attack command: its Pacifist or Passive stance rests until the target is dead, the master is too far away, or he calls it off. Any thread.
     bool Attacking(Player* bot);
+
+    // Ends that order; the bot lets go of the target on its next update. Any thread.
+    void CallOffAttack(Player* bot);
 }
 
 #endif

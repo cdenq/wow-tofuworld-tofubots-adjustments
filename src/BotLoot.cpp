@@ -7,11 +7,15 @@
  *
  * Two bots never go for the same thing: a target is claimed for CLAIM_MS. A target a bot is done with is left alone for a while by its automatic looting, so what it may not take does not draw it back.
  *
+ * Flags (Chris, 2026-12-25): in Warsong Gulch, for bots the controller runs there, an order goes for a flag first: the enemy's in its base or on the ground, or ours on the ground. Every bot that heard the order runs for it at once, without claims, also in a fight, and the first to click it has it. By itself a bot never touches a flag. With it, it scores within 25 yards of its own flag (the playerbots fork's "check flag", let through by the controller).
+ *
  * It is one of the jobs in BotTools.h: Follow, Stay, Guard, Stop, or another job ends it. On Stay it takes only what is in reach, on Guard only what is within the leash of its spot.
  */
 
 #include "BotLoot.h"
 
+#include "Battleground.h"
+#include "BattlegroundWS.h"
 #include "DBCStores.h"
 #include "GameObject.h"
 #include "Log.h"
@@ -46,6 +50,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotController.h"
+#include "BotOrders.h"
 #include "BotRiding.h"
 #include "BotStances.h"
 #include "BotTools.h"
@@ -86,11 +91,13 @@ namespace
         Corpse,
         Chest, // any object with loot
         Click, // a quest wants it used; it gives no loot
+        Flag,  // of a battleground
     };
 
     struct Job
     {
         bool silent = false;
+        bool flag = false; // it runs for a flag, and for nothing else
         uint32 startMs = 0;
         ObjectGuid target;
         uint32 targetMs = 0;
@@ -187,9 +194,58 @@ namespace
         return master && master != bot && TofuBots::IsClientPlayer(master) && TofuBots::IsOwnBot(bot);
     }
 
-    bool MayLoot(Player* bot)
+    bool MayMove(Player* bot)
     {
-        return bot->IsAlive() && !bot->IsInCombat() && !bot->IsInFlight() && !bot->GetVehicle() && !bot->GetTransport() && !bot->IsBeingTeleported() && !bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING) && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
+        return bot->IsAlive() && !bot->IsInFlight() && !bot->GetVehicle() && !bot->GetTransport() && !bot->IsBeingTeleported() && !bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING) && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
+    }
+
+    bool MayLoot(Player* bot) { return MayMove(bot) && !bot->IsInCombat(); }
+
+    // The running Warsong Gulch match of a bot that obeys its player there, else nullptr.
+    BattlegroundWS* WarsongOf(Player* bot)
+    {
+        Battleground* bg = bot->GetBattleground();
+        if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bg->GetStatus() != STATUS_IN_PROGRESS || !TofuBots::Controller::Live(bot))
+            return nullptr;
+        return static_cast<BattlegroundWS*>(bg);
+    }
+
+    // A flag this bot can take or return now, by the rules of BattlegroundWS::EventPlayerClickedOnFlag.
+    bool IsFlagFor(Player* bot, BattlegroundWS* bg, GameObject* go)
+    {
+        TeamId const team = bot->GetTeamId();
+        TeamId const enemy = bg->GetOtherTeamId(team);
+        if (!go || !go->isSpawned() || go->GetGoState() != GO_STATE_READY || !bot->CanUseBattlegroundObject(go))
+            return false;
+        if (bg->GetFlagState(enemy) == BG_WS_FLAG_STATE_ON_BASE && go == bg->GetBGObject(enemy == TEAM_ALLIANCE ? BG_WS_OBJECT_A_FLAG : BG_WS_OBJECT_H_FLAG))
+            return true;
+        for (TeamId const side : { team, enemy })
+            if (bg->GetFlagState(side) == BG_WS_FLAG_STATE_ON_GROUND && go->GetGUID() == bg->GetDroppedFlagGUID(side))
+                return true;
+        return false;
+    }
+
+    // The nearest flag within RANGE that its anchor lets it go to.
+    GameObject* NextFlag(Player* bot, PlayerbotAI* botAI, Job const& job)
+    {
+        BattlegroundWS* bg = WarsongOf(bot);
+        if (!bg)
+            return nullptr;
+        GameObject* best = nullptr;
+        float bestDistance = RANGE;
+        TeamId const enemy = bg->GetOtherTeamId(bot->GetTeamId());
+        Map* map = bot->GetMap();
+        for (GameObject* go : { bg->GetBGObject(enemy == TEAM_ALLIANCE ? BG_WS_OBJECT_A_FLAG : BG_WS_OBJECT_H_FLAG), map->GetGameObject(bg->GetDroppedFlagGUID(enemy)), map->GetGameObject(bg->GetDroppedFlagGUID(bot->GetTeamId())) })
+        {
+            if (!IsFlagFor(bot, bg, go) || std::find(job.tried.begin(), job.tried.end(), go->GetGUID()) != job.tried.end())
+                continue;
+            float const distance = bot->GetExactDist(go);
+            if (distance > bestDistance || (!TofuBots::Stances::MayWalkTo(bot, botAI, go, INTERACTION_DISTANCE) && !go->IsAtInteractDistance(bot)))
+                continue;
+            best = go;
+            bestDistance = distance;
+        }
+        return best;
     }
 
     // What the bot can do with this object or corpse, if anything. byItself: only corpses and needed quest items.
@@ -203,6 +259,8 @@ namespace
             return Kind::Corpse;
         }
         GameObject* go = object->ToGameObject();
+        if (BattlegroundWS* bg = byItself ? nullptr : WarsongOf(bot); bg && IsFlagFor(bot, bg, go))
+            return Kind::Flag;
         if (!go || !go->isSpawned() || go->GetGoState() != GO_STATE_READY || go->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) || go->HasGameObjectFlag(GO_FLAG_IN_USE) || go->IsHostileTo(bot))
             return std::nullopt;
         if (sPlayerbotAIConfig.DisallowedGameObjects.contains(go->GetEntry()) || TofuBots::Loot::IsGatheringNode(go))
@@ -229,6 +287,8 @@ namespace
     // The nearest thing to loot that no other bot is on its way to.
     WorldObject* Next(Player* bot, PlayerbotAI* botAI, Job const& job)
     {
+        if (job.flag)
+            return NextFlag(bot, botAI, job);
         WorldObject* best = nullptr;
         float bestDistance = RANGE;
         bool const nearMaster = job.silent && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT);
@@ -271,10 +331,11 @@ namespace
         return botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) && !bot->IsWithinDistInMap(botAI->GetMaster(), MASTER_RANGE);
     }
 
-    void Begin(Player* bot, bool silent)
+    void Begin(Player* bot, bool silent, bool flag = false)
     {
         Job job;
         job.silent = silent;
+        job.flag = flag;
         job.startMs = getMSTime();
         Put(bot->GetGUID(), job);
     }
@@ -288,6 +349,13 @@ namespace
         {
             if (!IsLootBot(bot, botAI) || event.getOwner() != botAI->GetMaster() || !bot->IsAlive())
                 return false;
+            if (TofuBots::Loot::FlagNear(bot, botAI))
+            {
+                TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Loot);
+                TofuBots::Orders::CallOffAttack(bot);
+                Begin(bot, false, true);
+                return true;
+            }
             if (!MayLoot(bot))
             {
                 TofuBotReport::Say(bot, bot->IsInCombat() ? "Cannot loot, in combat" : "Cannot loot from here");
@@ -310,7 +378,7 @@ namespace
     public:
         TofuLootJobTrigger(PlayerbotAI* botAI) : Trigger(botAI, JOB) {}
 
-        bool IsActive() override { return bot && TofuBots::Loot::Looting(bot) && !TofuBots::Tools::Fighting(bot); }
+        bool IsActive() override { return bot && TofuBots::Loot::Looting(bot) && (TofuBots::Loot::RunsForFlag(bot) || !TofuBots::Tools::Fighting(bot)); }
     };
 
     class TofuLootJobAction : public MovementAction
@@ -325,7 +393,7 @@ namespace
                 return false;
             Job job = *found;
             uint32 const now = getMSTime();
-            if (!IsLootBot(bot, botAI) || !MayLoot(bot))
+            if (!IsLootBot(bot, botAI) || !(job.flag ? MayMove(bot) : MayLoot(bot)))
             {
                 Drop(bot->GetGUID());
                 return false;
@@ -360,7 +428,7 @@ namespace
                 object = Next(bot, botAI, job);
                 if (!object)
                     return End(job);
-                if (!TakeClaim(object->GetGUID(), bot->GetGUID()))
+                if (!job.flag && !TakeClaim(object->GetGUID(), bot->GetGUID()))
                     return true;
                 job.target = object->GetGUID();
                 job.targetMs = std::max<uint32>(now, 1);
@@ -391,6 +459,8 @@ namespace
             if (bot->IsMounted())
                 bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
+            if (*kind == Kind::Flag)
+                return ClickFlag(job, object->ToGameObject(), stack);
             if (*kind == Kind::Click)
                 Use(object->GetGUID());
             else
@@ -426,6 +496,31 @@ namespace
             bot->GetSession()->QueuePacket(packet);
         }
 
+        // The core answers at once: the bot has the flag, or ours is back at the base, or somebody was faster.
+        bool ClickFlag(Job& job, GameObject* go, LootObjectStack* stack)
+        {
+            BattlegroundWS* bg = WarsongOf(bot);
+            if (!bg || !go)
+                return End(job);
+            TeamId const team = bot->GetTeamId();
+            bool const ours = bg->GetFlagState(team) == BG_WS_FLAG_STATE_ON_GROUND && go->GetGUID() == bg->GetDroppedFlagGUID(team);
+            if (bot->IsInDisallowedMountForm())
+                bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+            WorldPacket packet(CMSG_GAMEOBJ_USE, 8);
+            packet << go->GetGUID();
+            bot->GetSession()->HandleGameObjectUseOpcode(packet);
+            // go may be gone from here on.
+            if (ours ? bg->GetFlagState(team) == BG_WS_FLAG_STATE_ON_BASE : bg->GetFlagPickerGUID(bg->GetOtherTeamId(team)) == bot->GetGUID())
+            {
+                Drop(bot->GetGUID());
+                TofuBotReport::Say(bot, ours ? "Returned our flag" : "Took the enemy flag");
+                return true;
+            }
+            Finish(job, stack, true);
+            Put(bot->GetGUID(), job);
+            return true;
+        }
+
         void Finish(Job& job, LootObjectStack* stack, bool failed = false)
         {
             stack->Remove(job.target);
@@ -443,7 +538,13 @@ namespace
             Drop(bot->GetGUID());
             if (job.target)
                 Leave(job.target, bot->GetGUID(), true);
-            if (!job.silent)
+            if (job.flag)
+            {
+                // Silent when somebody was faster.
+                if (NextFlag(bot, botAI, Job()))
+                    TofuBotReport::Say(bot, "Did not get the flag");
+            }
+            else if (!job.silent)
                 TofuBotReport::Say(bot, job.done ? "Looted" : "Could not loot anything", job.done ? std::to_string(job.done) : "");
             return true;
         }
@@ -525,6 +626,14 @@ namespace
 namespace TofuBots::Loot
 {
     bool Looting(Player* bot) { return bot && Get(bot->GetGUID()).has_value(); }
+
+    bool RunsForFlag(Player* bot)
+    {
+        std::optional<Job> const job = bot ? Get(bot->GetGUID()) : std::nullopt;
+        return job && job->flag;
+    }
+
+    bool FlagNear(Player* bot, PlayerbotAI* botAI) { return MayMove(bot) && NextFlag(bot, botAI, Job()); }
 
     bool Silent(Player* bot)
     {

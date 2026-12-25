@@ -957,6 +957,13 @@ namespace TofuBots::Orders
         auto it = orders.find(bot->GetGUID());
         return it != orders.end() && !it->second.cancelled;
     }
+
+    void CallOffAttack(Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(orderLock);
+        if (auto it = orders.find(bot->GetGUID()); it != orders.end())
+            it->second.cancelled = true;
+    }
 }
 
 class TofuBotOrders_WorldScript : public WorldScript

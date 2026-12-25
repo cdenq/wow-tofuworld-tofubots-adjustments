@@ -23,10 +23,13 @@
 
 #include "BotController.h"
 
+#include "Battleground.h"
+#include "BattlegroundWS.h"
 #include "CellImpl.h"
 #include "Config.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GameObject.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
@@ -45,9 +48,12 @@
 #include "AiObjectContext.h"
 #include "AttackAction.h"
 #include "AttackersValue.h"
+#include "BattleGroundTactics.h"
 #include "ChatFilter.h"
+#include "ChooseTargetActions.h"
 #include "DKAiObjectContext.h"
 #include "DruidAiObjectContext.h"
+#include "FollowActions.h"
 #include "GenericSpellActions.h"
 #include "HunterAiObjectContext.h"
 #include "MageAiObjectContext.h"
@@ -76,6 +82,7 @@
 #include "BotRoles.h"
 #include "BotStances.h"
 #include "BotTools.h"
+#include "TofuBattleDirector.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
@@ -129,6 +136,7 @@ namespace
     std::atomic<uint32> altBotsMode{ 0 };
     std::atomic<uint32> classBotsMode{ 0 };
     std::atomic<uint32> autonomousAltsMode{ 0 };
+    std::atomic<bool> warsongOn{ false }; // also in Warsong Gulch
 
     Settings LoadSettings()
     {
@@ -139,6 +147,7 @@ namespace
         altBotsMode = s.altBots;
         classBotsMode = s.classBots;
         autonomousAltsMode = s.autonomousAlts;
+        warsongOn = sConfigMgr->GetOption<bool>("TofuBotsAdjustments.Controller.WarsongGulch", false);
         return s;
     }
 
@@ -161,6 +170,52 @@ namespace
             default:
                 return 0;
         }
+    }
+
+    // ---------------------------------------------------------------- Warsong Gulch
+
+    // The bot's player is in the same Warsong Gulch, so it obeys him there as everywhere (Chris, 2026-12-25). Any other battleground or arena is left to the stock tactics.
+    bool ObeysInBattleground(Player* bot, PlayerbotAI* botAI)
+    {
+        Battleground* bg = bot->GetBattleground();
+        return warsongOn && bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && botAI->GetMaster()->GetBattleground() == bg;
+    }
+
+    constexpr float SCORE_RANGE = 25.0f; // where the stock tactics see our flag from
+
+    // It has the enemy flag, and ours is at home and near.
+    bool MayScore(Player* bot, BattlegroundWS* bg)
+    {
+        TeamId const team = bot->GetTeamId();
+        if (bg->GetStatus() != STATUS_IN_PROGRESS || bg->GetFlagPickerGUID(bg->GetOtherTeamId(team)) != bot->GetGUID() || bg->GetFlagState(team) != BG_WS_FLAG_STATE_ON_BASE)
+            return false;
+        GameObject* flag = bg->GetBGObject(team == TEAM_ALLIANCE ? BG_WS_OBJECT_A_FLAG : BG_WS_OBJECT_H_FLAG);
+        return flag && flag->isSpawned() && bot->IsWithinDistInMap(flag, SCORE_RANGE);
+    }
+
+    // The stock tactics for the flags walk the bot and pick its targets on their own, so none runs. Told by class, because their names in the engine are not those they are registered with. Nothing for an action that is none of them.
+    std::optional<float> WarsongGate(Player* bot, Action* action)
+    {
+        Battleground* bg = bot->GetBattleground();
+        if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS)
+            return std::nullopt;
+        // "check flag" walks a carrier the last steps to our flag and scores. Following would call it back on every step.
+        if (dynamic_cast<BGTactics*>(action))
+            return action->getName() == "check flag" && MayScore(bot, static_cast<BattlegroundWS*>(bg)) ? 1.0f : 0.0f;
+        if (dynamic_cast<WsgSupportAttackAction*>(action) || dynamic_cast<WsgRegroupAction*>(action) || dynamic_cast<AttackEnemyFlagCarrierAction*>(action))
+            return 0.0f;
+        if (dynamic_cast<FollowAction*>(action) && MayScore(bot, static_cast<BattlegroundWS*>(bg)))
+            return 0.0f;
+        return std::nullopt;
+    }
+
+    // A battleground gives its bots no anchor.
+    void FollowUnlessAnchored(PlayerbotAI* botAI)
+    {
+        for (char const* anchor : { "follow", "stay", "hold ground" })
+            if (botAI->HasStrategy(anchor, BOT_STATE_NON_COMBAT))
+                return;
+        botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
     }
 
     // ---------------------------------------------------------------- per bot
@@ -767,6 +822,9 @@ namespace
         if (!watch || !watch->live)
             return 1.0f;
         std::string const name = action->getName();
+        if (bot->InBattleground())
+            if (std::optional<float> const answer = WarsongGate(bot, action))
+                return *answer;
         if (name == "eat" || name == "drink")
             return TofuAutonomousAlt::IsHardcore(bot) && bot->GetHealthPct() < TofuAutonomousAlt::GetSettings().hardcoreRestHealthPct ? 1.0f : 0.0f;
         // Looting is a task of its own (BotLoot.cpp), by order or by the switch.
@@ -1109,8 +1167,9 @@ namespace
             lines.swap(watch.inbox.lines);
         }
 
-        // Stock tactics run there (claude/todo/bot-behavior-model.md, Pinned).
-        if (bot->InBattleground() || bot->InArena())
+        // Stock tactics run there (claude/todo/bot-behavior-model.md, Pinned), but in Warsong Gulch it goes on.
+        bool const inBattleground = bot->InBattleground() || bot->InArena();
+        if (inBattleground && !ObeysInBattleground(bot, botAI))
         {
             if (!watch.paused)
                 Say(bot, "in a battleground or arena: the controller rests.");
@@ -1122,6 +1181,8 @@ namespace
         }
         watch.paused = false;
         watch.live = ModeOf(bot, botAI) >= LIVE;
+        if (inBattleground && watch.live)
+            FollowUnlessAnchored(botAI);
 
         State& state = watch.state;
         if (!watch.known)
@@ -1195,6 +1256,8 @@ namespace
                 detail = watch.enemy;
             facts.orderTargetUp = state.ordered && OrderTargetUp(bot, botAI, watch, now);
             facts.taskRunning = TaskHolds(bot, watch, now);
+            // Until the order has begun, whether it will be a run for a flag.
+            facts.taskInFight = state.task == Task::Looting && inBattleground && watch.live && (TofuBots::Loot::RunsForFlag(bot) || (!watch.taskSeen && TofuBots::Loot::FlagNear(bot, botAI)));
         }
 
         Task const before = state.task;
@@ -1212,7 +1275,7 @@ namespace
         // On a stance that answers no attack the task goes on in a fight, but nobody eats or loots in one, and the job would hold the bot where it stands.
         if (bot->IsInCombat() && TofuBots::Rest::Resting(bot))
             TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Rest);
-        if (bot->IsInCombat() && TofuBots::Loot::Looting(bot))
+        if (bot->IsInCombat() && TofuBots::Loot::Looting(bot) && !TofuBots::Loot::RunsForFlag(bot))
         {
             if (!TofuBots::Loot::Silent(bot))
                 TofuBotReport::Say(bot, "Looting interrupted, attacked");
@@ -1356,6 +1419,8 @@ public:
         if (!registered)
         {
             registered = true;
+            // The bot tactics of the playerbots fork and mod-tofu-battle-director leave these bots out.
+            TofuBattleDirector::SetObeysPlayerCheck([](Player* bot) { return bot->InBattleground() && TofuBots::Controller::Live(bot); });
             TofuBots::QuestMobs::Load();
             RegisterIn<WarriorAiObjectContext>();
             RegisterIn<PaladinAiObjectContext>();
