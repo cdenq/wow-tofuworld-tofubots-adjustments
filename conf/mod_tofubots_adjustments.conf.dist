@@ -739,3 +739,18 @@ TofuBotsAdjustments.Controller.AutonomousAlts = 0
 #                     0 - (Only on the command)
 
 TofuBotsAdjustments.Revive.Automatic = 1
+
+
+################################################################################
+# Summon
+#
+# TofuBot's Summon, and the summon that brings a faraway bot along when it joins the group (Playerbots.SummonWhenGroup).
+################################################################################
+
+#
+#    TofuBotsAdjustments.Summon.WayfarerRange
+#        Description: Yards from which a bot on the Wayfarer challenge (mod-challenge-modes) can still be summoned, on the same map. Meant for putting a bot in place; from farther away the summon would be free travel, and it is refused. Read again on .reload config.
+#        Default:     10
+#                     0 - (Such a bot can never be summoned)
+
+TofuBotsAdjustments.Summon.WayfarerRange = 10

@@ -325,7 +325,7 @@ namespace
         ChallengeKeys keys;
         keys.source = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Challenge.SettingSource", "mod-challenge-modes");
         keys.dead = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Challenge.HardcoreDeadIndex", 8);
-        std::string const list = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Challenge.RestrictingIndexes", "0,2,3,6,9");
+        std::string const list = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Challenge.RestrictingIndexes", "0,2,3,6,9,14");
         for (std::string_view part : Acore::Tokenize(list, ',', false))
             if (Optional<uint32> const index = Acore::StringTo<uint32>(part))
                 keys.restricting.push_back(*index);
