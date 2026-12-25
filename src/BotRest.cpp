@@ -3,15 +3,24 @@
  *
  * The task is one of the jobs in BotTools.h, so a movement command, a stop command, or another job ends it and the bot does not follow meanwhile. It is done when health and mana are both full. A meal under the food cheat asks for a wait of up to 20 s in which the bot reads no command, so the task looks again every LOOK_MS instead.
  *
+ * Undead bots cannibalize instead of eating whenever the spell is ready and a humanoid or undead corpse lies within FEAST_RANGE (Chris, 2026-12-25). They walk to it, but never break Stay or Guard for it. By a bot the spell restores FEAST_PCT of health and of mana a second; a player's own stays at the stock 7% health every 2 s. The world thread adds the difference (Feed). A feast that is broken off goes on as a meal.
+ *
  * Bots the controller does not run live keep the stock "eat" and "drink".
  */
 
 #include "BotRest.h"
 
+#include "CellImpl.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SpellAuraDefines.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 
 #include "Action.h"
@@ -20,6 +29,7 @@
 #include "DruidAiObjectContext.h"
 #include "HunterAiObjectContext.h"
 #include "MageAiObjectContext.h"
+#include "MovementActions.h"
 #include "PaladinAiObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -31,11 +41,14 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotController.h"
+#include "BotOrderedCast.h"
+#include "BotStances.h"
 #include "BotTools.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -56,6 +69,15 @@ namespace
     constexpr uint32 PAUSE_MS = 3000;   // without a look for longer than this the time before says nothing
     constexpr uint32 FAILED_MS = 30000;
 
+    constexpr uint32 SPELL_CANNIBALIZE = 20577;
+    constexpr uint32 AURA_CANNIBALIZE = 20578; // the channel it starts, 10 s
+    constexpr float FEAST_RANGE = 15.0f;
+    constexpr float FEAST_PCT = 17.5f;         // health and mana, a second
+    constexpr float STOCK_FEAST_PCT = 3.5f;    // health only: 7% every 2 s
+    constexpr uint32 FEED_MS = 1000;
+    constexpr uint32 FEAST_WALK_MS = 8000;
+    constexpr uint8 FEAST_TRIES = 2;
+
     struct Rest
     {
         bool silent = false;
@@ -64,6 +86,8 @@ namespace
         uint32 gainMs = 0; // the last look that found it better, or the start
         uint32 mealMs = 0; // the last meal began
         uint32 lookMs = 0; // the last look
+        uint32 feastWalkMs = 0; // on its way to a corpse since
+        uint8 feastTries = 0;
     };
 
     std::mutex restLock;
@@ -87,6 +111,45 @@ namespace
     {
         std::lock_guard<std::mutex> guard(restLock);
         return rests.erase(guid) != 0;
+    }
+
+    // A corpse Cannibalize takes, the nearest the bot may walk to.
+    WorldObject* FindFeast(Player* bot, PlayerbotAI* botAI)
+    {
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(SPELL_CANNIBALIZE);
+        if (!spell)
+            return nullptr;
+        std::list<WorldObject*> corpses;
+        Acore::AnyDeadUnitSpellTargetInRangeCheck check(bot, FEAST_RANGE, spell, TARGET_CHECK_CORPSE);
+        Acore::WorldObjectListSearcher<Acore::AnyDeadUnitSpellTargetInRangeCheck> searcher(bot, corpses, check);
+        Cell::VisitObjects(bot, searcher, FEAST_RANGE);
+        WorldObject* best = nullptr;
+        for (WorldObject* corpse : corpses)
+            if (!best || bot->GetDistance(corpse) < bot->GetDistance(best))
+                if (bot->IsWithinDistInMap(corpse, spell->GetMaxRange(false)) || (TofuBots::Stances::MayWalkTo(bot, botAI, corpse, spell->GetMaxRange(false)) && bot->IsWithinLOSInMap(corpse)))
+                    best = corpse;
+        return best;
+    }
+
+    // World thread, once a second: what a bot's own Cannibalize restores on top of the spell.
+    void Feed()
+    {
+        std::vector<ObjectGuid> bots;
+        {
+            std::lock_guard<std::mutex> guard(restLock);
+            for (auto const& [guid, rest] : rests)
+                if (rest.feastTries)
+                    bots.push_back(guid);
+        }
+        for (ObjectGuid guid : bots)
+        {
+            Player* bot = ObjectAccessor::FindPlayer(guid);
+            if (!bot || !bot->IsAlive() || !bot->HasAura(AURA_CANNIBALIZE))
+                continue;
+            bot->ModifyHealth(static_cast<int32>(CalculatePct(bot->GetMaxHealth(), FEAST_PCT - STOCK_FEAST_PCT)));
+            if (uint32 const mana = bot->GetMaxPower(POWER_MANA))
+                bot->ModifyPower(POWER_MANA, static_cast<int32>(CalculatePct(mana, FEAST_PCT)));
+        }
     }
 
     bool IsFull(Player* bot) { return bot->IsFullHealth() && bot->GetPower(POWER_MANA) >= bot->GetMaxPower(POWER_MANA); }
@@ -117,6 +180,15 @@ namespace
                 break;
             default:
                 break;
+        }
+    }
+
+    void StopFeast(Player* bot)
+    {
+        if (bot->HasAura(AURA_CANNIBALIZE))
+        {
+            bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+            bot->RemoveAurasDueToSpell(AURA_CANNIBALIZE);
         }
     }
 
@@ -158,10 +230,10 @@ namespace
         bool IsActive() override { return bot && TofuBots::Rest::Resting(bot) && !TofuBots::Tools::Fighting(bot); }
     };
 
-    class TofuRestJobAction : public Action
+    class TofuRestJobAction : public MovementAction
     {
     public:
-        TofuRestJobAction(PlayerbotAI* botAI) : Action(botAI, JOB) {}
+        TofuRestJobAction(PlayerbotAI* botAI) : MovementAction(botAI, JOB) {}
 
         bool Execute(Event /*event*/) override
         {
@@ -185,6 +257,11 @@ namespace
             rest->mana = bot->GetPower(POWER_MANA);
             if (better)
                 rest->gainMs = now;
+            if (Feast(*rest, now))
+            {
+                Put(bot->GetGUID(), *rest);
+                return true;
+            }
             bool const eating = bot->IsSitState() && (getMSTimeDiff(rest->gainMs, now) < MEAL_MS || (rest->mealMs && getMSTimeDiff(rest->mealMs, now) < MEAL_MS));
             if (!eating || !rest->mealMs)
             {
@@ -210,9 +287,44 @@ namespace
         }
 
     private:
+        // True while it cannibalizes, or is on its way to a corpse.
+        bool Feast(Rest& rest, uint32 now)
+        {
+            if (bot->HasAura(AURA_CANNIBALIZE))
+            {
+                rest.gainMs = now;
+                botAI->SetNextCheckDelay(LOOK_MS);
+                return true;
+            }
+            if (rest.feastTries >= FEAST_TRIES || !bot->HasSpell(SPELL_CANNIBALIZE) || bot->GetSpellHistory()->HasCooldown(SPELL_CANNIBALIZE) || (rest.feastWalkMs && getMSTimeDiff(rest.feastWalkMs, now) > FEAST_WALK_MS))
+                return false;
+            WorldObject* corpse = FindFeast(bot, botAI);
+            if (!corpse)
+                return false;
+            if (!bot->IsStandState())
+                bot->SetStandState(UNIT_STAND_STATE_STAND);
+            rest.gainMs = now;
+            if (!bot->IsWithinDistInMap(corpse, sSpellMgr->AssertSpellInfo(SPELL_CANNIBALIZE)->GetMaxRange(false) - 1.0f))
+            {
+                if (!rest.feastWalkMs)
+                    rest.feastWalkMs = std::max<uint32>(now, 1);
+                MoveTo(corpse, 1.0f);
+                return true;
+            }
+            TofuBots::OrderedCast::Halt(bot, botAI);
+            LeaveForm(bot);
+            ++rest.feastTries;
+            Put(bot->GetGUID(), rest); // before the cast: Feed looks at it
+            if (!botAI->CastSpell(SPELL_CANNIBALIZE, bot))
+                return false;
+            botAI->SetNextCheckDelay(LOOK_MS);
+            return true;
+        }
+
         bool End(Rest const& rest, std::string const& result)
         {
             Drop(bot->GetGUID());
+            StopFeast(bot);
             if (bot->IsSitState())
                 bot->SetStandState(UNIT_STAND_STATE_STAND);
             if (!rest.silent)
@@ -281,6 +393,7 @@ namespace
         if (!rest)
             return std::nullopt;
         Drop(bot->GetGUID());
+        StopFeast(bot);
         if (bot->IsSitState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
         if (rest->silent)
@@ -321,8 +434,14 @@ class TofuBotRest_WorldScript : public WorldScript
 public:
     TofuBotRest_WorldScript() : WorldScript("TofuBotRest_WorldScript", { WORLDHOOK_ON_UPDATE }) {}
 
-    void OnUpdate(uint32 /*diff*/) override
+    void OnUpdate(uint32 diff) override
     {
+        feedMs += diff;
+        if (feedMs >= FEED_MS)
+        {
+            feedMs -= FEED_MS;
+            Feed();
+        }
         if (!registered)
         {
             registered = true;
@@ -346,6 +465,7 @@ public:
 
 private:
     bool registered = false;
+    uint32 feedMs = 0;
 };
 
 class TofuBotRest_PlayerScript : public PlayerScript

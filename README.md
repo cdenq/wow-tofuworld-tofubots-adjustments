@@ -59,6 +59,12 @@ Live:
 
 `eat` or `drink` (TofuBot's Rest Up): the bot sits down until health and mana are both full. The automatic behavior `rest` sends the same order silently when the bot is out of combat, in Default, not on Passive, within 30 yards of its master on Follow, and at 50% health or mana or less. Only for bots the controller runs live.
 
+An undead bot cannibalizes instead whenever the spell is ready and a humanoid or undead corpse lies within 15 yards. It walks there, but never breaks Stay or Guard for it. By a bot the spell restores 17.5% of its health and mana a second; a player's own stays at the stock 7% health every 2 s.
+
+### Shadowmeld (`src/BotShadowmeld.cpp`, no keys)
+
+An own Night Elf bot that is under attack at 25% health or less, and is no tank, drops everything and casts Shadowmeld. It stands still until it is back above 50% or 10 s are over. The core gives its threat back when the spell ends.
+
 ### Jobs (`src/BotJobs.cpp`, no keys)
 
 One job per bot, saved as the toggle `job`: Normal, Dailies, or Gathering. `job <normal|dailies|gathering>` sets it, `job` says it, and `dailies` and `gathering <on|off>` set the same thing. A job registers what it changes (`TofuBots::Jobs::Hooks`), and this file applies it every 2 seconds. A job never changes what a stance attacks. Toggles from before the jobs are converted at the first look.
@@ -498,7 +504,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotInventory.cpp`: `.tofubag` and the sell marks; `src/BotContainers.h`, `src/BotContainers.cpp`: opening containers and using items.
 - `src/BotChannel.h`, `src/BotChannel.cpp`: the Playerbots channel; `src/BotQuestTally.h`, `src/BotQuestTally.cpp`: quest rounds, `qsync`, `qhard`, and `qnpc` rounds.
 - `src/BotTrades.cpp`: stuck trades.
-- `src/BotWarriorStance.cpp`: the stance of warrior bots.
+- `src/BotWarriorStance.cpp`: the stance of warrior bots; `src/BotShadowmeld.cpp`: Shadowmeld as an escape.
 - `src/BotJobs.h`, `src/BotJobs.cpp`: jobs; `src/BotRoles.h`, `src/BotRoles.cpp`, `src/BotRoleTable.h`: roles, off-tanks, and off-healers (`role all` marks them, and the fork's formations place them); `src/BotEditor.cpp`: `.tofuedit`; `src/BotSpellbook.cpp`: `.tofuspell` and `selfcast`. Tests outside the server: `tests/`.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
