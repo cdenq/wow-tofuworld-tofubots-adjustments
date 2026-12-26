@@ -1,11 +1,12 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Manage Inventory window (Chris, 2026-12-24): one own bot's worn gear, bags, and bank, and what the player does with them there. No conf keys.
  *
- * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags). Moving between bags and bank works anywhere. A sell mark is kept per stack as toggle "sell <item GUID>" (BotToggles.h) with the item's entry as its value; mod-autonomous-altbots sells marked stacks at the next Sell and Restock and never deposits them. Marks of items that are gone are purged at startup (BotToggles.cpp).
+ * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags). Moving within and between bags and bank works anywhere: "move" to the first place that fits, "place" to one bag or one slot of it, where stacks merge and other items swap places as in the client (Player::SwapItem). A sell mark is kept per stack as toggle "sell <item GUID>" (BotToggles.h) with the item's entry as its value; mod-autonomous-altbots sells marked stacks at the next Sell and Restock and never deposits them. Marks of items that are gone are purged at startup (BotToggles.cpp).
  *
- * Requests on the core's addon command channel, as the other windows: ".tofubag open <bot>", ".tofubag close", and ".tofubag item <verb> <bot> <item GUID> [argument]" with the verbs equip [slot], takeoff, use, move <bags|bank>, mark <on|off>, and destroy. Items are named by GUID, so nothing happens to another item when the bags changed meanwhile.
+ * Requests on the core's addon command channel, as the other windows: ".tofubag open <bot>", ".tofubag close", and ".tofubag item <verb> <bot> <item GUID> [argument]" with the verbs equip [slot], takeoff, use, move <bags|bank>, place <where>, mark <on|off>, and destroy. Where: <b|k><container>, the first free slot of that bag, or <b|k><container>.<slot>, that slot (from 0); b bags, k bank; the containers are those of C below. Items are named by GUID, so nothing happens to another item when the bags changed meanwhile.
  * Answers are hidden addon whispers with the prefix TofuBag:
  *   B<bot>^<level>^<class>^<copper>^<bag slots>^<bank slots>   a new state begins
+ *   C<container>~<container>...   container: <b|k><container>,<entry>,<slots>   in the order the items' index runs through them; container: the bag's own slot, or 255 for the backpack and the bank's own slots (entry 0); a bag slot with no bag in it has entry 0 and 0 slots (in the bank only slots that are bought)
  *   I<item>~<item>...   item: <g|b|k><index>,<GUID>,<entry>,<count>,<flags>[,<enchant>,<gem>,<gem>,<gem>,<random property>,<suffix factor>]   g worn (index: equipment slot), b bags, k bank (index: from 0 through all containers in order); flags: Flag below
  *   E   the state is complete
  *   S<text>   what the last request did, or why it did not
@@ -146,16 +147,38 @@ namespace
         return text;
     }
 
-    // Adds the items of a run of slots and of the bags after it; returns how many slots there are.
-    uint32 AddContainers(Player* bot, char where, uint8 slotStart, uint8 slotEnd, uint8 bagStart, uint8 bagEnd, std::vector<std::string>& items)
+    // Where bags and bank have their slots. The bank's bag slots end with those that are bought.
+    struct Side
     {
+        char letter;
+        uint8 slotStart;
+        uint8 slotEnd;
+        uint8 bagStart;
+        uint8 bagEnd;
+    };
+
+    Side SideOf(Player* bot, bool bank)
+    {
+        if (!bank)
+            return { 'b', INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, INVENTORY_SLOT_BAG_START, INVENTORY_SLOT_BAG_END };
+        uint32 const bought = std::min<uint32>(bot->GetBankBagSlotCount(), BANK_SLOT_BAG_END - BANK_SLOT_BAG_START);
+        return { 'k', BANK_SLOT_ITEM_START, BANK_SLOT_ITEM_END, BANK_SLOT_BAG_START, static_cast<uint8>(BANK_SLOT_BAG_START + bought) };
+    }
+
+    // Adds the containers of a side and the items in them; returns how many slots there are.
+    uint32 AddContainers(Player* bot, bool bank, std::vector<std::string>& containers, std::vector<std::string>& items)
+    {
+        auto const [where, slotStart, slotEnd, bagStart, bagEnd] = SideOf(bot, bank);
+        auto container = [&containers, letter = where](uint32 position, uint32 entry, uint32 size) { containers.push_back(letter + std::to_string(position) + "," + std::to_string(entry) + "," + std::to_string(size)); };
         uint32 index = 0;
+        container(INVENTORY_SLOT_BAG_0, 0, slotEnd - slotStart);
         for (uint8 slot = slotStart; slot < slotEnd; ++slot, ++index)
             if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
                 items.push_back(ItemText(bot, item, where, index));
         for (uint8 slot = bagStart; slot < bagEnd; ++slot)
         {
             Bag* bag = bot->GetBagByPos(slot);
+            container(slot, bag ? bag->GetEntry() : 0, bag ? bag->GetBagSize() : 0);
             if (!bag)
                 continue;
             for (uint32 inner = 0; inner < bag->GetBagSize(); ++inner, ++index)
@@ -165,29 +188,36 @@ namespace
         return index;
     }
 
-    std::vector<std::string> StateOf(Player* bot)
+    // Adds the entries as messages of one kind, as many in each as fit.
+    void AddMessages(std::vector<std::string>& messages, char const* kind, std::vector<std::string> const& entries)
     {
-        std::vector<std::string> items;
-        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                items.push_back(ItemText(bot, item, 'g', slot));
-        uint32 const bagSlots = AddContainers(bot, 'b', INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, INVENTORY_SLOT_BAG_START, INVENTORY_SLOT_BAG_END, items);
-        uint32 const bankSlots = AddContainers(bot, 'k', BANK_SLOT_ITEM_START, BANK_SLOT_ITEM_END, BANK_SLOT_BAG_START, BANK_SLOT_BAG_END, items);
-
-        std::vector<std::string> messages;
-        messages.push_back("B" + bot->GetName() + "^" + std::to_string(bot->GetLevel()) + "^" + std::to_string(bot->getClass()) + "^" + std::to_string(bot->GetMoney()) + "^" + std::to_string(bagSlots) + "^" + std::to_string(bankSlots));
         std::string body;
-        for (std::string const& item : items)
+        for (std::string const& entry : entries)
         {
-            if (!body.empty() && body.size() + item.size() + 1 > ADDON_MAX)
+            if (!body.empty() && body.size() + entry.size() + 1 > ADDON_MAX)
             {
                 messages.push_back(body);
                 body.clear();
             }
-            body += (body.empty() ? "I" : "~") + item;
+            body += (body.empty() ? kind : "~") + entry;
         }
         if (!body.empty())
             messages.push_back(body);
+    }
+
+    std::vector<std::string> StateOf(Player* bot)
+    {
+        std::vector<std::string> containers, items;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                items.push_back(ItemText(bot, item, 'g', slot));
+        uint32 const bagSlots = AddContainers(bot, false, containers, items);
+        uint32 const bankSlots = AddContainers(bot, true, containers, items);
+
+        std::vector<std::string> messages;
+        messages.push_back("B" + bot->GetName() + "^" + std::to_string(bot->GetLevel()) + "^" + std::to_string(bot->getClass()) + "^" + std::to_string(bot->GetMoney()) + "^" + std::to_string(bagSlots) + "^" + std::to_string(bankSlots));
+        AddMessages(messages, "C", containers);
+        AddMessages(messages, "I", items);
         messages.push_back("E");
         return messages;
     }
@@ -350,10 +380,12 @@ namespace
         return "There is no room to swap that.";
     }
 
-    std::string Move(Player* bot, Item* item, bool toBank)
+    // To the first place that fits, or to one empty slot.
+    std::string Move(Player* bot, Item* item, bool toBank, uint8 bag = NULL_BAG, uint8 slot = NULL_SLOT)
     {
         uint16 const from = item->GetPos();
-        if (Player::IsBankPos(from) == toBank && !IsWorn(item))
+        bool const fromBank = Player::IsBankPos(from);
+        if (bag == NULL_BAG && fromBank == toBank && !IsWorn(item))
             return "";
         if (bot->GetLootGUID() == item->GetGUID() || !bot->IsAlive())
             return bot->IsAlive() ? "It is looting that." : "Not while dead.";
@@ -368,7 +400,7 @@ namespace
         }
         std::string const name = NameOf(item);
         ItemPosCountVec dest;
-        InventoryResult const result = toBank ? bot->CanBankItem(NULL_BAG, NULL_SLOT, dest, item, false) : bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false);
+        InventoryResult const result = toBank ? bot->CanBankItem(bag, slot, dest, item, false) : bot->CanStoreItem(bag, slot, dest, item, false);
         if (result != EQUIP_ERR_OK)
             return ErrorText(result, item);
 
@@ -378,19 +410,141 @@ namespace
         bot->RemoveItem(item->GetBagSlot(), item->GetSlot(), true);
         if (toBank)
         {
-            bot->ItemRemovedQuestCheck(entry, count);
+            if (!fromBank)
+                bot->ItemRemovedQuestCheck(entry, count);
             bot->BankItem(dest, item, true);
         }
         else
         {
             Item const* stored = bot->StoreItem(dest, item, true);
-            if (stored && !worn)
+            if (stored && fromBank)
                 bot->ItemAddedQuestCheck(entry, count);
         }
         bot->UpdateTitansGrip();
         if (worn && !toBank)
             return "Took off " + name + ".";
+        if (fromBank == toBank)
+            return "Moved " + name + ".";
         return "Moved " + name + (toBank ? " to the bank." : " to the bags.");
+    }
+
+    // Why an item cannot lie at a place in the bags or the bank, or empty. An item that lies there now does not count.
+    std::string NoPlaceReason(Player* bot, Item* item, uint16 position)
+    {
+        uint8 const bag = position >> 8;
+        uint8 const slot = position & 255;
+        ItemPosCountVec dest;
+        InventoryResult const result = Player::IsBankPos(position) ? bot->CanBankItem(bag, slot, dest, item, true) : bot->CanStoreItem(bag, slot, dest, item, true);
+        if (result == EQUIP_ERR_OK)
+            return "";
+        if (result == EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG || result == EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT || result == EQUIP_ERR_ONLY_AMMO_CAN_GO_HERE)
+            return NameOf(item) + " does not fit in that kind of bag.";
+        return ErrorText(result, item);
+    }
+
+    // To one container, or one slot of it. text: "<b|k><container>[.<slot>]", as the window names them.
+    std::string Place(Player* bot, Item* item, std::string const& text)
+    {
+        if (text.size() < 2 || (text[0] != 'b' && text[0] != 'k'))
+            return "";
+        bool const toBank = text[0] == 'k';
+        char const* const end = text.data() + text.size();
+        uint32 container = 0;
+        auto const [afterContainer, containerError] = std::from_chars(text.data() + 1, end, container);
+        if (containerError != std::errc())
+            return "";
+        std::optional<uint32> chosen;
+        if (afterContainer != end)
+        {
+            uint32 number = 0;
+            auto const [afterSlot, slotError] = std::from_chars(afterContainer + 1, end, number);
+            if (*afterContainer != '.' || slotError != std::errc() || afterSlot != end)
+                return "";
+            chosen = number;
+        }
+
+        Side const side = SideOf(bot, toBank);
+        uint32 first = 0;
+        uint32 size = 0;
+        if (container == INVENTORY_SLOT_BAG_0)
+        {
+            first = side.slotStart;
+            size = side.slotEnd - side.slotStart;
+        }
+        else if (container >= side.bagStart && container < side.bagEnd)
+        {
+            if (Bag* bag = bot->GetBagByPos(static_cast<uint8>(container)))
+                size = bag->GetBagSize();
+        }
+        if (!size || (chosen && *chosen >= size))
+            return "That bag is gone.";
+        uint8 const bag = static_cast<uint8>(container);
+        if (!chosen)
+        {
+            if (!IsWorn(item) && item->GetBagSlot() == bag && Player::IsBankPos(item->GetPos()) == toBank)
+                return ""; // it lies there already
+            for (uint32 inner = 0; inner < size && !chosen; ++inner)
+                if (!bot->GetItemByPos(bag, static_cast<uint8>(first + inner)))
+                    chosen = inner;
+            if (!chosen)
+                return "That bag is full.";
+        }
+        uint8 const slot = static_cast<uint8>(first + *chosen);
+        Item* target = bot->GetItemByPos(bag, slot);
+        if (target == item)
+            return "";
+        // Worn gear never trades places here: the other item would be put on, and perhaps bound, without a question.
+        if (target && IsWorn(item))
+            return Move(bot, item, toBank);
+        if (!target)
+        {
+            if (std::string const reason = NoPlaceReason(bot, item, static_cast<uint16>((bag << 8) | slot)); !reason.empty())
+                return reason;
+            return Move(bot, item, toBank, bag, slot);
+        }
+
+        if (!bot->IsAlive())
+            return "Not while dead.";
+        if (target->IsInTrade())
+            return "It is trading that.";
+        if (bot->GetLootGUID() == item->GetGUID() || bot->GetLootGUID() == target->GetGUID())
+            return "It is looting that.";
+        ObjectGuid const guid = item->GetGUID();
+        uint16 const from = item->GetPos();
+        uint16 const to = target->GetPos();
+        bool const fromBank = Player::IsBankPos(from);
+        uint32 const entry = item->GetEntry();
+        uint32 const count = item->GetCount();
+        std::string const name = NameOf(item);
+        std::string const targetName = NameOf(target);
+        bot->SwapItem(from, to); // says nothing; a stack that merges into the other whole ends here
+        Item* after = bot->GetItemByGuid(guid);
+        bool const swapped = after && after->GetPos() != from;
+        if (after && !swapped && after->GetCount() == count)
+        {
+            std::string reason = NoPlaceReason(bot, item, to);
+            if (reason.empty())
+                reason = NoPlaceReason(bot, target, from);
+            return reason.empty() ? "It cannot do that right now." : reason;
+        }
+        if (fromBank != toBank)
+        {
+            // The core counts quest items only when one moves to an empty slot.
+            uint32 const moved = after && !swapped ? count - after->GetCount() : count;
+            if (toBank)
+            {
+                bot->ItemRemovedQuestCheck(entry, moved);
+                if (swapped)
+                    bot->ItemAddedQuestCheck(target->GetEntry(), target->GetCount());
+            }
+            else
+            {
+                if (swapped)
+                    bot->ItemRemovedQuestCheck(target->GetEntry(), target->GetCount());
+                bot->ItemAddedQuestCheck(entry, moved);
+            }
+        }
+        return swapped ? "Swapped " + name + " and " + targetName + "." : "Stacked " + name + ".";
     }
 
     std::string UseIt(Player* bot, Item* item)
@@ -496,6 +650,8 @@ namespace
             return UseIt(bot, item);
         if (verb == "move" && (argument == "bags" || argument == "bank"))
             return Move(bot, item, argument == "bank");
+        if (verb == "place")
+            return Place(bot, item, argument);
         if (verb == "mark" && (argument == "on" || argument == "off"))
             return Mark(bot, item, argument == "on");
         if (verb == "destroy")
