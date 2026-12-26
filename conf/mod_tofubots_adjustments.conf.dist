@@ -762,3 +762,18 @@ TofuBotsAdjustments.Revive.Automatic = 1
 #                     0 - (Such a bot can never be summoned)
 
 TofuBotsAdjustments.Summon.WayfarerRange = 10
+
+
+################################################################################
+# Invite windows
+#
+# TofuBot's Invite Altbots window lists every character a player may bring in as a bot, with its roles.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Invite.StorageAccounts
+#        Description: Names of the accounts whose characters only store items, separated by commas. Their role in the window is Other, whatever their talents, so only the filter Other shows them. Read again on .reload config.
+#        Default:     "" - (None)
+#        Example:     "STORE1,STORE2"
+
+TofuBotsAdjustments.Invite.StorageAccounts = ""

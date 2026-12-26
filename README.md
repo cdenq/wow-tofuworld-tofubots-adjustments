@@ -134,10 +134,11 @@ What a player's own bots do by themselves can be turned off per bot: the guild b
 - `collect mail`: the bot walks to the nearest mailbox and takes every item and all gold, but never pays cash on delivery. `Collected mail (6 items, 12g).` What does not fit stays there.
 - Letters are kept. Only a mailbox with 100 letters or more, which takes no mail from players soon after, loses its oldest letters without item, gold, or cash on delivery until it is below 100.
 
-### Invite lists (`src/BotInvite.cpp`, no keys)
+### Invite lists (`src/BotInvite.cpp`, key `TofuBotsAdjustments.Invite.StorageAccounts`)
 
 - The server side of TofuBot's Invite Altbots and Invite ClassBot windows: `.tofuinvite list | state | add <name> | remove <name> | class <a|h> <class ID> <t|h|m|r>`, sent by the addon and answered with hidden addon whispers (prefix `TofuInvite`).
-- The list holds every character the player may log in as a bot (his account, linked accounts, and guild, by playerbots' own rule), with item level, the role of both specs, and zone. Left out: random and class bots, dead Hardcore characters, characters whose challenge state differs from his, and GM accounts unless he is a GM.
+- The list holds every character of every player account, with item level, the role of both specs, and zone. Left out: random and class bots, dead Hardcore characters, characters whose challenge state differs from his, and GM accounts unless he is a GM.
+- `Invite.StorageAccounts` names accounts whose characters only store items: their role is Other, whatever their talents. Read for each list, so `.reload config` is enough.
 - `add` logs a character in and brings it into the group; `remove` takes it out and logs it out. Results go to the Playerbots channel, one line per result.
 - `class` invites a free class bot, sets it to the player's level, gives it a premade spec of that role, and gears it at a random gear tier with the odds of the random bots.
 
@@ -417,6 +418,7 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 | Key | Default | Meaning |
 |---|---|---|
 | `TofuBotsAdjustments.Controller.AltBots`, `.ClassBots`, `.AutonomousAlts` | 0 | The behavior controller per kind of bot: 0 off, 1 log only, 2 live (reloads) |
+| `TofuBotsAdjustments.Invite.StorageAccounts` | "" | Accounts whose characters have the role Other in Invite Altbots, separated by commas (reloads) |
 | `TofuBotsAdjustments.Dailies.Enable` | 0 | Turn the feature on. Registration happens only when it is 1 at server start; `.reload config` to 0 takes every bot off dailies |
 | `TofuBotsAdjustments.Dailies.BigBossLevel` | 78 | A big boss is an elite, rare elite, boss, or rare of at least this level with more than `BigBossMinHealth` maximum health; any other elite is a boss. |
 | `TofuBotsAdjustments.Dailies.BigBossMinHealth` | 300000 | Maximum health a big boss has more than (as the server reports it, after scaling) |

@@ -3,6 +3,7 @@
  *
  * The 3.3.5a client cannot see the item level, talents, or zone of an offline character, so the server sends the list. TofuBot asks with ".tofuinvite ..." on the core's addon command channel, and the answers are hidden addon whispers (prefix TofuInvite).
  * - "list": every character of every player account, whether or not it shares his account or guild, without random and class bots (accounts named RND...), dead Hardcore characters, characters whose challenge state differs from his (mod-challenge-modes lets only equal ones group), and GM accounts unless he is a GM. Read with asynchronous queries, so opening the window never holds up the world.
+ *   The characters of the accounts in TofuBotsAdjustments.Invite.StorageAccounts hold items and play no part in a group: their role is Other, whatever their talents.
  * - "state": who of that list is his own bot, in use by someone else, or on its way in, and the class bots in his group.
  * - "add <name>" logs a character of his last list in, with a permit for the ones playerbots' own rule refuses (TofuBotPermit.h in the fork), and brings it into his group; "remove <name>" takes it out and logs it out.
  * - "class <a|h> <class ID> <t|h|m|r>": logs in a free class bot of that faction and class, and once it is in his group sets it to his level, gives it a premade spec of that role, and gears it at a random gear tier with the odds of the random bots (playerbots fork, TofuGearTiers).
@@ -59,9 +60,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -146,6 +149,7 @@ namespace
         std::array<bool, 2> bear{};
         bool challenge = false;
         bool dead = false;
+        bool storage = false; // on a storage account
     };
 
     // One "list": filled by its queries, sent when the last one is in.
@@ -154,6 +158,7 @@ namespace
         ObjectGuid master;
         std::map<ObjectGuid::LowType, Candidate> candidates;
         std::vector<std::pair<ObjectGuid::LowType, std::string>> settings;
+        std::unordered_set<uint32> storageAccounts;
     };
 
     // The characters of a player's last list: "add" and "remove" take only these.
@@ -267,6 +272,18 @@ namespace
             default:
                 return 'r';
         }
+    }
+
+    // The names of the storage accounts, in the upper case the database keeps. Read for each list, so .reload config is enough.
+    std::unordered_set<std::string> StorageAccountNames()
+    {
+        std::string list = sConfigMgr->GetOption<std::string>("TofuBotsAdjustments.Invite.StorageAccounts", "", false);
+        std::erase_if(list, [](unsigned char c) { return c == ' ' || c == '\t' || c == '"'; });
+        std::transform(list.begin(), list.end(), list.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        std::unordered_set<std::string> names;
+        for (std::string_view part : Acore::Tokenize(list, ',', false))
+            names.emplace(part);
+        return names;
     }
 
     // As PlayerbotAI::IsTank, IsHeal, and IsRanged by spec, from saved talents: t, h, m, r, o when the leading trees are tied and differ in role, or n without talents.
@@ -425,8 +442,10 @@ namespace
                 zone = online->GetZoneId();
                 itemLevel = online->GetAverageItemLevel();
             }
+            char const main = c.storage ? 'o' : RoleOfPoints(c.classId, c.points[0], c.bear[0]);
+            char const off = c.storage ? 'n' : RoleOfPoints(c.classId, c.points[1], c.bear[1]);
             roster[c.name] = c.guid;
-            rows.push_back(c.name + "^" + std::to_string(c.race) + "^" + std::to_string(c.gender) + "^" + std::to_string(c.classId) + "^" + std::to_string(level) + "^" + std::to_string(static_cast<uint32>(std::max(0.0f, itemLevel) + 0.5f)) + "^" + RoleOfPoints(c.classId, c.points[0], c.bear[0]) + "^" + RoleOfPoints(c.classId, c.points[1], c.bear[1]) + "^" + std::to_string(c.from) + "^" + ZoneName(zone, master));
+            rows.push_back(c.name + "^" + std::to_string(c.race) + "^" + std::to_string(c.gender) + "^" + std::to_string(c.classId) + "^" + std::to_string(level) + "^" + std::to_string(static_cast<uint32>(std::max(0.0f, itemLevel) + 0.5f)) + "^" + main + "^" + off + "^" + std::to_string(c.from) + "^" + ZoneName(zone, master));
         }
         SendAddon(master, "LB");
         SendPacked(master, "LR", rows);
@@ -454,6 +473,7 @@ namespace
             c.account = fields[2].Get<uint32>();
             if (c.guid == request->master || sPlayerbotAIConfig.IsInRandomAccountList(c.account) || sRandomPlayerbotMgr.IsAddClassAccount(c.account))
                 continue;
+            c.storage = request->storageAccounts.contains(c.account);
             c.name = fields[1].Get<std::string>();
             c.race = fields[3].Get<uint8>();
             c.classId = fields[4].Get<uint8>();
@@ -550,16 +570,21 @@ namespace
         std::string const inGuild = "c.guid IN (SELECT gm.guid FROM guild_member gm WHERE gm.guildid = " + std::to_string(master->GetGuildId()) + ")";
         std::string const noGm = master->GetSession()->GetSecurity() > SEC_PLAYER ? "" : " AND NOT EXISTS (SELECT 1 FROM account_access aa WHERE aa.id = a.id AND aa.gmlevel > 0)";
 
-        queries.AddCallback(LoginDatabase.AsyncQuery("SELECT a.id FROM account a WHERE a.username NOT LIKE 'RND%'" + noGm)
+        queries.AddCallback(LoginDatabase.AsyncQuery("SELECT a.id, a.username FROM account a WHERE a.username NOT LIKE 'RND%'" + noGm)
             .WithCallback([request, own, inGuild](QueryResult result)
             {
                 std::vector<std::string> ids;
+                std::unordered_set<std::string> const storage = StorageAccountNames();
                 if (result)
                     do
                     {
                         uint32 const account = result->Fetch()[0].Get<uint32>();
                         if (!sPlayerbotAIConfig.IsInRandomAccountList(account) && !sRandomPlayerbotMgr.IsAddClassAccount(account))
+                        {
                             ids.push_back(std::to_string(account));
+                            if (storage.contains(result->Fetch()[1].Get<std::string>()))
+                                request->storageAccounts.insert(account);
+                        }
                     } while (result->NextRow());
                 if (ids.empty())
                     return FinishList(request);
