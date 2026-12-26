@@ -10,7 +10,7 @@
  *   Spec form, out of combat: tree for Restoration, moonkin for Balance, bear for a bot with the stock "bear" strategy, else cat, when that form is known; after QUIET_MS without a spell other than a form, not while eating or drinking or below the stock medium health and mana (it leaves the form then, so stock food works), not mounted, in Travel, Flight, or Aquatic Form, swimming, or while its master rides.
  *   Root break, both engines: rooted, or slowed by SNARE_PCT or more, by an effect a shapeshift removes (Unit::RemoveAurasByShapeShift), and needing to move (in combat: a feral out of melee range of its target, a caster out of SpellDistance; out of combat: following and more than LEAVE_DISTANCE from its master): it cancels its form and casts it again (in caster form: its spec form), at most once every ROOT_BREAK_MS.
  *   Feral cleanse (Chris, 2026-12-19), out of combat: stock "nc" (every druid) removes curses and poisons from the party with a caster-form step; a feral druid is held back (multiplier 0) when another bot of its group, alive, on its map, and within OTHER_RANGE yards, knows a spell that removes that type (curse: Remove Curse, Remove Lesser Curse, Cleanse Spirit; poison: Cure Poison, Abolish Poison, Cure Toxins, Cleanse Spirit, Purify, Cleanse). A feral druid counts only when it comes before this bot in group order, so of several feral druids the first does it. Real players never count. In combat ferals never cleanse (stock has no "cure" for them).
- *   Multiplier "tofu druid forms": while in Travel Form, stock "check mount state" is 0; while traveling out of combat or closing a gap in combat, every spell action and every form change other than this strategy's is 0.
+ *   Multiplier "tofu druid forms": stock "check mount state" is 0 while in Travel Form, and in any fighting form with a target close by (it takes every form off there, to get a bot off its mount for a fight, and the first spell or attack put the form back a moment later); while traveling out of combat or closing a gap in combat, every spell action and every form change other than this strategy's is 0.
  *
  * Keys TofuBotsAdjustments.DruidForms.Enable (registration at startup) and .TravelDistance. No playerbots file is edited.
  */
@@ -349,6 +349,16 @@ namespace
         return target && target->IsAlive() ? target : nullptr;
     }
 
+    // A target this close makes stock "check mount state" take the bot off its mount and out of its form (CheckMountStateAction::CalculateDismountDistance).
+    bool TargetClose(PlayerbotAI* botAI, Player* bot)
+    {
+        Unit* target = CurrentTarget(botAI);
+        if (!target || !target->IsInMap(bot))
+            return false;
+        float const distance = (PlayerbotAI::IsMelee(bot) ? sPlayerbotAIConfig.MeleeDistance : sPlayerbotAIConfig.SpellDistance) + 2.0f;
+        return bot->GetExactDist(target) <= distance + bot->GetCombatReach() + target->GetCombatReach();
+    }
+
     bool FeralChargeReady(PlayerbotAI* botAI, Player* bot)
     {
         for (std::string const& name : { FERAL_CHARGE_BEAR, FERAL_CHARGE_CAT })
@@ -677,6 +687,9 @@ namespace
             if (uint32 const dispelType = CureType(name))
                 if (!InCombat(botAI, bot) && IsFeral(bot) && OtherCanRemove(bot, dispelType))
                     return 0.0f;
+            // On foot it has nothing to dismount from, so only the form would go.
+            if (name == "check mount state" && bot->GetShapeshiftForm() != FORM_NONE && !InMovementForm(bot) && !bot->IsMounted() && TargetClose(botAI, bot))
+                return 0.0f;
             if (!InGapForm(bot))
                 return 1.0f;
             if (name == "check mount state" && InTravelForm(bot))
