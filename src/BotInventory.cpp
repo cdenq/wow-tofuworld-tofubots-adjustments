@@ -96,15 +96,16 @@ namespace
     }
 
     // Why it cannot be marked, or empty.
+    // Why an item cannot be sold, as the end of a sentence, or empty.
     std::string NoSaleReason(Item* item)
     {
         ItemTemplate const* proto = item->GetTemplate();
         if (proto->Class == ITEM_CLASS_QUEST)
-            return "Quest items cannot be sold.";
+            return "quest items cannot be sold.";
         if (!proto->SellPrice)
-            return "No vendor buys that.";
+            return "no vendor buys it.";
         if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
-            return "Bots always keep that.";
+            return "bots always keep it.";
         return "";
     }
 
@@ -604,9 +605,9 @@ namespace
             if (!Player::IsInventoryPos(item->GetPos()))
                 return IsWorn(item) ? "Take it off first." : "Move it to the bags first.";
             if (std::string const reason = NoSaleReason(item); !reason.empty())
-                return reason;
+                return name + " cannot be marked for sale: " + reason;
             TofuBots::Toggles::SetValue(bot->GetGUID().GetCounter(), MarkToggle(item), std::to_string(item->GetEntry()));
-            return name + " is sold at the next Sell and Restock.";
+            return name + " is marked. It sells at your next vendor visit or Sell and Restock.";
         }
         TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), MarkToggle(item), false);
         return name + " is not marked any more.";
