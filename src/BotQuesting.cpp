@@ -4,7 +4,7 @@
  * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
  *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit. A mount that needs a lance (Argent Tournament and Trial of the Champion mounts: the core refuses them without aura 62853 Lance Equipped) makes the bot equip a lance from its bags as soon as it gets the command; when it does not end up on the mount, or once it leaves it, it puts its own weapons back on.
  *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispered to a bot is answered with its vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ..." (TofuBot's window reads that line); in party or raid chat all bots that hear it share one report, a block per kind of vehicle and seat (BotRideReport.cpp).
- *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, gets off its mount, and uses the quest item on it. The order lasts until the cast is over: nothing the bot does by itself breaks it, Follow included (BotOrderedCast.h), a cast that something else broke is tried again up to three times, a fight waits for it, and a command of the master ends it. With no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
+ *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, gets off its mount, and uses the quest item on it. The order lasts until the cast is over: nothing the bot does by itself breaks it, Follow included (BotOrderedCast.h), a cast that something else broke is tried again up to three times, a fight waits for it, and a command of the master ends it. With no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, by a creature whose SmartAI answers that spell, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, one that answered the item within ANSWERED_MS only when there is no other, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          quest sync (BotQuestTally.cpp): the bot gets every quest of the master's log it lacks and can take, with his progress and quest items, and one report in the Playerbots channel says what each bot got, what it still lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level), and the quests a bot has that he does not. Bots that hear the same line share one run and one report.
  *   qhard [all]    quest wipe (BotQuestTally.cpp): the bot abandons every quest in its log and on its quest shelf and gets nothing back; "qhard all" does it for every own bot of his in his group. One report in the Playerbots channel.
  *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. A targeted flight master works too: the bot learns its flight path. Each bot says what it did; the tally posts how many of his bots got it done.
@@ -84,6 +84,7 @@
 #include "TofuReception.h"
 #include "CreatureAI.h"
 #include "GameObjectAI.h"
+#include "SmartAI.h"
 
 #include <algorithm>
 #include <cctype>
@@ -137,6 +138,8 @@ namespace
     constexpr float GAMEOBJECT_SEARCH_RANGE = 15.0f;  // qitem: objects this close to the master's target count for object items
     constexpr float QITEM_SEARCH_RANGE = 8.0f;        // qitem with nothing targeted: creatures and objects this close to the master count (Chris, 2026-12-07)
     constexpr uint32 SHARED_PICK_MS = 3 * IN_MILLISECONDS;
+    constexpr uint32 ANSWERED_MS = 60 * IN_MILLISECONDS; // qitem with nothing targeted: a creature whose script answered the item comes last for this long, since most answer once and then leave or fight
+    constexpr int32 SCORE_ANSWERED = 1; // below any other pick with evidence
     constexpr int32 SCORE_DATA = 8;
     constexpr int32 SCORE_OBJECTIVE = 4;
     constexpr int32 SCORE_LOGGED = 2;
@@ -236,6 +239,14 @@ namespace
         uint32 timeMs = 0;
     };
     std::unordered_map<ObjectGuid, SharedPick> sharedPicks; // master -> pick
+
+    // When a bot last used a quest item on a creature whose script answers it.
+    struct Answered
+    {
+        uint32 spellId = 0;
+        uint32 timeMs = 0;
+    };
+    std::unordered_map<ObjectGuid, Answered> answered; // creature -> last use
 
     void ClearState(ObjectGuid guid)
     {
@@ -1059,7 +1070,42 @@ namespace
         }
     }
 
-    // How well the item's spell fits a candidate creature or object; -1 when it cannot be used on it. Evidence from data (the spell's conditions naming its target, nearby-entry conditions, or its spell focus) scores SCORE_DATA; the candidate being an open objective of the item's own quest scores SCORE_OBJECTIVE; an item of a logged quest scores SCORE_LOGGED.
+    // True when the creature's SmartAI has an event for being hit by this spell, or by one it triggers. Nothing else in the data ties such a creature to the item (Maintaining Discipline: the rod's credit is a script action, not a kill credit).
+    bool AnswersSpell(WorldObject* candidate, SpellInfo const* info)
+    {
+        Creature* creature = candidate->ToCreature();
+        SmartAI* ai = creature && creature->IsAIEnabled ? dynamic_cast<SmartAI*>(creature->AI()) : nullptr;
+        if (!ai)
+            return false;
+        for (SmartScriptHolder const& holder : ai->GetScript()->GetEvents())
+        {
+            if (holder.GetEventType() != SMART_EVENT_SPELLHIT || !holder.event.spellHit.spell)
+                continue;
+            if (holder.event.spellHit.spell == info->Id)
+                return true;
+            for (SpellEffectInfo const& effect : info->GetEffects())
+                if (effect.IsEffect() && effect.TriggerSpell == holder.event.spellHit.spell)
+                    return true;
+        }
+        return false;
+    }
+
+    void NoteAnswered(ObjectGuid target, uint32 spellId)
+    {
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(stateLock);
+        std::erase_if(answered, [now](auto const& entry) { return getMSTimeDiff(entry.second.timeMs, now) >= ANSWERED_MS; });
+        answered[target] = Answered{ spellId, now };
+    }
+
+    bool AnsweredLately(ObjectGuid target, uint32 spellId)
+    {
+        std::lock_guard<std::mutex> guard(stateLock);
+        auto it = answered.find(target);
+        return it != answered.end() && it->second.spellId == spellId && getMSTimeDiff(it->second.timeMs, getMSTime()) < ANSWERED_MS;
+    }
+
+    // How well the item's spell fits a candidate creature or object; -1 when it cannot be used on it. Evidence from data (the spell's conditions naming its target, nearby-entry conditions, its spell focus, or a creature script that answers it) scores SCORE_DATA; the candidate being an open objective of the item's own quest scores SCORE_OBJECTIVE; an item of a logged quest scores SCORE_LOGGED.
     int32 FitScore(Player* bot, Item* item, SpellInfo const* info, WorldObject* candidate)
     {
         uint32 const mask = info->GetExplicitTargetMask();
@@ -1124,6 +1170,9 @@ namespace
                 return -1;
         }
 
+        if (AnswersSpell(candidate, info))
+            data = true;
+
         int32 score = data ? SCORE_DATA : 0;
         if (IsOpenObjectiveOfItemQuest(bot, item->GetEntry(), candidate))
             score += SCORE_OBJECTIVE;
@@ -1181,7 +1230,7 @@ namespace
             QuestItemPick pick;
             pick.item = item;
             pick.target = candidate;
-            pick.score = score;
+            pick.score = evidenceOnly && AnsweredLately(candidate->GetGUID(), info->Id) ? SCORE_ANSWERED : score;
             pick.distance = from->GetExactDist(candidate);
             KeepBetter(best, pick);
         }
@@ -1971,6 +2020,9 @@ namespace
             End(bot->GetGUID(), Owner::QuestItem);
             if (progress == Progress::Done)
             {
+                if (Unit* unit = job.unitTarget ? botAI->GetUnit(job.unitTarget) : nullptr)
+                    if (SpellInfo const* info = sSpellMgr->GetSpellInfo(job.spellId); info && AnswersSpell(unit, info))
+                        NoteAnswered(job.unitTarget, job.spellId);
                 DropJob(bot->GetGUID());
                 botAI->TellMaster("Used " + job.text + ".");
                 return true;
