@@ -65,6 +65,7 @@
 #include "BotOrders.h"
 #include "BotRiding.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -779,7 +780,7 @@ namespace
         if (!bot || bot == master)
             return;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        if (!botAI || botAI->GetMaster() != master)
+        if (!botAI || botAI->GetMaster() != master || TofuReception::Ignoring(bot))
             return;
         std::lock_guard<std::mutex> guard(workLock);
         calledAway.insert(bot->GetGUID());
@@ -791,7 +792,7 @@ namespace
         if (!bot || bot == master || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() || bot->IsBeingTeleported())
             return;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        if (!IsToolsBot(bot, botAI) || botAI->GetMaster() != master)
+        if (!IsToolsBot(bot, botAI) || botAI->GetMaster() != master || TofuReception::Ignoring(bot))
             return;
         bool const cast = TofuBots::OrderedCast::CallOff(bot, getMSTime());
         if (cast || bot->GetVictim() || bot->IsNonMeleeSpellCast(false) || botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
@@ -807,7 +808,7 @@ namespace
     void StopOrderedCast(Player* master, Player* bot)
     {
         PlayerbotAI* botAI = bot && bot != master && bot->IsInWorld() ? GET_PLAYERBOT_AI(bot) : nullptr;
-        if (!botAI || !IsToolsBot(bot, botAI) || botAI->GetMaster() != master || !TofuBots::OrderedCast::CallOff(bot, getMSTime()))
+        if (!botAI || !IsToolsBot(bot, botAI) || botAI->GetMaster() != master || TofuReception::Ignoring(bot) || !TofuBots::OrderedCast::CallOff(bot, getMSTime()))
             return;
         std::lock_guard<std::mutex> guard(workLock);
         unstuck.insert(bot->GetGUID());

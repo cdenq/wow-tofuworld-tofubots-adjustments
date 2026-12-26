@@ -30,6 +30,7 @@
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 #include "TofuGearRules.h"
+#include "TofuReception.h"
 
 #include <algorithm>
 #include <mutex>
@@ -316,10 +317,12 @@ public:
             std::vector<TofuBotReport::BotResult> results;
             for (Player* bot : Chosen(player, who))
             {
-                if (!Set(bot, entry, value))
-                    break;
                 TofuBotReport::BotResult result;
                 result.bot = bot->GetName();
+                if (TofuReception::Ignoring(bot))
+                    result.result = "Reception is off";
+                else if (!Set(bot, entry, value))
+                    break;
                 results.push_back(result);
             }
             if (results.empty())

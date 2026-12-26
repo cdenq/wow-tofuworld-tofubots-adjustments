@@ -46,6 +46,8 @@ namespace TofuBots::Model
         { "role", Rest::Needed, Kind::SetOther, "Role" },
         { "dailies", Rest::Nothing, Kind::SetOther, "Job: Dailies" },
         { "gathering", Rest::Needed, Kind::SetOther, "Job: Gathering" },
+        { "reception on", Rest::Nothing, Kind::SetOther, "Reception On" },
+        { "reception off", Rest::Nothing, Kind::SetOther, "Reception Off" },
 
         // Orders: combat.
         { "attack", Rest::Nothing, Kind::Attack, "Attack Target" },
@@ -76,7 +78,7 @@ namespace TofuBots::Model
         { "buy tools", Rest::Nothing, Kind::TaskOrder, "Purchase Gathering Tools", Task::Tools, "Getting tools" },
         { "train riding", Rest::Nothing, Kind::TaskOrder, "Train Riding", Task::RideShop, "Training riding" },
         { "buy mount", Rest::Nothing, Kind::TaskOrder, "Buy Mount", Task::RideShop, "Buying a mount" },
-        { "trainer learn", Rest::Any, Kind::TaskOrder, "Learn from Trainer", Task::Moment, "Learning from the trainer" },
+        { "trainer learn", Rest::Any, Kind::TaskOrder, "Learn Class Spells", Task::Moment, "Learning from the trainer" },
         { "sell and restock", Rest::Nothing, Kind::TaskOrder, "Sell and Restock", Task::Errand, "Selling and restocking" },
         { "deposit guild bank", Rest::Nothing, Kind::TaskOrder, "Deposit to Guild Bank", Task::Errand, "Depositing at the guild bank" },
         { "collect mail", Rest::Nothing, Kind::TaskOrder, "Collect Mail", Task::Mail, "Collecting mail" },
@@ -122,7 +124,7 @@ namespace TofuBots::Model
         { "check mail", Rest::Nothing, Kind::Control, "Check Mailbox" },
         { "sync hearthstone", Rest::Nothing, Kind::Control, "Sync Hearthstone" },
         { "role", Rest::Nothing, Kind::Control, "Show Role" },
-        { "role all", Rest::Nothing, Kind::Control, "Group Roles" },
+        { "role all", Rest::Nothing, Kind::Control, "Check Group Roles" },
         { "formation", Rest::Nothing, Kind::Control, "Show Formation" },
         { "formation ?", Rest::Nothing, Kind::Control, "Show Formation" },
         { "gathering", Rest::Nothing, Kind::Control, "Show Gathering" },

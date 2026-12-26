@@ -54,6 +54,7 @@
 #include "BotOrderedCast.h"
 #include "BotOrders.h"
 #include "TofuBotsCommon.h"
+#include "TofuReception.h"
 
 #include <algorithm>
 #include <atomic>
@@ -164,7 +165,7 @@ namespace
         if (!bot || bot == master || !bot->IsInWorld())
             return;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        if (!botAI || botAI->GetMaster() != master || !IsOwnStanceBot(bot, botAI))
+        if (!botAI || botAI->GetMaster() != master || !IsOwnStanceBot(bot, botAI) || TofuReception::Ignoring(bot))
             return;
         std::lock_guard<std::mutex> guard(stateLock);
         recalls[bot->GetGUID()] = { getMSTime(), false };

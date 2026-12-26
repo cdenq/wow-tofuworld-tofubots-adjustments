@@ -137,7 +137,14 @@ namespace
         Expect(change && change->to == Behavior::Default && change->endedTask == "Fishing" && !change->interrupted, "a task that ends is done");
         state = In(Behavior::Specialized, Stance::Defensive);
         change = Obey(state, Line("follow"), fishing).change;
-        Expect(change && change->to == Behavior::Default && change->interrupted, "Follow interrupts a task");
+        Expect(change && change->to == Behavior::Default && change->interrupted && change->cause == Cause::Movement, "Follow interrupts a task");
+        state = In(Behavior::Specialized, Stance::Defensive);
+        change = Obey(state, Line("stop"), fishing).change;
+        Expect(change && change->interrupted && change->cause == Cause::Command, "Stop is told apart from a movement command");
+        state = In(Behavior::Specialized, Stance::Defensive);
+        change = Look(state, [] { Facts dead; dead.alive = false; return dead; }());
+        Expect(change && change->to == Behavior::Dead && change->interrupted && change->cause == Cause::Died, "dying interrupts a task");
+        state = In(Behavior::Default, Stance::Defensive);
         Expect(!Obey(state, Line("follow"), quiet).change, "Follow on a bot at rest changes no behavior");
 
         // Summon moves the bot and ends nothing (Chris, 2026-12-24).
@@ -315,7 +322,8 @@ namespace
         Expect(Line("eat").task == Task::Resting && Line("drink").task == Task::Resting && Line("eat").taskName == "Resting", "eat and drink are the Rest Up task");
         Expect(Line("stop").kind == Kind::End && Line("stop profession").kind == Kind::End, "stop ends what the bot does");
         Expect(Line("job dailies").kind == Kind::SetOther && Line("job").kind == Kind::Control, "job");
-        Expect(Line("role tank").kind == Kind::SetOther && Line("role").kind == Kind::Control && Line("role all").kind == Kind::Control && Line("role all").name == "Group Roles", "role");
+        Expect(Line("role tank").kind == Kind::SetOther && Line("role").kind == Kind::Control && Line("role all").kind == Kind::Control && Line("role all").name == "Check Group Roles", "role");
+        Expect(Line("reception on").kind == Kind::SetOther && Line("Reception Off").kind == Kind::SetOther && !Classify("reception") && !Classify("reception maybe"), "reception");
         Expect(Line("selfcast 57623").kind == Kind::OneAction && Line("selfcast 57623").name == "Cast Spells" && !Classify("selfcast"), "selfcast");
         {
             // Rest Up runs until it is done, a fight ends it, and nothing brings it back.

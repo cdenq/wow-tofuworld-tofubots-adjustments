@@ -57,6 +57,7 @@
 #include "BotRiding.h"
 #include "BotTools.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -649,7 +650,7 @@ namespace
             return;
         for (Player* bot : TofuBots::AutoBehaviors::OwnBots(master))
         {
-            if (!bot->IsAlive() || !TofuBots::AutoBehaviors::TrainsRidingByItself(bot) || !trainer->IsTrainerValidForPlayer(bot))
+            if (!bot->IsAlive() || TofuReception::Ignoring(bot) || !TofuBots::AutoBehaviors::TrainsRidingByItself(bot) || !trainer->IsTrainerValidForPlayer(bot))
                 continue;
             std::vector<std::string> learned;
             for (RidingSpell const& entry : RIDING_SPELLS)

@@ -43,6 +43,7 @@
 #include "BotController.h"
 #include "BotRiding.h"
 #include "TofuBotsCommon.h"
+#include "TofuReception.h"
 
 #include <algorithm>
 #include <map>
@@ -187,7 +188,7 @@ namespace
         if (!bot || !master || bot == master || !TofuBots::IsClientPlayer(master))
             return false;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        return botAI && botAI->GetMaster() == master && TofuBots::IsOwnBot(bot);
+        return botAI && botAI->GetMaster() == master && TofuBots::IsOwnBot(bot) && !TofuReception::Ignoring(bot);
     }
 
     uint32 HighestKnown(Player* bot, uint32 const* ids, size_t count, size_t* rank = nullptr)

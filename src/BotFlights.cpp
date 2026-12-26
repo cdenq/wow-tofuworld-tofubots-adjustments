@@ -10,6 +10,7 @@
 
 #include "BotChannel.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include "Chat.h"
@@ -158,7 +159,7 @@ namespace
             if (!bot || bot == main || std::find(bots.begin(), bots.end(), bot) != bots.end() || !TofuBots::IsOwnBot(bot))
                 return;
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-            if (botAI && botAI->GetMaster() == main)
+            if (botAI && botAI->GetMaster() == main && !TofuReception::Ignoring(bot)) // an ignoring bot stays where it is and keeps nobody on the ground
                 bots.push_back(bot);
         };
         if (PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(main))

@@ -30,6 +30,7 @@
 #include "BotJobs.h"
 #include "BotRoles.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -125,7 +126,7 @@ namespace
                 continue;
             TofuBotReport::BotResult result;
             result.bot = bot->GetName();
-            result.result = change(bot, botAI);
+            result.result = TofuReception::Ignoring(bot) ? "Reception is off" : change(bot, botAI);
             results.push_back(result);
         }
         if (!results.empty())

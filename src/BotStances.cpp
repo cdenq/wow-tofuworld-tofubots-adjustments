@@ -54,6 +54,7 @@
 #include "BotToggles.h"
 #include "BotTools.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -445,7 +446,7 @@ namespace
         if (!bot || bot == master || !bot->IsInWorld())
             return;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        if (!botAI || botAI->GetMaster() != master || !IsOwnMovementBot(bot, botAI))
+        if (!botAI || botAI->GetMaster() != master || !IsOwnMovementBot(bot, botAI) || TofuReception::Ignoring(bot))
             return;
         uint32 const now = getMSTime();
         std::lock_guard<std::mutex> guard(spotLock);
@@ -516,7 +517,7 @@ namespace
         if (!bot || bot == master || !bot->IsInWorld())
             return;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        if (!botAI || botAI->GetMaster() != master || !IsOwnMovementBot(bot, botAI))
+        if (!botAI || botAI->GetMaster() != master || !IsOwnMovementBot(bot, botAI) || TofuReception::Ignoring(bot))
             return;
         uint32 const now = getMSTime();
         std::lock_guard<std::mutex> guard(pressLock);

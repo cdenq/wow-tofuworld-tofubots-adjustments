@@ -22,6 +22,7 @@
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "TofuBattlefieldJoin.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 #include "World.h"
 #include "WorldConfig.h"
@@ -160,7 +161,7 @@ namespace
             if (!bot || bot == master || !TofuBots::IsOwnBot(bot))
                 continue;
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-            if (!botAI || botAI->GetMaster() != master)
+            if (!botAI || botAI->GetMaster() != master || TofuReception::Ignoring(bot))
                 continue;
 
             if (char const* refusal = PullRefusal(bf, bot))

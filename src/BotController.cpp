@@ -84,6 +84,7 @@
 #include "BotTools.h"
 #include "TofuBattleDirector.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -611,7 +612,7 @@ namespace
 
     // ---------------------------------------------------------------- the log
 
-    std::string SettingsText(State const& state) { return std::string(Name(state.stance)) + ", " + Name(state.anchor); }
+    std::string SettingsText(State const& state) { return std::string(Name(state.stance)) + ", " + Name(state.anchor) + (state.ignoring ? ", Ignoring" : ""); }
 
     void Changed(Player* bot, Watch& watch, Task before, Change const& change, std::string const& detail);
 
@@ -664,7 +665,30 @@ namespace
         return watch.want;
     }
 
-    // What a change of behavior does to the bot at once.
+    // What cut a task short, for the report, where nothing else says so. Jobs say themselves that a movement command or another order stopped them (BotTools.cpp), and Stop answers for every task.
+    char const* Interruption(Cause cause, bool job)
+    {
+        switch (cause)
+        {
+            case Cause::Attacked:
+            case Cause::GroupAttacked:
+                return "attacked";
+            case Cause::AttackOrder:
+                return "attack order";
+            case Cause::Died:
+                return "died";
+            case Cause::Movement:
+                return job ? nullptr : "movement command";
+            case Cause::TaskOrder:
+                return job ? nullptr : "another order";
+            case Cause::QuietStance:
+                return job ? nullptr : "stance";
+            default:
+                return nullptr;
+        }
+    }
+
+    // What a change of behavior does to the bot at once. Every task that is cut short is told to the master (Chris, 2026-12-26), but for the rests and loot runs the bot begins by itself, which are silent.
     void Act(Player* bot, PlayerbotAI* botAI, Watch& watch, Task before, Change const& change)
     {
         // One action each, and they go on in a fight: a bot in Combat casts and fights on.
@@ -672,18 +696,24 @@ namespace
         {
             if (change.to == Behavior::Combat)
                 watch.leftover[static_cast<size_t>(before)] = false;
+            else if (char const* why = Interruption(change.cause, false); why && before == Task::QuestItem && watch.state.task != before && watch.taskSeen)
+                TofuBotReport::Say(bot, change.endedTask + " interrupted, " + why);
             return;
         }
         TaskHooks const& hooks = taskHooks[static_cast<size_t>(before)];
-        bool const fight = change.cause == Cause::Attacked || change.cause == Cause::GroupAttacked || change.cause == Cause::AttackOrder;
-        if (before != Task::None && watch.state.task != before && hooks.stop && (fight || change.cause == Cause::Died) && Runs(bot, before))
+        char const* const why = Interruption(change.cause, hooks.job);
+        if (!why || !change.interrupted || before == Task::None || before == Task::Moment || watch.state.task == before)
+            return;
+        bool const silent = (before == Task::Resting && TofuBots::Rest::Silent(bot)) || (before == Task::Looting && TofuBots::Loot::Silent(bot));
+        bool const runs = Runs(bot, before);
+        if (runs && hooks.stop)
         {
-            bool const silent = (before == Task::Resting && TofuBots::Rest::Silent(bot)) || (before == Task::Looting && TofuBots::Loot::Silent(bot));
             hooks.stop(bot, botAI);
             watch.leftover[static_cast<size_t>(before)] = false;
-            if (fight && !silent && before != Task::QuestGiver) // the errand has a report of its own
-                TofuBotReport::Say(bot, change.endedTask + (change.cause == Cause::AttackOrder ? " interrupted, attack order" : " interrupted, attacked"));
         }
+        // Some tasks have ended themselves by now: a job when its bot dies, a round-up when its command is over.
+        if ((runs || (watch.taskSeen && (change.cause == Cause::Died || !hooks.job))) && !silent && before != Task::QuestGiver) // the errand has a report of its own
+            TofuBotReport::Say(bot, change.endedTask + " interrupted, " + why);
     }
 
     // A task the model ended and the bot still runs, such as one it was told to leave by a movement command.
@@ -1185,6 +1215,7 @@ namespace
             FollowUnlessAnchored(botAI);
 
         State& state = watch.state;
+        state.ignoring = TofuReception::Ignoring(bot);
         if (!watch.known)
         {
             watch.known = true;
@@ -1237,11 +1268,12 @@ namespace
                     detail = watch.enemy + " and " + found.victim->GetName();
                 }
             }
-            // On its way back to the master, or too far from him: nothing holds it in a fight, and nothing starts one.
-            bool const away = TofuBots::Fight::Recalling(bot) || (state.anchor == Anchor::Follow && botAI->GetMaster()->IsInMap(bot) && !bot->IsWithinDistInMap(botAI->GetMaster(), FOLLOW_LEASH));
+            // On its way back to the master, or too far from him: nothing holds it in a fight, and nothing starts one. A bot that ignores him was left behind on purpose, so it defends itself wherever it is, but it still picks no targets of its own there.
+            bool const leftBehind = state.anchor == Anchor::Follow && botAI->GetMaster()->IsInMap(bot) && !bot->IsWithinDistInMap(botAI->GetMaster(), FOLLOW_LEASH);
+            bool const away = TofuBots::Fight::Recalling(bot) || (leftBehind && !state.ignoring);
             if (away)
                 facts.provoked = facts.groupAttacked = false;
-            bool const picks = !away && PicksItself(state.stance) && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized && !(watch.live && WantsRest(bot, botAI, state));
+            bool const picks = !away && !leftBehind && PicksItself(state.stance) && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized && !(watch.live && WantsRest(bot, botAI, state));
             if (!picks)
                 watch.hostileFound = watch.neutralFound = watch.questFound = false;
             else if (!watch.searchMs || getMSTimeDiff(watch.searchMs, now) >= SEARCH_MS)
@@ -1274,7 +1306,11 @@ namespace
         EndLeftovers(bot, botAI, watch, now);
         // On a stance that answers no attack the task goes on in a fight, but nobody eats or loots in one, and the job would hold the bot where it stands.
         if (bot->IsInCombat() && TofuBots::Rest::Resting(bot))
+        {
+            if (!TofuBots::Rest::Silent(bot))
+                TofuBotReport::Say(bot, "Resting interrupted, attacked");
             TofuBots::Tools::EndQuietly(bot, botAI, TofuBots::Tools::Job::Rest);
+        }
         if (bot->IsInCombat() && TofuBots::Loot::Looting(bot) && !TofuBots::Loot::RunsForFlag(bot))
         {
             if (!TofuBots::Loot::Silent(bot))
@@ -1308,7 +1344,7 @@ namespace
             return;
         std::shared_ptr<Watch> const watch = Find(bot->GetGUID());
         PlayerbotAI* botAI = watch ? GET_PLAYERBOT_AI(bot) : nullptr;
-        if (!botAI || botAI->GetMaster() != master)
+        if (!botAI || botAI->GetMaster() != master || TofuReception::Ignoring(bot))
             return;
         std::lock_guard<std::mutex> guard(watch->inbox.lock);
         if (watch->inbox.lines.size() < MAX_NOTES)
@@ -1450,10 +1486,20 @@ public:
 
     void OnPlayerUpdate(Player* player, uint32 /*diff*/) override
     {
-        if ((!AnyOn() && !watching) || !player || !player->IsInWorld())
+        if (!player || !player->IsInWorld())
             return;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
         if (!botAI)
+            return;
+        // Reception is the playerbots fork's (TofuReception.h) and works at every controller mode.
+        if (Player* master = botAI->GetMaster(); !master || master == player || !TofuBots::IsClientPlayer(master))
+            TofuReception::Clear(player->GetGUID());
+        else if (std::optional<bool> const on = TofuReception::TakeAnswer(player))
+        {
+            TofuBotReport::Say(player, *on ? "Reception on" : "Reception off");
+            Say(player, *on ? "Reception on." : "Reception off: it hears nothing from its master but \"reception on\".");
+        }
+        if (!AnyOn() && !watching)
             return;
         if (!ModeOf(player, botAI))
         {

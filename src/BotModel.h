@@ -100,6 +100,7 @@ namespace TofuBots::Model
         Task task = Task::None;       // while Specialized
         std::string taskName;         // for the reports: "Fishing"
         bool ordered = false;         // while in Combat: on the master's attack order
+        bool ignoring = false;        // Reception is off: no line of the master reaches the model (TofuReception.h in the playerbots fork), and the bot is not held to his side; the stance and the anchor go on as they are
     };
 
     enum class Cause
@@ -117,7 +118,8 @@ namespace TofuBots::Model
         TaskEnded,      // done, or it gave up
         AttackOrder,
         TaskOrder,
-        Command,        // Follow, Stay, Guard, Stop, a reset
+        Movement,       // Follow, Stay, Guard
+        Command,        // Stop, a reset
         QuietStance,    // Passive or Pacifist set during a fight
     };
 
@@ -215,7 +217,7 @@ namespace TofuBots::Model
 
     enum class Kind
     {
-        // Settings: never refused.
+        // Settings: never refused. With Reception off no command gets this far, settings and Stop included (Chris, 2026-12-26).
         SetStance,
         SetAnchor,     // also ends what the bot is doing, even when it is set already
         SetMount,
@@ -277,7 +279,7 @@ namespace TofuBots::Model
             case Kind::SetAnchor:
                 if (command.anchor)
                     state.anchor = *command.anchor;
-                return { toDefault(Cause::Command), Refusal::None };
+                return { toDefault(Cause::Movement), Refusal::None };
             case Kind::End:
                 return { toDefault(Cause::Command), Refusal::None };
             case Kind::Attack:
@@ -373,6 +375,7 @@ namespace TofuBots::Model
             case Cause::TaskEnded: return "the task ended";
             case Cause::AttackOrder: return "attack order";
             case Cause::TaskOrder: return "order";
+            case Cause::Movement: return "movement command";
             case Cause::Command: return "command";
             case Cause::QuietStance: return "a quiet stance was set";
         }

@@ -48,6 +48,7 @@
 #include "TofuBotReport.h"
 #include "TofuQuestShelf.h"
 #include "TofuQuestVersions.h"
+#include "TofuReception.h"
 
 #include "BotChannel.h"
 #include "TofuBotsCommon.h"
@@ -197,7 +198,7 @@ namespace
             if (!member || member == master || !member->IsInWorld() || !TofuBots::IsOwnBot(member))
                 continue;
             PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
-            if (memberAI && memberAI->GetMaster() == master)
+            if (memberAI && memberAI->GetMaster() == master && !TofuReception::Ignoring(member))
                 bots.push_back(member);
         }
         return bots;

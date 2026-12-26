@@ -16,6 +16,7 @@
 #include "BotTools.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #if __has_include("ChallengeModes.h")
@@ -894,7 +895,7 @@ namespace
         if (!bot || bot == master || !bot->IsInWorld())
             return false;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        return botAI && botAI->GetMaster() == master && IsOrdersBot(bot, botAI);
+        return botAI && botAI->GetMaster() == master && IsOrdersBot(bot, botAI) && !TofuReception::Ignoring(bot);
     }
 
     void OnMasterLine(Player* master, std::vector<Player*> const& bots, std::string const& msg)

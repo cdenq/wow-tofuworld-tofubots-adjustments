@@ -81,6 +81,7 @@
 #include "TofuBotsCommon.h"
 #include "TofuQuestReward.h"
 #include "TofuQuestVersions.h"
+#include "TofuReception.h"
 #include "CreatureAI.h"
 #include "GameObjectAI.h"
 
@@ -2382,7 +2383,7 @@ namespace
 // A movement command ends the bot's qnpc errand for the same master.
 static void CallAway(Player* master, Player* bot)
 {
-    if (!bot || bot == master)
+    if (!bot || bot == master || TofuReception::Ignoring(bot))
         return;
     std::optional<GiverJob> const job = GetGiverJob(bot->GetGUID());
     if (!job || job->master != master->GetGUID())
@@ -2484,7 +2485,7 @@ public:
             if (!member || member == driver || !member->IsInWorld() || !member->IsInMap(driver))
                 continue;
             PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
-            if (!memberAI || memberAI->GetMaster() != driver || !IsPlayersBot(member, memberAI))
+            if (!memberAI || memberAI->GetMaster() != driver || !IsPlayersBot(member, memberAI) || TofuReception::Ignoring(member))
                 continue;
             Unit* memberVehicle = member->GetVehicleBase();
             if (!memberVehicle || memberVehicle == driver->GetCharm() || !VehicleHasSpell(memberVehicle->ToCreature(), cast->spellId))

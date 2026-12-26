@@ -51,7 +51,8 @@ Live:
 
 - Outside Combat nothing that starts a fight runs, whatever stock strategy asks for it. In Combat the stock class strategies fight; a target they do not pick themselves the controller attacks. No fight is started in the air, or more than 100 yards from the master on Follow.
 - Seven stances, the same on every job and against creatures, players, and random bots alike. Passive: nothing starts a fight. Pacifist: no fighting, still heals, cures, and buffs. Reactive: fights once the bot itself or its pet attacks, or is hit or cast on. Defensive: the same for anyone in the group within 30 yards of the bot; being chased is not enough. Aggressive: also every hostile target near. Belligerent: also neutral ones, but no neutral faction guards. Driven: also creatures needed for an unfinished quest of the bot or its master, hostile or not. Near is 40 yards from the master on Follow and 30 yards from the bot on Guard and Stay. Once in a fight a bot also takes adds that have not hit anyone yet. `set stance <name>` sets any of them. The controller keeps the stance through stock strategy resets.
-- A fight ends a task (`Fishing interrupted, attacked.`); it does not start again by itself. `stop` ends any task.
+- A fight or the bot's death ends a task; it does not start again by itself, and the bot goes back to Default: one on Follow comes to its master, from any distance. `stop` ends any task. Every task cut short is told to the master with its cause (`Fishing interrupted, attacked.`, `..., died.`, `..., attack order.`, `Rounding up interrupted, movement command.`, or `Stopped fishing.` for a job a command ended). Rests and loot runs the bot begins by itself stay silent.
+- Reception (playerbots fork, `TofuReception.h`; TofuBot's Reception On and Reception Off): after `reception off` the bot takes nothing from its master, settings and `stop` included, until `reception on`. It hears no command, does not react to what he does (quests, vendors, flights, emotes, vehicle spells), and the windows cannot change it. What it is doing goes on, its stance still decides when it fights, also more than 100 yards from him on Follow, and Follow and Stay hold. Uninviting and logging out still work. Kept in memory: every login starts on.
 - Stock eating and drinking is off, except for a Hardcore alt below its rest threshold.
 - Server.log: `TofuBotsAdjustments: controller: <bot>: Default -> Combat: was attacked, <enemy> [Defensive, Follow].`
 
@@ -79,7 +80,7 @@ One job per bot, saved as the toggle `job`: Normal, Dailies, or Gathering. `job 
 Every own bot has a role setting, saved as the toggle `role`: Auto (the default) follows its talents; Tank, Healer, Melee DPS, or Ranged DPS swaps its combat rotation. Talents and gear are never changed. `src/BotRoleTable.h` lists the rotations of each class and role; a role its class has none for is refused.
 
 - `role <auto|tank|healer|melee|ranged>` (whisper, or party chat for every own bot) sets it, and `role` says it.
-- `role all` in party or raid chat (TofuBot's Group Roles): one of the master's bots counts the group's tanks, healers, melee DPS, and ranged DPS, names them, and says who is offline.
+- `role all` in party or raid chat (TofuBot's Check Group Roles): one of the master's bots counts the group's tanks, healers, melee DPS, and ranged DPS, names them, and says who is offline.
 - The job wins over the role where it brings its own rotation (a Frost or Unholy death knight on Dailies); the role starts when the job is Normal again.
 - A new invited class bot starts on Auto.
 

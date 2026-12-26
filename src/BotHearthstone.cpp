@@ -44,6 +44,7 @@
 #include "BotAutoBehaviors.h"
 #include "BotChannel.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <mutex>
@@ -86,7 +87,7 @@ namespace
         std::vector<TofuBotReport::BotResult> results;
         for (Player* bot : OwnBots(main))
         {
-            if (!TofuBots::AutoBehaviors::IsOn(bot, TofuAutonomousAlt::AutoBehavior::Hearthstone))
+            if (!TofuBots::AutoBehaviors::IsOn(bot, TofuAutonomousAlt::AutoBehavior::Hearthstone) || TofuReception::Ignoring(bot))
                 continue;
             TofuBotReport::BotResult result;
             result.bot = bot->GetName();

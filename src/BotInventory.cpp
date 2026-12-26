@@ -36,6 +36,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "TofuBotItems.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -726,7 +727,9 @@ public:
         }
         Item* item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(guidLow));
         std::string text = "That item is gone.";
-        if (item && CannotBeUndone(item, verb) && !MayDecide(player, bot))
+        if (TofuReception::Ignoring(bot))
+            text = name + "'s Reception is off.";
+        else if (item && CannotBeUndone(item, verb) && !MayDecide(player, bot))
             text = "Only on characters of your own or a linked account.";
         else if (item)
             text = Do(bot, item, verb, argument.value_or(""));

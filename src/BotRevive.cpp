@@ -62,6 +62,7 @@
 #include "BotController.h"
 #include "BotTools.h"
 #include "TofuBotReport.h"
+#include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
@@ -1143,7 +1144,7 @@ namespace
         if (!bot || bot == master || !bot->IsInWorld())
             return;
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-        if (!botAI || botAI->GetMaster() != master || !IsReviveBot(bot, botAI))
+        if (!botAI || botAI->GetMaster() != master || !IsReviveBot(bot, botAI) || TofuReception::Ignoring(bot))
             return;
         std::lock_guard<std::mutex> guard(reviveLock);
         Round& round = OpenRound(master->GetGUID());
