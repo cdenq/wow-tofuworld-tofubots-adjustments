@@ -171,8 +171,11 @@ namespace
     // Rune spells that fall back to Blood Tap.
     std::vector<std::string> const RUNE_SPELLS = { "icy touch", "plague strike", "blood strike", "death strike", "pestilence", "howling blast", "death and decay" };
 
+    // The stock death knight tank strategy, by the name the engine keeps it under ("tank" is only an alias for adding it).
+    std::string const STOCK_TANK_STRATEGY = "blood";
+
     // Stock death knight spec strategies a variant replaces.
-    std::vector<std::string> const STOCK_SPEC_STRATEGIES = { "blood", "tank", "frost", "frost aoe", "unholy", "unholy aoe" };
+    std::vector<std::string> const STOCK_SPEC_STRATEGIES = { STOCK_TANK_STRATEGY, "frost", "frost aoe", "unholy", "unholy aoe" };
 
     // What a chosen Tank role adds (BotRoleTable.h) and a damage rotation has no use for.
     std::vector<std::string> const TANK_ROLE_STRATEGIES = { "tank assist", "pull", "pull back", "tank face" };
@@ -559,7 +562,7 @@ namespace
     {
         std::string change;
         for (std::string const& name : STOCK_SPEC_STRATEGIES)
-            if (!keepTank || name != "tank")
+            if (!keepTank || name != STOCK_TANK_STRATEGY)
                 change += "-" + name + ",";
         return change;
     }
@@ -599,9 +602,9 @@ namespace
 
             if (tank)
             {
-                needCombat = !wasTank || !botAI->HasStrategy("tank", BOT_STATE_COMBAT) || !botAI->HasStrategy("tank assist", BOT_STATE_COMBAT) || botAI->HasStrategy("dps assist", BOT_STATE_COMBAT) || HasAnyVariant(botAI);
+                needCombat = !wasTank || !botAI->HasStrategy(STOCK_TANK_STRATEGY, BOT_STATE_COMBAT) || !botAI->HasStrategy("tank assist", BOT_STATE_COMBAT) || botAI->HasStrategy("dps assist", BOT_STATE_COMBAT) || HasAnyVariant(botAI);
                 for (std::string const& name : STOCK_SPEC_STRATEGIES)
-                    if (name != "tank" && botAI->HasStrategy(name, BOT_STATE_COMBAT))
+                    if (name != STOCK_TANK_STRATEGY && botAI->HasStrategy(name, BOT_STATE_COMBAT))
                         needCombat = true;
                 needNonCombat = needNonCombat || !botAI->HasStrategy("tank assist", BOT_STATE_NON_COMBAT) || botAI->HasStrategy("dps assist", BOT_STATE_NON_COMBAT);
             }
@@ -627,7 +630,7 @@ namespace
                     if (tank || &other != variant)
                         change += "-" + std::string(other.strategy) + ",";
                 if (tank)
-                    change += StockSpecRemovals(true) + "-dps assist,+tank,+tank assist,+" + OFFTANK_STRATEGY;
+                    change += StockSpecRemovals(true) + "-dps assist,+" + STOCK_TANK_STRATEGY + ",+tank assist,+" + OFFTANK_STRATEGY;
                 else
                     change += StockSpecRemovals(false) + (wasTank ? "-tank assist,-" + OFFTANK_STRATEGY + ",+dps assist," : std::string()) + (playsTank ? "-tank assist,-pull,-pull back,-tank face,+dps assist,+behind," : "") + "+" + std::string(variant->strategy);
                 botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
@@ -656,7 +659,7 @@ namespace
             for (Variant const& other : VARIANTS)
                 change += "-" + std::string(other.strategy) + ",";
             if (wasTank)
-                change += "-" + OFFTANK_STRATEGY + ",-tank,-tank assist,+dps assist,";
+                change += "-" + OFFTANK_STRATEGY + ",-" + STOCK_TANK_STRATEGY + ",-tank assist,+dps assist,";
             change += StockRestore(AiFactory::GetPlayerSpecTab(bot));
             botAI->ChangeStrategy(change, BOT_STATE_COMBAT);
         }
