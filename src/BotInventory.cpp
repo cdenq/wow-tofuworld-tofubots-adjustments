@@ -315,7 +315,7 @@ namespace
         }
     }
 
-    // What cannot be undone is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's (Chris, 2026-12-24).
+    // Destroying an item and binding one is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's (Chris, 2026-12-24). Marking for sale works on every own bot (Chris, 2026-12-26).
     bool MayDecide(Player* player, Player* bot)
     {
         uint32 const account = player->GetSession()->GetAccountId();
@@ -326,7 +326,7 @@ namespace
 
     bool CannotBeUndone(Item* item, std::string const& verb)
     {
-        return verb == "destroy" || verb == "mark" || (verb == "equip" && item->GetTemplate()->Bonding == BIND_WHEN_EQUIPPED && !item->IsSoulBound());
+        return verb == "destroy" || (verb == "equip" && item->GetTemplate()->Bonding == BIND_WHEN_EQUIPPED && !item->IsSoulBound());
     }
 
     // Links do not fit the status line, so it names items by their plain name.
