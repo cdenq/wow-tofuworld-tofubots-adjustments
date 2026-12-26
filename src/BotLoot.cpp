@@ -5,7 +5,9 @@
  *
  * Why not stock "loot": it refuses in a Free For All group (Playerbots.FreeMethodLoot 0), sees only LootDistance yards, and gathers and skins along the way. The controller turns the stock loot actions off for the bots it runs live; this task walks by itself and uses only stock "open loot", whose reply stock "store loot" handles.
  *
- * Two bots never go for the same thing: a target is claimed for CLAIM_MS. A target a bot is done with is left alone for a while by its automatic looting, so what it may not take does not draw it back.
+ * Every bot empties a corpse of what is its own (Chris, 2026-12-26): quest items, items for everyone, and conditional items lie in it once per player, and it cannot be skinned until each has taken his. So any number of bots go to the same corpse for those. For the rest two bots never go for the same thing: a target is claimed for CLAIM_MS. With nothing else left, a bot on an order waits for the claimed ones, which may hold something for it once the other bot is done (round robin, a full bag, a quest object).
+ *
+ * A target a bot is done with is left alone for a while by its automatic looting, so what it may not take does not draw it back.
  *
  * Flags (Chris, 2026-12-25): in Warsong Gulch, for bots the controller runs there, an order goes for a flag first: the enemy's in its base or on the ground, or ours on the ground. Every bot that heard the order runs for it at once, without claims, also in a fight, and the first to click it has it. By itself a bot never touches a flag. With it, it scores within 25 yards of its own flag (the playerbots fork's "check flag", let through by the controller).
  *
@@ -284,9 +286,26 @@ namespace
         return std::nullopt;
     }
 
-    // The nearest thing to loot that no other bot is on its way to.
-    WorldObject* Next(Player* bot, PlayerbotAI* botAI, Job const& job)
+    // Something lies in this corpse that only this bot can take: its copy of a quest item, an item for everyone, or a conditional item. No other bot can take it, so no claim keeps the bot away.
+    bool HoldsItsOwn(Player* bot, WorldObject* object)
     {
+        Creature* creature = object->ToCreature();
+        return creature && creature->loot.hasItemFor(bot);
+    }
+
+    // A claimed target that an ordered bot waits for: one it may loot now, or a corpse of its group, whose shared loot may become free for it.
+    bool WorthWaitingFor(Player* bot, WorldObject* object)
+    {
+        if (KindOf(bot, object, false))
+            return true;
+        Creature* creature = object->ToCreature();
+        return creature && creature->getDeathState() == DeathState::Corpse && creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) && !creature->loot.isLooted() && bot->GetGroup() && creature->GetLootRecipientGroup() == bot->GetGroup();
+    }
+
+    // The nearest thing to loot that no other bot is on its way to, or that holds something of its own. waits is set when it is worth waiting for a target of another bot.
+    WorldObject* Next(Player* bot, PlayerbotAI* botAI, Job const& job, bool& waits)
+    {
+        waits = false;
         if (job.flag)
             return NextFlag(bot, botAI, job);
         WorldObject* best = nullptr;
@@ -302,10 +321,15 @@ namespace
                 return;
             if (nearMaster && botAI->GetMaster()->GetExactDist(object) > MASTER_RANGE - MASTER_MARGIN)
                 return;
-            if ((job.silent && VisitedLately(guid, bot->GetGUID())) || ClaimedByOther(guid, bot->GetGUID()))
+            if (job.silent && VisitedLately(guid, bot->GetGUID()))
                 return;
             if (!TofuBots::Stances::MayWalkTo(bot, botAI, object, INTERACTION_DISTANCE) && distance > INTERACTION_DISTANCE)
                 return;
+            if (ClaimedByOther(guid, bot->GetGUID()) && !HoldsItsOwn(bot, object))
+            {
+                waits = waits || (!job.silent && WorthWaitingFor(bot, object));
+                return;
+            }
             if (!KindOf(bot, object, job.silent))
                 return;
             best = object;
@@ -362,7 +386,8 @@ namespace
                 return true;
             }
             TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Loot);
-            if (!Next(bot, botAI, Job()))
+            bool waits = false;
+            if (!Next(bot, botAI, Job(), waits) && !waits)
             {
                 Drop(bot->GetGUID());
                 TofuBotReport::Say(bot, "Nothing to loot nearby");
@@ -425,11 +450,20 @@ namespace
             {
                 if (job.target)
                     Finish(job, stack);
-                object = Next(bot, botAI, job);
+                bool waits = false;
+                object = Next(bot, botAI, job, waits);
+                if (!object && waits)
+                {
+                    Put(bot->GetGUID(), job);
+                    return true;
+                }
                 if (!object)
                     return End(job);
-                if (!job.flag && !TakeClaim(object->GetGUID(), bot->GetGUID()))
+                if (!job.flag && !HoldsItsOwn(bot, object) && !TakeClaim(object->GetGUID(), bot->GetGUID()))
+                {
+                    Put(bot->GetGUID(), job);
                     return true;
+                }
                 job.target = object->GetGUID();
                 job.targetMs = std::max<uint32>(now, 1);
                 kind = KindOf(bot, object, job.silent);
@@ -528,7 +562,9 @@ namespace
             if (AI_VALUE(LootObject, "loot target").guid == job.target)
                 context->GetValue<LootObject>("loot target")->Set(LootObject());
             Leave(job.target, bot->GetGUID(), failed);
-            job.tried.push_back(job.target);
+            // A corpse or chest it emptied has nothing for it now, and may get something once another bot is done.
+            if (failed || job.click || job.flag)
+                job.tried.push_back(job.target);
             job.target.Clear();
             job.openMs = 0;
         }
@@ -545,7 +581,7 @@ namespace
                     TofuBotReport::Say(bot, "Did not get the flag");
             }
             else if (!job.silent)
-                TofuBotReport::Say(bot, job.done ? "Looted" : "Could not loot anything", job.done ? std::to_string(job.done) : "");
+                TofuBotReport::Say(bot, job.done ? "Looted" : job.tried.empty() ? "Nothing to loot nearby" : "Could not loot anything", job.done ? std::to_string(job.done) : "");
             return true;
         }
     };
@@ -674,7 +710,8 @@ namespace TofuBots::Loot
             return false;
         Job job;
         job.silent = true;
-        if (!Next(bot, botAI, job))
+        bool waits = false;
+        if (!Next(bot, botAI, job, waits))
             return false;
         Begin(bot, true);
         return true;
